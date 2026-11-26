@@ -17,7 +17,6 @@ Multi-account desktop prototype. The Farm/Buff controls remain in the UI, while 
 ## Run (macOS development)
 
 ```sh
-cd app-lumivara
 pnpm install --frozen-lockfile
 pnpm dev
 ```
@@ -55,7 +54,7 @@ The “เหตุการณ์บัญชี” section records page loadin
 
 Select an account, open **ตั้งค่า** inside that account's game page, then open the app's right-side **ตั้งค่า** tab and click **ตั้งค่าเกมประหยัดสุด**. The button applies the preset to the selected account only. If the settings controls are not present in the game page, the app shows an error and leaves the other accounts untouched.
 
-The right-side **จุด**, **ฟาร์ม**, and **บัพ** tabs remain in the UI. Their Buff/Farm runtime and packet/DOM integration have been removed; activating those controls reports that the system is unavailable. See [control layout](../docs/app-lumivara-control-layout.md).
+The right-side **จุด**, **ฟาร์ม**, and **บัพ** tabs remain in the UI. Their Buff/Farm runtime and packet/DOM integration have been removed; activating those controls reports that the system is unavailable. See [control layout](docs/control-layout.md).
 
 ## Farm and Buff
 
@@ -64,9 +63,7 @@ The Farm Point, Auto Farm, and Buff panels are retained as requested, but their 
 Run the account-tab checks from the repository root:
 
 ```sh
-node --test app-lumivara/tests/account-tab-data.test.cjs app-lumivara/tests/drawer-layout.test.cjs tests/buff-character-rotation-controller.test.cjs
-pnpm build
-cd app-lumivara
+node --test tests/*.test.cjs
 pnpm build
 pnpm smoke:sessions
 ```

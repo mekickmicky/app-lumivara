@@ -4,7 +4,6 @@ import { resolve } from 'node:path';
 export default defineConfig({
   root: resolve(import.meta.dirname, 'desktop/renderer'),
   base: './',
-  server: { fs: { allow: [resolve(import.meta.dirname, '..')] } },
   plugins: [{
     name: 'dev-csp-for-vite',
     apply: 'serve',

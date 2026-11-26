@@ -1,5 +1,5 @@
 import './drawer.css';
-import { FARM_MAPS } from '../../../packages/lumivara-core/src/domain/map-catalog.mjs';
+import { FARM_MAPS } from '../../src/domain/map-catalog.mjs';
 
 const api = window.lumivaraDrawer;
 const content = document.getElementById('drawer-content');
