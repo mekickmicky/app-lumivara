@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="th">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none';" />
+    <meta name="color-scheme" content="dark" />
+    <title>Lumivara Multi-Account</title>
+  </head>
+  <body>
+    <div class="app-shell">
+      <aside class="account-sidebar" aria-label="บัญชีเกม">
+        <div class="sidebar-heading">
+          <span class="eyebrow">LUMIVARA · DESKTOP</span>
+          <h1>บัญชีเกม</h1>
+          <span id="account-count" class="account-count">0 บัญชี</span>
+        </div>
+
+        <div class="tabs-heading">บัญชีทั้งหมด</div>
+        <nav id="account-tabs" class="account-tabs" aria-label="เลือกบัญชี"></nav>
+        <div class="sidebar-footer">
+          <button id="add-account" class="primary add-account-button" type="button" aria-label="เพิ่มบัญชี">+</button>
+          <p id="account-form-error" class="form-error" role="alert" hidden></p>
+        </div>
+      </aside>
+
+      <main class="account-main">
+        <div id="empty-state" class="empty-state">
+          <div class="empty-icon">＋</div>
+          <h2>ยังไม่มีบัญชีเกม</h2>
+          <p>กดปุ่ม + ด้านล่างแถบบัญชีเพื่อเปิดเกม</p>
+        </div>
+
+        <section id="account-panel" class="account-panel" aria-label="เกมของบัญชีที่เลือก" hidden>
+          <header class="panel-header">
+            <div class="panel-title">
+              <span class="eyebrow">บัญชีที่เลือก</span>
+              <h2 id="active-account-name"></h2>
+            </div>
+            <div class="panel-actions">
+              <button id="reload-account" type="button">โหลดใหม่</button>
+            </div>
+          </header>
+          <p id="panel-error" class="panel-error" role="alert" hidden></p>
+          <section class="status-strip" aria-label="สถานะของบัญชีที่เลือก">
+            <div class="status-item"><span>หน้าเกม</span><strong id="active-account-state" class="account-state">กำลังเริ่ม</strong></div>
+            <div class="status-item"><span>จุดฟาร์ม</span><strong>ยังไม่กำหนด</strong></div>
+            <div class="status-item"><span>Auto Farm</span><strong>ยังไม่พร้อม</strong></div>
+            <div class="status-item"><span>Buff</span><strong>ยังไม่พร้อม</strong></div>
+          </section>
+          <div id="game-stage" class="game-stage">
+            <div id="game-viewport" class="game-viewport"></div>
+          </div>
+        </section>
+      </main>
+    </div>
+    <script type="module" src="/renderer.js"></script>
+  </body>
+</html>

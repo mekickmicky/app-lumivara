@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="th">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none';" />
+    <meta name="color-scheme" content="dark" />
+    <title>Lumivara Functions</title>
+  </head>
+  <body>
+    <div class="drawer-shell">
+      <aside id="drawer-content" class="drawer-content" aria-label="ฟังก์ชันของบัญชีที่เลือก" hidden>
+        <header class="drawer-heading">
+          <div><span id="drawer-account" class="eyebrow"></span><h1 id="drawer-title">ฟังก์ชัน</h1></div>
+          <button id="close-drawer" type="button">ย่อ</button>
+        </header>
+        <section class="drawer-panel" data-function-panel="farm-point" hidden>
+          <div class="section-intro"><h2>จุดฟาร์ม</h2><p>ใช้ร่วมกันในบัญชีนี้</p></div>
+          <form id="farm-point-form">
+            <label class="field-label" for="farm-point-map">Map</label>
+            <select id="farm-point-map" required><option value="">เลือก Map ฟาร์ม</option></select>
+            <div class="form-grid three">
+              <div><label class="field-label" for="farm-point-x">พิกัด X</label><input id="farm-point-x" type="number" min="0" max="100" step="0.1" inputmode="decimal" required /></div>
+              <div><label class="field-label" for="farm-point-y">พิกัด Y</label><input id="farm-point-y" type="number" min="0" max="100" step="0.1" inputmode="decimal" required /></div>
+              <div><label class="field-label" for="farm-point-channel">Channel</label><input id="farm-point-channel" type="number" min="1" step="1" inputmode="numeric" placeholder="—" /></div>
+            </div>
+            <label class="field-label" for="farm-point-channel-type">ประเภท Channel</label>
+            <select id="farm-point-channel-type"><option value="normal">ปกติ</option><option value="pk">PK</option></select>
+            <div class="action-row"><button id="read-farm-point" type="button">อ่านตำแหน่งปัจจุบัน</button><button id="save-farm-point" class="primary" type="submit">บันทึกจุด</button></div>
+          </form>
+          <div id="farm-point-state" class="drawer-state">ยังไม่ได้บันทึก Map / X,Y / Channel</div>
+          <p id="farm-point-message" class="action-status" role="status" hidden></p>
+        </section>
+        <section class="drawer-panel" data-function-panel="auto-farm" hidden>
+          <div class="section-intro"><h2>ฟาร์ม</h2><p id="farm-target-summary">ยังไม่ได้ตั้งจุดฟาร์ม</p></div>
+          <div id="auto-farm-state" class="drawer-state">สถานะ: ปิด</div>
+          <div class="option-row"><label for="toggle-auto-farm">กลับจุดฟาร์ม</label><label class="switch"><input id="toggle-auto-farm" type="checkbox" /><span class="switch-track"></span></label></div>
+          <div class="option-row"><label for="farm-range-enabled">จำกัดพื้นที่หาของ</label><label class="switch"><input id="farm-range-enabled" type="checkbox" /><span class="switch-track"></span></label></div>
+          <div class="option-row"><label for="farm-range-radius">รัศมี</label><div class="number-with-unit"><input id="farm-range-radius" type="number" min="50" max="2000" step="10" value="300" /><span>px</span></div></div>
+          <div class="option-row"><label for="farm-dash-enabled">Auto Dash</label><label class="switch"><input id="farm-dash-enabled" type="checkbox" /><span class="switch-track"></span></label></div>
+          <div class="option-row"><label for="farm-canvas-disabled">ปิด Canvas render</label><label class="switch"><input id="farm-canvas-disabled" type="checkbox" /><span class="switch-track"></span></label></div>
+          <div class="subsection-heading"><h3>Preset จุดฟาร์ม</h3><button id="add-farm-preset" type="button">+ บันทึก Preset</button></div>
+          <div id="farm-preset-list" class="preset-list"><p class="empty-state">ยังไม่มี Preset</p></div>
+          <p id="auto-farm-message" class="action-status" role="status" hidden></p>
+        </section>
+        <section class="drawer-panel" data-function-panel="buff" hidden>
+          <div class="section-intro"><h2>บัพ</h2><p>Priest / Merchant</p></div>
+          <div id="buff-state" class="drawer-state">สถานะ: ปิด</div>
+          <div class="option-row"><label for="toggle-buff">ยืนบัพ</label><label class="switch"><input id="toggle-buff" type="checkbox" /><span class="switch-track"></span></label></div>
+          <div class="option-row"><label for="buff-seconds">รอบบัพ (โหมดปกติ)</label><div class="number-with-unit"><input id="buff-seconds" type="number" min="10" max="3600" value="50" /><span>วินาที</span></div></div>
+          <p class="field-note">โหมดสลับตัวละครใช้รอบ 50 วินาทีตาม extension</p>
+          <div class="option-row"><label for="buff-farm-anchor-enabled">ตรวจพื้นที่จุดฟาร์ม</label><label class="switch"><input id="buff-farm-anchor-enabled" type="checkbox" checked /><span class="switch-track"></span></label></div>
+          <div class="option-row"><label for="buff-farm-anchor-tolerance">ระยะจากจุดเซฟ</label><div class="number-with-unit"><input id="buff-farm-anchor-tolerance" type="number" min="0" max="20" step="1" value="3" /><span>ช่อง</span></div></div>
+          <div class="option-row"><label for="buff-channel-fixed-enabled">Channel คงที่</label><label class="switch"><input id="buff-channel-fixed-enabled" type="checkbox" /><span class="switch-track"></span></label></div>
+          <div class="subsection-heading"><h3>สลับตัวละคร</h3><label class="switch"><input id="buff-character-rotation-enabled" type="checkbox" /><span class="switch-track"></span></label></div>
+          <div class="option-row"><label for="buff-character-index">ช่องตัวละครที่จะเข้าใหม่</label><select id="buff-character-index"><option value="0">ช่อง 1</option><option value="1">ช่อง 2</option><option value="2">ช่อง 3</option></select></div>
+          <div class="option-row"><label for="buff-sit-after-login">นั่งพักหลังเข้าเกม</label><label class="switch"><input id="buff-sit-after-login" type="checkbox" /><span class="switch-track"></span></label></div>
+          <div class="option-row"><label for="buff-party-leader-channel-follow-enabled">ตาม Channel คนแรก</label><label class="switch"><input id="buff-party-leader-channel-follow-enabled" type="checkbox" /><span class="switch-track"></span></label></div>
+          <div class="subsection-heading"><h3>ตัวเลือกบัพ</h3></div>
+          <div class="option-row"><label for="buff-return-to-original-class">กลับอาชีพเดิม</label><label class="switch"><input id="buff-return-to-original-class" type="checkbox" /><span class="switch-track"></span></label></div>
+          <div class="option-row"><label for="buff-assist-marker-enabled">แอสหมุด</label><label class="switch"><input id="buff-assist-marker-enabled" type="checkbox" /><span class="switch-track"></span></label></div>
+          <div class="option-row"><label for="buff-first-party-map-check-enabled">รอคนแรกเข้า Map</label><label class="switch"><input id="buff-first-party-map-check-enabled" type="checkbox" /><span class="switch-track"></span></label></div>
+          <div class="option-row"><label for="buff-screen-saver-enabled">Screen saver</label><label class="switch"><input id="buff-screen-saver-enabled" type="checkbox" /><span class="switch-track"></span></label></div>
+          <div class="subsection-heading"><h3>ประวัติการบัพ</h3></div>
+          <div class="log-tabs"><button type="button" data-buff-log-tab="history" aria-pressed="true">ประวัติการทำงาน</button><button type="button" data-buff-log-tab="errors" aria-pressed="false">ข้อผิดพลาด</button></div>
+          <ol id="buff-log-list" class="compact-log"><li class="empty-state">ยังไม่มีเหตุการณ์บัพ</li></ol>
+          <p id="buff-message" class="action-status" role="status" hidden></p>
+        </section>
+        <section class="drawer-panel" data-function-panel="settings" hidden>
+          <p>เปิดหน้าตั้งค่าในเกมก่อน แล้วใช้ค่าประหยัดกับบัญชีนี้</p>
+          <button id="apply-low-resource-settings" class="primary" type="button">ตั้งค่าเกมประหยัดสุด</button>
+          <p id="low-resource-status" class="action-status" role="status" hidden></p>
+        </section>
+        <section class="drawer-panel drawer-activity" data-function-panel="activity" hidden>
+          <p>เหตุการณ์ของบัญชีนี้ <span id="activity-count">0</span> รายการ</p>
+          <ol id="activity-list" class="activity-list"></ol>
+        </section>
+      </aside>
+      <nav class="drawer-tabs" aria-label="เปิดแผงฟังก์ชัน">
+        <button type="button" data-function-tab="farm-point" aria-controls="drawer-content" aria-expanded="false">จุด</button>
+        <button type="button" data-function-tab="auto-farm" aria-controls="drawer-content" aria-expanded="false">ฟาร์ม</button>
+        <button type="button" data-function-tab="buff" aria-controls="drawer-content" aria-expanded="false">บัพ</button>
+        <button type="button" data-function-tab="settings" aria-controls="drawer-content" aria-expanded="false">ตั้งค่า</button>
+        <button type="button" data-function-tab="activity" aria-controls="drawer-content" aria-expanded="false">บันทึก</button>
+      </nav>
+    </div>
+    <script type="module" src="/drawer.js"></script>
+  </body>
+</html>
