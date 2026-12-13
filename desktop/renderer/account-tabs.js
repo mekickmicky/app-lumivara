@@ -22,7 +22,10 @@ function makeVitalMeter(label, field) {
   const fill = document.createElement('span');
   fill.className = 'tab-meter-fill';
   track.append(fill);
-  meter.append(caption, track);
+  const value = document.createElement('span');
+  value.className = 'tab-meter-value';
+  value.hidden = field !== 'hp';
+  meter.append(caption, value, track);
   return meter;
 }
 
@@ -42,12 +45,28 @@ export function createAccountTabs(tabs, onSelect, onRemove) {
       const meter = row.querySelector(`[data-field="${field}"]`);
       const known = Number.isFinite(value);
       meter.dataset.known = String(known);
-      meter.querySelector('.tab-meter-fill').style.width = `${known ? value : 0}%`;
+      const fillValue = field === 'hp' && Number.isFinite(info.hpFillPercent) ? info.hpFillPercent : value;
+      meter.querySelector('.tab-meter-fill').style.width = `${known ? fillValue : 0}%`;
       if (known) meter.setAttribute('aria-valuenow', String(Math.round(value)));
       else meter.removeAttribute('aria-valuenow');
     }
-    row.querySelector('.account-tab').setAttribute('aria-label',
-      `เลือกบัญชี ${profile.characterName || profile.name}${profile.className ? ` อาชีพ ${profile.className}` : ''}, ${info.level || 'ไม่ทราบเลเวล'}, Silver ${info.silverFull || info.silver || 'ไม่ทราบ'}`);
+    const hpMeter = row.querySelector('[data-field="hp"]');
+    hpMeter.querySelector('.tab-meter-value').textContent = info.hpDisplay || '';
+    hpMeter.setAttribute('aria-label', info.hpDisplay ? `HP ${info.hpDisplay}` : 'HP');
+    const shield = hpMeter.querySelector('.tab-meter-shield');
+    const track = hpMeter.querySelector('.tab-meter-track');
+    if (shield) shield.remove();
+    if (Number.isFinite(info.hpPercent) && info.hpShieldPercent > 0) {
+      const segment = document.createElement('span');
+      segment.className = 'tab-meter-shield';
+      segment.setAttribute('aria-hidden', 'true');
+      const hpFillPercent = Number.isFinite(info.hpFillPercent) ? info.hpFillPercent : info.hpPercent;
+      segment.style.left = `${Math.max(0, Math.min(100, hpFillPercent))}%`;
+      segment.style.width = `${Math.max(0, Math.min(100 - hpFillPercent, info.hpShieldPercent))}%`;
+      track.append(segment);
+    }
+    const button = row.querySelector('.account-tab');
+    button.dataset.baseLabel = `เลือกบัญชี ${profile.characterName || profile.name}${profile.className ? ` อาชีพ ${profile.className}` : ''}, ${info.level || 'ไม่ทราบเลเวล'}, Silver ${info.silverFull || info.silver || 'ไม่ทราบ'}`;
   }
 
   function render(nextProfiles, activeAccountId, stateFor, infos) {
@@ -118,5 +137,5 @@ export function createAccountTabs(tabs, onSelect, onRemove) {
     }
   }
 
-  return { render, updateInfo };
+  return { render, updateInfo, updateBuffOverlay: () => {}, tickBuffOverlays: () => {} };
 }

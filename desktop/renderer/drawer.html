@@ -14,8 +14,15 @@
           <div><span id="drawer-account" class="eyebrow"></span><h1 id="drawer-title">ฟังก์ชัน</h1></div>
           <button id="close-drawer" type="button">ย่อ</button>
         </header>
-        <section class="drawer-panel" data-function-panel="farm-point" hidden>
-          <div class="section-intro"><h2>จุดฟาร์ม</h2><p>ใช้ร่วมกันในบัญชีนี้</p></div>
+        <section class="drawer-panel" data-function-panel="auto-farm" hidden>
+          <div class="section-intro"><h2>ฟาร์ม</h2><p id="farm-target-summary">ยังไม่ได้ตั้งจุดฟาร์ม</p></div>
+          <div class="farm-minimap-card">
+            <div class="farm-minimap-heading"><strong>แผนที่ย่อของเกม</strong><span>แตะเพื่อเดิน</span></div>
+            <img id="farm-minimap-preview" alt="แผนที่ย่อในเกม คลิกเพื่อเดิน" role="button" tabindex="0" hidden />
+            <p id="farm-minimap-status" class="farm-minimap-status" role="status">เปิดหน้าเกมเพื่อแสดงแผนที่</p>
+          </div>
+          <details id="farm-point-details" open>
+          <summary>จุดฟาร์มของบัญชีนี้</summary>
           <form id="farm-point-form">
             <label class="field-label" for="farm-point-map">Map</label>
             <select id="farm-point-map" required><option value="">เลือก Map ฟาร์ม</option></select>
@@ -30,23 +37,34 @@
           </form>
           <div id="farm-point-state" class="drawer-state">ยังไม่ได้บันทึก Map / X,Y / Channel</div>
           <p id="farm-point-message" class="action-status" role="status" hidden></p>
-        </section>
-        <section class="drawer-panel" data-function-panel="auto-farm" hidden>
-          <div class="section-intro"><h2>ฟาร์ม</h2><p id="farm-target-summary">ยังไม่ได้ตั้งจุดฟาร์ม</p></div>
+          <div class="option-row"><label for="farm-range-enabled">จำกัดพื้นที่</label><label class="switch"><input id="farm-range-enabled" type="checkbox" /><span class="switch-track"></span></label></div>
+          <div class="option-row"><label for="farm-range-radius">รัศมี</label><div class="number-with-unit"><input id="farm-range-radius" type="number" min="50" max="2000" step="10" value="300" /><span>px</span></div></div>
+          </details>
           <div id="auto-farm-state" class="drawer-state">สถานะ: ปิด</div>
           <div class="option-row"><label for="toggle-auto-farm">กลับจุดฟาร์ม</label><label class="switch"><input id="toggle-auto-farm" type="checkbox" /><span class="switch-track"></span></label></div>
-          <div class="option-row"><label for="farm-range-enabled">จำกัดพื้นที่หาของ</label><label class="switch"><input id="farm-range-enabled" type="checkbox" /><span class="switch-track"></span></label></div>
-          <div class="option-row"><label for="farm-range-radius">รัศมี</label><div class="number-with-unit"><input id="farm-range-radius" type="number" min="50" max="2000" step="10" value="300" /><span>px</span></div></div>
           <div class="option-row"><label for="farm-dash-enabled">Auto Dash</label><label class="switch"><input id="farm-dash-enabled" type="checkbox" /><span class="switch-track"></span></label></div>
           <div class="option-row"><label for="farm-canvas-disabled">ปิด Canvas render</label><label class="switch"><input id="farm-canvas-disabled" type="checkbox" /><span class="switch-track"></span></label></div>
-          <div class="subsection-heading"><h3>Preset จุดฟาร์ม</h3><button id="add-farm-preset" type="button">+ บันทึก Preset</button></div>
+          <div class="subsection-heading"><h3>Preset จุดฟาร์ม</h3></div>
+          <div class="action-row"><input id="farm-preset-name" type="text" maxlength="40" placeholder="ชื่อ Preset" aria-label="ชื่อ Preset จุดฟาร์ม" /><button id="add-farm-preset" type="button">+ บันทึก Preset</button></div>
           <div id="farm-preset-list" class="preset-list"><p class="empty-state">ยังไม่มี Preset</p></div>
           <p id="auto-farm-message" class="action-status" role="status" hidden></p>
         </section>
         <section class="drawer-panel" data-function-panel="buff" hidden>
           <div class="section-intro"><h2>บัพ</h2><p>Priest / Merchant</p></div>
           <div id="buff-state" class="drawer-state">สถานะ: ปิด</div>
+          <div id="buff-countdown" class="buff-countdown" role="timer" aria-live="off" hidden></div>
           <div class="option-row"><label for="toggle-buff">ยืนบัพ</label><label class="switch"><input id="toggle-buff" type="checkbox" /><span class="switch-track"></span></label></div>
+          <h3>จุดยืนบัพของบัญชีนี้</h3>
+          <div id="buff-point-state" class="drawer-state">ยังไม่ได้บันทึกจุดบัพ</div>
+          <form id="buff-point-form">
+            <label class="field-label" for="buff-point-map">Map</label><select id="buff-point-map" required><option value="">เลือก Map บัพ</option></select>
+            <div class="form-grid three"><div><label class="field-label" for="buff-point-x">พิกัด X</label><input id="buff-point-x" type="number" min="0" max="100" step="0.1" required /></div><div><label class="field-label" for="buff-point-y">พิกัด Y</label><input id="buff-point-y" type="number" min="0" max="100" step="0.1" required /></div><div><label class="field-label" for="buff-point-channel">Channel</label><input id="buff-point-channel" type="number" min="1" step="1" /></div></div>
+            <label class="field-label" for="buff-point-channel-type">ประเภท Channel</label><select id="buff-point-channel-type"><option value="normal">ปกติ</option><option value="pk">PK</option></select>
+            <div class="action-row"><button id="read-buff-point" type="button">อ่านตำแหน่งปัจจุบัน</button><button class="primary" type="submit">บันทึกจุดบัพ</button><button id="buff-point-copy-farm" type="button">คัดลอกจากจุดฟาร์ม</button></div>
+          </form>
+          <div class="subsection-heading"><h3>Preset จุดบัพ</h3></div>
+          <div class="action-row"><input id="buff-preset-name" type="text" maxlength="40" placeholder="ชื่อ Preset" aria-label="ชื่อ Preset จุดบัพ" /><button id="add-buff-preset" type="button">+ บันทึก Preset</button></div>
+          <div id="buff-preset-list" class="preset-list"><p class="empty-state">ยังไม่มี Preset จุดบัพ</p></div>
           <div class="option-row"><label for="buff-seconds">รอบบัพ (โหมดปกติ)</label><div class="number-with-unit"><input id="buff-seconds" type="number" min="10" max="3600" value="50" /><span>วินาที</span></div></div>
           <p class="field-note">โหมดสลับตัวละครใช้รอบ 50 วินาทีตาม extension</p>
           <div class="option-row"><label for="buff-farm-anchor-enabled">ตรวจพื้นที่จุดฟาร์ม</label><label class="switch"><input id="buff-farm-anchor-enabled" type="checkbox" checked /><span class="switch-track"></span></label></div>
@@ -77,9 +95,8 @@
         </section>
       </aside>
       <nav class="drawer-tabs" aria-label="เปิดแผงฟังก์ชัน">
-        <button type="button" data-function-tab="farm-point" aria-controls="drawer-content" aria-expanded="false">จุด</button>
         <button type="button" data-function-tab="auto-farm" aria-controls="drawer-content" aria-expanded="false">ฟาร์ม</button>
-        <button type="button" data-function-tab="buff" aria-controls="drawer-content" aria-expanded="false">บัพ</button>
+        <button type="button" data-function-tab="buff" aria-controls="drawer-content" aria-expanded="false" hidden>บัพ</button>
         <button type="button" data-function-tab="settings" aria-controls="drawer-content" aria-expanded="false">ตั้งค่า</button>
         <button type="button" data-function-tab="activity" aria-controls="drawer-content" aria-expanded="false">บันทึก</button>
       </nav>

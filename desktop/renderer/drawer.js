@@ -1,5 +1,6 @@
 import './drawer.css';
 import { FARM_MAPS } from '../../src/domain/map-catalog.mjs';
+import { buffCountdownLabel } from '../../src/domain/buff-presentation.mjs';
 
 const api = window.lumivaraDrawer;
 const content = document.getElementById('drawer-content');
@@ -13,6 +14,7 @@ const activityList = document.getElementById('activity-list');
 const eventsByAccount = new Map();
 const lowResourceStatusByAccount = new Map();
 const automationByAccount = new Map();
+const farmPointDetailsOpenByAccount = new Map();
 const featureLabels = {
   OFF: 'ปิด', STARTING: 'กำลังเริ่ม', ACTIVE: 'ทำงาน', TRAVELING: 'กำลังกลับจุดฟาร์ม',
   WAITING: 'รอรอบถัดไป', CASTING: 'กำลังบัพ', WAITING_FOR_GAME: 'รอหน้าเกม',
@@ -28,6 +30,16 @@ const featureLabels = {
   REVIVING: 'กำลังเกิดใหม่', WAITING_FOR_PARTY: 'รอสมาชิกปาร์ตี้เข้า Map',
   PREPARING_SCREEN_SAVER: 'ปลด Screen saver', TRAVELING: 'กำลังกลับจุดฟาร์ม',
   FOLLOWING_PARTY_CHANNEL: 'ตาม Channel ปาร์ตี้',
+  RETURNING_TO_MAP: 'กำลังกลับเข้า Map', TOWN_TRIP_REQUESTED: 'ส่งคำสั่งกลับ Map แล้ว',
+  RETURNING_TO_POINT: 'กำลังกลับพิกัด', MOVING_TO_POINT: 'กำลังเดินไปพิกัด',
+  VERIFYING_ARRIVAL: 'ตรวจยืนยันจุดถึงแล้ว', AT_FARM: 'อยู่ที่จุดฟาร์ม',
+  DEATH_DETECTED: 'ตรวจพบตัวละครล้ม', REVIVE_REQUESTED: 'ส่งคำสั่งเกิดใหม่แล้ว',
+  RETRYING: 'ลองสั่งใหม่', WAITING_FOR_LOCATION: 'รออ่านตำแหน่ง',
+  AT_FARM_CHANNEL_MISMATCH: 'ถึงจุดแล้ว แต่ Channel ไม่ตรง', RECONFIGURING: 'กำลังปรับจุดฟาร์ม',
+  STOPPING: 'กำลังหยุด Auto Farm',
+  READY: 'พร้อม', REQUEST_SENT: 'ส่งคำสั่งแล้ว', PAUSED_FOR_TRAVEL: 'หยุดชั่วคราวระหว่างเดินทาง',
+  WAITING_FOR_PAGE: 'รอหน้าเกม', ACTIVE: 'ทำงาน', OFF: 'ปิด',
+  APPLYING: 'กำลังตั้งค่า', WAITING_FOR_CONTROLS: 'รอตัวเลือกในเกม', WAITING_FOR_WORLD_BOSS: 'รอ World Boss จบ',
 };
 const titles = {
   'farm-point': 'จุดฟาร์มร่วม',
@@ -40,16 +52,25 @@ const titles = {
 let activeAccountId = null;
 let activeFunction = null;
 let selectionVersion = -1;
+let farmPreviewTimer = null;
+let farmPreviewSession = 0;
+let farmPreviewAccountId = null;
+let farmPreviewInFlight = false;
+let latestFarmPreviewFrame = null;
 let pointFormAccountId = null;
 let pointFormSignature = null;
+let buffPointFormAccountId = null;
+const observedPointsByAccount = new Map();
 let buffLogTab = 'history';
 
 const farmMapSelect = document.getElementById('farm-point-map');
+const buffMapSelect = document.getElementById('buff-point-map');
 for (const [area, name] of FARM_MAPS) {
   const option = document.createElement('option');
   option.value = area;
   option.textContent = name;
   farmMapSelect.append(option);
+  const buffOption = document.createElement('option'); buffOption.value = area; buffOption.textContent = name; buffMapSelect.append(buffOption);
 }
 
 function fillPointForm(point) {
@@ -65,6 +86,16 @@ function fillPointForm(point) {
   document.getElementById('farm-point-y').value = point?.y ?? '';
   document.getElementById('farm-point-channel').value = point?.channel ?? '';
   document.getElementById('farm-point-channel-type').value = point?.channelType === 'pk' ? 'pk' : 'normal';
+}
+
+function fillBuffPointForm(point) {
+  const select = buffMapSelect; const key = point?.mapKey || '';
+  if (key && ![...select.options].some((option) => option.value === key)) { const option = document.createElement('option'); option.value = key; option.textContent = point.mapName || key; select.append(option); }
+  select.value = key;
+  document.getElementById('buff-point-x').value = point?.x ?? '';
+  document.getElementById('buff-point-y').value = point?.y ?? '';
+  document.getElementById('buff-point-channel').value = point?.channel ?? '';
+  document.getElementById('buff-point-channel-type').value = point?.channelType === 'pk' ? 'pk' : 'normal';
 }
 
 function renderBuffLog() {
@@ -134,9 +165,33 @@ function setActionMessage(id, message, error = false) {
   element.dataset.error = String(error);
 }
 
+function automationFailureLabel(reason) {
+  const labels = {
+    'farm-point-not-saved': 'จุดฟาร์มยังไม่ได้บันทึกสำหรับบัญชีนี้ อ่านตำแหน่งแล้วกด “บันทึกจุด” ก่อนเริ่ม Buff',
+    'farm-anchor-readback-failed': 'เดินถึงตำแหน่งที่ตั้งไว้ไม่ได้ กรุณาตรวจ Map และพิกัดจุดฟาร์ม',
+    'character-slot-1-unavailable': 'ไม่พบตัวละครช่อง 1 ในหน้าเลือกตัวละคร ตรวจช่องที่เลือกแล้วลองใหม่',
+    'character-slot-2-unavailable': 'ไม่พบตัวละครช่อง 2 ในหน้าเลือกตัวละคร ตรวจช่องที่เลือกแล้วลองใหม่',
+    'character-slot-3-unavailable': 'ไม่พบตัวละครช่อง 3 ในหน้าเลือกตัวละคร ตรวจช่องที่เลือกแล้วลองใหม่',
+    'character-slot-1-unavailable-or-selector-not-ready': 'หน้าเลือกตัวละครหรือช่อง 1 ยังไม่พร้อม ระบบจะลองใหม่เมื่อหน้าพร้อม',
+    'character-slot-2-unavailable-or-selector-not-ready': 'หน้าเลือกตัวละครหรือช่อง 2 ยังไม่พร้อม ระบบจะลองใหม่เมื่อหน้าพร้อม',
+    'character-slot-3-unavailable-or-selector-not-ready': 'หน้าเลือกตัวละครหรือช่อง 3 ยังไม่พร้อม ระบบจะลองใหม่เมื่อหน้าพร้อม',
+    'bridge-response-mismatch-login-state-unconfirmed': 'หน้าเกมกำลังเปลี่ยนหลังเลือกตัวละคร แต่ยังยืนยันว่าเข้าเกมไม่สำเร็จ ระบบจะลองใหม่',
+    'bridge-response-mismatch-selector-unconfirmed': 'หน้าเกมกำลังเปลี่ยนหลังเปิดหน้าเลือกตัวละคร แต่ยังอ่านช่องตัวละครไม่ได้ ระบบจะลองใหม่',
+    'character-selector-slot-1-unavailable': 'เปิดหน้าเลือกตัวละครแล้ว แต่ไม่พบช่อง 1 ระบบจะลองใหม่',
+    'character-selector-slot-2-unavailable': 'เปิดหน้าเลือกตัวละครแล้ว แต่ไม่พบช่อง 2 ระบบจะลองใหม่',
+    'character-selector-slot-3-unavailable': 'เปิดหน้าเลือกตัวละครแล้ว แต่ไม่พบช่อง 3 ระบบจะลองใหม่',
+    'character-selector-readback-timeout': 'ยังยืนยันหน้าเลือกตัวละครไม่ได้ ระบบจะลองใหม่',
+    'control-unavailable': 'ไม่พบปุ่มเปิดหน้าเลือกตัวละคร กรุณาตรวจว่าหน้าเกมพร้อม',
+  };
+  return labels[reason] || reason || 'สั่งงานไม่สำเร็จ';
+}
+
 function renderAutomation() {
   const snapshot = automationByAccount.get(activeAccountId) || {};
   const point = snapshot.farmPoint;
+  const pointDetails = document.getElementById('farm-point-details');
+  if (!farmPointDetailsOpenByAccount.has(activeAccountId)) farmPointDetailsOpenByAccount.set(activeAccountId, !point);
+  pointDetails.open = farmPointDetailsOpenByAccount.get(activeAccountId);
   const signature = JSON.stringify(point || null);
   if (pointFormAccountId !== activeAccountId || pointFormSignature !== signature) {
     fillPointForm(point);
@@ -144,14 +199,27 @@ function renderAutomation() {
     pointFormSignature = signature;
   }
   document.getElementById('farm-point-state').textContent = point
-    ? `${point.mapName} · X ${point.x}, Y ${point.y}${point.channel ? ` · ${point.channelType === 'pk' ? 'PK ' : ''}CH ${point.channel}` : ''}`
+    ? `${point.mapName} · X ${point.x}, Y ${point.y}${point.channel ? ` · ${point.channelType === 'pk' ? 'PK ' : ''}CH ${point.channel}` : ''} · ${point.source === 'game-read' ? 'อ่านจากหน้าเกม' : 'กรอกเอง'}`
     : 'ยังไม่ได้บันทึก Map / X,Y / Channel';
+  const buffPoint = snapshot.buffPoint;
+  if (buffPointFormAccountId !== activeAccountId || !document.getElementById('buff-point-form').contains(document.activeElement)) fillBuffPointForm(buffPoint);
+  buffPointFormAccountId = activeAccountId;
+  const buffPointState = document.getElementById('buff-point-state');
+  if (buffPointState) buffPointState.textContent = buffPoint ? `${buffPoint.mapName} · X ${buffPoint.x}, Y ${buffPoint.y}${buffPoint.channel ? ` · CH ${buffPoint.channel}` : ''} · ${buffPoint.source === 'game-read' ? 'อ่านจากหน้าเกม' : 'กรอกเอง'}` : 'ยังไม่ได้บันทึกจุดบัพ';
   const autoFarm = snapshot.autoFarm || { status: 'OFF' };
+  const effects = snapshot.farmEffects || {};
   const buff = snapshot.buff || { status: 'OFF' };
   document.getElementById('farm-target-summary').textContent = point
     ? `${point.mapName} · X ${point.x}, Y ${point.y}` : 'ยังไม่ได้ตั้งจุดฟาร์ม';
-  document.getElementById('auto-farm-state').textContent = `สถานะ: ${featureLabels[autoFarm.status] || autoFarm.status}${autoFarm.error ? ` · ${autoFarm.error}` : ''}`;
-  document.getElementById('buff-state').textContent = `สถานะ: ${featureLabels[buff.status] || buff.status}${buff.error ? ` · ${buff.error}` : ''}`;
+  const effectsSummary = [
+    effects.rangeStatus && effects.rangeStatus !== 'OFF' ? `พื้นที่ ${featureLabels[effects.rangeStatus] || effects.rangeStatus}${effects.rangeMethod ? ' (ตั้งผ่าน UI)' : ''}` : '',
+    effects.dashEnabled ? `Dash ${featureLabels[effects.dashStatus] || effects.dashStatus || 'รอ'}` : '',
+    effects.canvasDisabled ? `Canvas ${featureLabels[effects.canvasStatus] || effects.canvasStatus || 'รอ'}` : '',
+  ].filter(Boolean).join(' · ');
+  document.getElementById('auto-farm-state').textContent = `สถานะ: ${featureLabels[autoFarm.phase] || autoFarm.phase || featureLabels[autoFarm.status] || autoFarm.status}${autoFarm.error ? ` · ${automationFailureLabel(autoFarm.error)}` : ''}${effectsSummary ? ` · ${effectsSummary}` : ''}${effects.rangeError ? ` · พื้นที่: ${effects.rangeError}` : ''}${effects.dashError ? ` · Dash: ${effects.dashError}` : ''}${effects.canvasError ? ` · Canvas: ${effects.canvasError}` : ''}`;
+  const buffPhase = featureLabels[buff.phase] || buff.phase;
+  document.getElementById('buff-state').textContent = `สถานะ: ${featureLabels[buff.status] || buff.status}${buff.status === 'ON' && buffPhase ? ` · ${buffPhase}` : ''}${buff.error ? ` · ${automationFailureLabel(buff.error)}` : ''}`;
+  renderBuffCountdown();
   document.getElementById('toggle-auto-farm').checked = autoFarm.status !== 'OFF';
   document.getElementById('toggle-buff').checked = buff.status !== 'OFF';
   const secondsInput = document.getElementById('buff-seconds');
@@ -165,6 +233,7 @@ function renderAutomation() {
   const radiusInput = document.getElementById('farm-range-radius');
   if (document.activeElement !== radiusInput) radiusInput.value = String(farmConfig.rangeRadius || 300);
   renderFarmPresets(snapshot);
+  renderBuffPresets(snapshot);
   const buffConfig = snapshot.buffConfig || {};
   const checkboxConfig = {
     'buff-farm-anchor-enabled': buffConfig.farmAnchorEnabled !== false,
@@ -187,6 +256,15 @@ function renderAutomation() {
   for (const id of ['read-farm-point', 'save-farm-point', 'toggle-auto-farm', 'toggle-buff']) {
     document.getElementById(id).disabled = !activeAccountId;
   }
+}
+
+function renderBuffCountdown() {
+  const output = document.getElementById('buff-countdown');
+  if (!output) return;
+  const buff = automationByAccount.get(activeAccountId)?.buff || {};
+  const label = buffCountdownLabel(buff);
+  output.textContent = label || '';
+  output.hidden = !label;
 }
 
 function syncBuffControls() {
@@ -213,15 +291,16 @@ function renderFarmPresets(snapshot = {}) {
   }
   for (const preset of presets) {
     const row = document.createElement('div'); row.className = 'preset-row';
-    const summary = document.createElement('span'); summary.textContent = `${preset.name} · ${preset.point.mapName} · X ${preset.point.x}, Y ${preset.point.y}`;
+    const summary = document.createElement('span'); summary.textContent = `${preset.name} · ${preset.point.mapName} · X ${preset.point.x}, Y ${preset.point.y} · จำกัดพื้นที่ ${preset.farmConfig?.rangeEnabled ? 'เปิด' : 'ปิด'} · รัศมี ${preset.farmConfig?.rangeRadius ?? 300}px`;
     const apply = document.createElement('button'); apply.type = 'button'; apply.textContent = 'ใช้';
     apply.addEventListener('click', async () => {
+      const accountId = activeAccountId;
       try {
-        const result = await api.saveFarmPoint(activeAccountId, preset.point);
+        const result = await api.saveAutomationSettings(accountId, { applyFarmPresetId: preset.id });
+        if (!result?.success) throw new Error(result?.reason || 'ใช้ Preset ไม่สำเร็จ');
         updateAutomation(result);
-        if (preset.farmConfig) updateAutomation(await api.saveAutomationSettings(activeAccountId, { farmConfig: preset.farmConfig }));
-        setAccountActionMessage(activeAccountId, 'farm-point-message', `ใช้ Preset ${preset.name} แล้ว`);
-      } catch (error) { setAccountActionMessage(activeAccountId, 'farm-point-message', error.message || 'ใช้ Preset ไม่สำเร็จ', true); }
+        setAccountActionMessage(accountId, 'auto-farm-message', `ใช้ Preset ${preset.name} แล้ว`);
+      } catch (error) { setAccountActionMessage(accountId, 'auto-farm-message', error.message || 'ใช้ Preset ไม่สำเร็จ', true); }
     });
     const remove = document.createElement('button'); remove.type = 'button'; remove.textContent = 'ลบ';
     remove.addEventListener('click', () => saveAutomationSettings({ farmPresets: presets.filter((item) => item.id !== preset.id) }));
@@ -229,11 +308,55 @@ function renderFarmPresets(snapshot = {}) {
   }
 }
 
+function renderBuffPresets(snapshot = {}) {
+  const list = document.getElementById('buff-preset-list');
+  if (!list) return;
+  list.replaceChildren();
+  const presets = Array.isArray(snapshot.buffPresets) ? snapshot.buffPresets : [];
+  if (!presets.length) {
+    const empty = document.createElement('p'); empty.className = 'empty-state'; empty.textContent = 'ยังไม่มี Preset จุดบัพ'; list.append(empty); return;
+  }
+  for (const preset of presets) {
+    if (!preset?.point) continue;
+    const row = document.createElement('div'); row.className = 'preset-row';
+    const summary = document.createElement('span');
+    const point = preset.point;
+    const channel = point.channel ? ` · ${point.channelType === 'pk' ? 'PK ' : ''}CH ${point.channel}` : '';
+    summary.textContent = `${preset.name} · ${point.mapName} · X ${point.x}, Y ${point.y}${channel} · tolerance ${preset.anchorTolerance}`;
+    const apply = document.createElement('button'); apply.type = 'button'; apply.textContent = 'ใช้';
+    apply.addEventListener('click', async () => {
+      const accountId = activeAccountId;
+      if (!accountId) return;
+      try {
+        const result = await api.saveAutomationSettings(accountId, { applyBuffPresetId: preset.id });
+        if (!result?.success) throw new Error(result?.reason || 'ใช้ Preset จุดบัพไม่สำเร็จ');
+        updateAutomation(result);
+        setAccountActionMessage(accountId, 'buff-message', result.buffPointDeferred
+          ? `ใช้ Preset ${preset.name} ในการเริ่มครั้งถัดไปแล้ว · Buff ที่กำลังทำงานยังใช้จุดเดิม`
+          : `ใช้ Preset ${preset.name} แล้ว`);
+      } catch (error) { setAccountActionMessage(accountId, 'buff-message', error.message || 'ใช้ Preset จุดบัพไม่สำเร็จ', true); }
+    });
+    const remove = document.createElement('button'); remove.type = 'button'; remove.textContent = 'ลบ';
+    remove.addEventListener('click', async () => {
+      const accountId = activeAccountId;
+      const current = automationByAccount.get(accountId) || {};
+      const next = (current.buffPresets || []).filter((item) => item.id !== preset.id);
+      try {
+        const result = await api.saveAutomationSettings(accountId, { buffPresets: next });
+        if (!result?.success) throw new Error(result?.reason || 'ลบ Preset จุดบัพไม่สำเร็จ');
+        updateAutomation(result);
+        setAccountActionMessage(accountId, 'buff-message', `ลบ Preset ${preset.name} แล้ว`);
+      } catch (error) { setAccountActionMessage(accountId, 'buff-message', error.message || 'ลบ Preset จุดบัพไม่สำเร็จ', true); }
+    });
+    row.append(summary, apply, remove); list.append(row);
+  }
+}
+
 async function saveAutomationSettings(patch) {
   const accountId = activeAccountId;
-  if (!accountId) return;
-  try { updateAutomation(await api.saveAutomationSettings(accountId, patch)); }
-  catch (error) { setAccountActionMessage(accountId, 'auto-farm-message', error.message || 'บันทึกตัวเลือกไม่สำเร็จ', true); }
+  if (!accountId) return false;
+  try { const result = await api.saveAutomationSettings(accountId, patch); if (!result?.success) throw new Error(result?.reason || 'บันทึกตัวเลือกไม่สำเร็จ'); updateAutomation(result); return true; }
+  catch (error) { setAccountActionMessage(accountId, 'auto-farm-message', error.message || 'บันทึกตัวเลือกไม่สำเร็จ', true); return false; }
 }
 
 function updateAutomation(snapshot) {
@@ -248,6 +371,7 @@ function setAccountActionMessage(accountId, id, message, error = false) {
 
 function setAccount(payload) {
   if ((payload?.selectionVersion ?? 0) < selectionVersion) return;
+  const previousAccountId = activeAccountId;
   selectionVersion = payload?.selectionVersion ?? 0;
   activeAccountId = payload?.accountId || null;
   accountLabel.textContent = payload?.name || '';
@@ -261,9 +385,11 @@ function setAccount(payload) {
   renderEvents();
   renderLowResourceStatus();
   renderAutomation();
+  if (previousAccountId !== activeAccountId) syncFarmMinimapPreview();
 }
 
 function showFunction(name) {
+  if (name === 'buff') name = null;
   activeFunction = name && name !== activeFunction && titles[name] ? name : null;
   content.hidden = !activeFunction;
   title.textContent = titles[activeFunction] || 'ฟังก์ชัน';
@@ -274,6 +400,84 @@ function showFunction(name) {
     section.hidden = section.dataset.functionPanel !== activeFunction;
   }
   api?.setExpanded(Boolean(activeFunction));
+  syncFarmMinimapPreview();
+}
+
+function stopFarmMinimapPreview() {
+  farmPreviewSession += 1;
+  if (farmPreviewTimer !== null) clearTimeout(farmPreviewTimer);
+  farmPreviewTimer = null;
+  farmPreviewInFlight = false;
+  const previousAccount = farmPreviewAccountId;
+  farmPreviewAccountId = null;
+  latestFarmPreviewFrame = null;
+  const image = document.getElementById('farm-minimap-preview');
+  image.hidden = true;
+  image.removeAttribute('src');
+  document.getElementById('farm-minimap-status').textContent = 'เปิดหน้าเกมเพื่อแสดงแผนที่';
+  if (previousAccount) void api?.setFarmMinimapPreview(previousAccount, false).catch(() => {});
+}
+
+function syncFarmMinimapPreview() {
+  const accountId = activeFunction === 'auto-farm' ? activeAccountId : null;
+  if (!accountId) { if (farmPreviewAccountId || latestFarmPreviewFrame) stopFarmMinimapPreview(); return; }
+  if (farmPreviewAccountId === accountId) return;
+  stopFarmMinimapPreview();
+  const session = ++farmPreviewSession;
+  farmPreviewAccountId = accountId;
+  document.getElementById('farm-minimap-status').textContent = 'กำลังเชื่อมต่อแผนที่เกม…';
+  void api.setFarmMinimapPreview(accountId, true).then((active) => {
+    if (session !== farmPreviewSession || farmPreviewAccountId !== accountId) return;
+    if (!active) { document.getElementById('farm-minimap-status').textContent = 'เปิดแผงฟาร์มเพื่อแสดงแผนที่'; return; }
+    void captureFarmMinimap(session, accountId);
+  }).catch(() => {
+    if (session === farmPreviewSession) document.getElementById('farm-minimap-status').textContent = 'อ่านแผนที่เกมไม่ได้';
+  });
+}
+
+async function captureFarmMinimap(session, accountId) {
+  if (session !== farmPreviewSession || farmPreviewInFlight || farmPreviewAccountId !== accountId || activeFunction !== 'auto-farm') return;
+  farmPreviewInFlight = true;
+  try {
+    const frame = await api.readFarmMinimap(accountId);
+    if (session !== farmPreviewSession || farmPreviewAccountId !== accountId || activeAccountId !== accountId || activeFunction !== 'auto-farm') return;
+    if (!frame?.success || typeof frame.dataUrl !== 'string' || !frame.dataUrl.startsWith('data:image/png;base64,')) {
+      latestFarmPreviewFrame = null;
+      document.getElementById('farm-minimap-preview').hidden = true;
+      document.getElementById('farm-minimap-status').textContent = minimapFailureLabel(frame?.reason);
+      return;
+    }
+    latestFarmPreviewFrame = frame;
+    const image = document.getElementById('farm-minimap-preview');
+    image.src = frame.dataUrl;
+    image.hidden = false;
+    document.getElementById('farm-minimap-status').textContent = `${frame.mapName || frame.mapKey} · แผนที่สด`;
+  } catch {
+    if (session === farmPreviewSession) document.getElementById('farm-minimap-status').textContent = 'อ่านแผนที่เกมไม่ได้';
+  } finally {
+    if (session === farmPreviewSession) {
+      farmPreviewInFlight = false;
+      farmPreviewTimer = setTimeout(() => captureFarmMinimap(session, accountId), 1000);
+    }
+  }
+}
+
+function minimapFailureLabel(reason) {
+  const labels = {
+    'minimap-canvas-unavailable': 'ไม่พบแผนที่ย่อในหน้าเกม',
+    'minimap-not-visible': 'แผนที่ย่อยังไม่พร้อม',
+    'minimap-map-dimensions-unavailable': 'ยังไม่รองรับขนาด Map นี้',
+    'game-page-unavailable': 'เปิดหน้าเกมเพื่อแสดงแผนที่',
+    'bridge-unavailable': 'กำลังรอ Game Bridge',
+    'minimap-preview-inactive': 'เปิดแผงฟาร์มเพื่อแสดงแผนที่',
+    'minimap-frame-stale': 'ภาพแผนที่เปลี่ยนแล้ว กรุณาแตะอีกครั้ง',
+    'minimap-viewport-moved': 'ตำแหน่งแผนที่ขยับแล้ว กรุณาแตะอีกครั้ง',
+    'world-map-open': 'กำลังปิด World Map ก่อนเดิน',
+    'modal-open': 'ปิดหน้าต่างเกมก่อนเดิน',
+    'character-sitting': 'ยืนก่อนเดิน',
+    'auto-lock-active': 'ปิด Auto Lock ก่อนเดิน',
+  };
+  return labels[reason] || 'อ่านแผนที่เกมไม่ได้';
 }
 
 function setLowResourceStatus(accountId, message, error = false) {
@@ -310,6 +514,38 @@ for (const button of tabs.querySelectorAll('[data-function-tab]')) {
   button.addEventListener('click', () => showFunction(button.dataset.functionTab));
 }
 document.getElementById('close-drawer').addEventListener('click', () => showFunction(null));
+const farmMinimapPreview = document.getElementById('farm-minimap-preview');
+farmMinimapPreview.addEventListener('click', async (event) => {
+  const accountId = activeAccountId;
+  const frame = latestFarmPreviewFrame;
+  if (!accountId || !frame || frame.accountId !== accountId || farmPreviewAccountId !== accountId || farmMinimapPreview.hidden) return;
+  if (Date.now() - frame.capturedAt > 1800) {
+    document.getElementById('farm-minimap-status').textContent = 'ภาพแผนที่เก่า กำลังอัปเดต…';
+    return;
+  }
+  const rect = farmMinimapPreview.getBoundingClientRect();
+  const scale = Math.min(rect.width / farmMinimapPreview.naturalWidth, rect.height / farmMinimapPreview.naturalHeight);
+  const drawnWidth = farmMinimapPreview.naturalWidth * scale;
+  const drawnHeight = farmMinimapPreview.naturalHeight * scale;
+  const offsetX = (rect.width - drawnWidth) / 2;
+  const offsetY = (rect.height - drawnHeight) / 2;
+  const xFraction = (event.clientX - rect.left - offsetX) / drawnWidth;
+  const yFraction = (event.clientY - rect.top - offsetY) / drawnHeight;
+  if (![xFraction, yFraction].every((value) => Number.isFinite(value) && value >= 0 && value <= 1)) return;
+  document.getElementById('farm-minimap-status').textContent = 'กำลังส่งคำสั่งเดิน…';
+  const session = farmPreviewSession;
+  try {
+    const result = await api.clickFarmMinimap(accountId, frame.frameId, xFraction, yFraction);
+    if (session !== farmPreviewSession || activeAccountId !== accountId || activeFunction !== 'auto-farm') return;
+    document.getElementById('farm-minimap-status').textContent = result?.success
+      ? 'ส่งคำสั่งเดินแล้ว' : minimapFailureLabel(result?.reason);
+  } catch {
+    if (session === farmPreviewSession) document.getElementById('farm-minimap-status').textContent = 'ส่งคำสั่งเดินไม่ได้';
+  }
+});
+document.getElementById('farm-point-details').addEventListener('toggle', (event) => {
+  if (activeAccountId) farmPointDetailsOpenByAccount.set(activeAccountId, event.currentTarget.open);
+});
 lowResourceButton.addEventListener('click', applyLowResourceSettings);
 document.getElementById('read-farm-point').addEventListener('click', async () => {
   const accountId = activeAccountId;
@@ -318,14 +554,30 @@ document.getElementById('read-farm-point').addEventListener('click', async () =>
   button.disabled = true;
   setAccountActionMessage(accountId, 'farm-point-message', 'กำลังอ่านตำแหน่งเกม...');
   try {
-    fillPointForm(await api.readCurrentFarmLocation(accountId));
-    setAccountActionMessage(accountId, 'farm-point-message', 'อ่านตำแหน่งปัจจุบันแล้ว');
+    const result = await api.readCurrentFarmLocation(accountId);
+    if (!result?.success) throw new Error(locationFailureLabel(result?.reason));
+    fillPointForm(result.point);
+    observedPointsByAccount.set(accountId, result.point);
+    setAccountActionMessage(accountId, 'farm-point-message', 'อ่านแล้ว — กด “บันทึกจุด” เพื่อบันทึกจุดฟาร์ม');
   } catch (error) {
     setAccountActionMessage(accountId, 'farm-point-message', error.message || 'อ่านตำแหน่งไม่สำเร็จ', true);
   } finally {
     button.disabled = !activeAccountId;
   }
 });
+
+function locationFailureLabel(reason) {
+  const labels = {
+    'game-page-unavailable': 'บัญชีนี้ยังไม่ได้เปิดหน้าเกม',
+    'bridge-unavailable': 'ยังติดตั้ง Game Bridge ในหน้าเกมไม่สำเร็จ',
+    'map-unavailable': 'ยังอ่าน Map จากหน้าเกมไม่ได้',
+    'coordinates-unavailable': 'ยังอ่านพิกัด X/Y จากหน้าเกมไม่ได้',
+    'coordinates-invalid': 'พิกัดจากหน้าเกมไม่อยู่ในช่วง 0–100',
+    'account-unavailable': 'ไม่พบบัญชีนี้',
+    'page-changed-during-command': 'หน้าเกมเปลี่ยนระหว่างอ่านตำแหน่ง กรุณาลองอีกครั้ง',
+  };
+  return labels[reason] || `อ่านตำแหน่งไม่สำเร็จ (${reason || 'unknown'})`;
+}
 
 document.getElementById('farm-point-form').addEventListener('submit', async (event) => {
   event.preventDefault();
@@ -340,10 +592,24 @@ document.getElementById('farm-point-form').addEventListener('submit', async (eve
     channel: document.getElementById('farm-point-channel').value,
     channelType: document.getElementById('farm-point-channel-type').value,
   };
+  const observed = observedPointsByAccount.get(accountId);
+  const sameAsObserved = observed
+    && observed.mapKey === point.mapKey
+    && observed.mapName === point.mapName
+    && Number(observed.x) === Number(point.x)
+    && Number(observed.y) === Number(point.y)
+    && (observed.channel ?? '') === (point.channel === '' ? '' : Number(point.channel))
+    && observed.channelType === point.channelType;
+  if (sameAsObserved) {
+    point.source = 'game-read';
+    point.observedAt = observed.observedAt;
+  }
   button.disabled = true;
   setAccountActionMessage(accountId, 'farm-point-message', 'กำลังบันทึกจุดฟาร์ม...');
   try {
-    updateAutomation(await api.saveFarmPoint(accountId, point));
+    const result = await api.saveFarmPoint(accountId, point);
+    if (!result?.success) throw new Error(result?.reason || 'บันทึกจุดฟาร์มไม่สำเร็จ');
+    updateAutomation(result);
     setAccountActionMessage(accountId, 'farm-point-message', 'บันทึกจุดฟาร์มแล้ว');
   } catch (error) {
     setAccountActionMessage(accountId, 'farm-point-message', error.message || 'บันทึกจุดฟาร์มไม่สำเร็จ', true);
@@ -371,12 +637,63 @@ document.getElementById('add-farm-preset').addEventListener('click', async () =>
   const point = snapshot.farmPoint;
   if (!point) { setAccountActionMessage(activeAccountId, 'auto-farm-message', 'บันทึกจุดฟาร์มก่อนสร้าง Preset', true); return; }
   const presets = snapshot.farmPresets || [];
-  const name = `Preset ${presets.length + 1}`;
+  const nameInput = document.getElementById('farm-preset-name');
+  const name = nameInput.value.trim();
+  if (!name) { nameInput.focus(); setAccountActionMessage(activeAccountId, 'auto-farm-message', 'กรอกชื่อ Preset ก่อนบันทึก', true); return; }
   const preset = {
     id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-    name, point: { ...point }, farmConfig: { ...(snapshot.farmConfig || {}) },
+    name, point: { ...point }, farmConfig: {
+      rangeEnabled: document.getElementById('farm-range-enabled').checked,
+      rangeRadius: Number(document.getElementById('farm-range-radius').value),
+    },
   };
-  await saveAutomationSettings({ farmPresets: [...presets, preset] });
+  const saved = await saveAutomationSettings({ farmPresets: [...presets, preset] });
+  if (saved) nameInput.value = '';
+});
+
+document.getElementById('add-buff-preset')?.addEventListener('click', async () => {
+  const accountId = activeAccountId;
+  const snapshot = automationByAccount.get(accountId) || {};
+  const point = snapshot.buffPoint;
+  const name = document.getElementById('buff-preset-name').value.trim();
+  if (!accountId || !point) { setAccountActionMessage(accountId, 'buff-message', 'บันทึกจุดบัพก่อนสร้าง Preset', true); return; }
+  if (!name) { setAccountActionMessage(accountId, 'buff-message', 'กรอกชื่อ Preset จุดบัพก่อนบันทึก', true); return; }
+  const presets = Array.isArray(snapshot.buffPresets) ? snapshot.buffPresets : [];
+  if (presets.length >= 50) { setAccountActionMessage(accountId, 'buff-message', 'บันทึกได้สูงสุด 50 Preset จุดบัพต่อบัญชี', true); return; }
+  const id = globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  const preset = {
+    id, name, point: { ...point },
+    anchorTolerance: Number(snapshot.buffConfig?.farmAnchorTolerance ?? 3),
+  };
+  try {
+    const result = await api.saveAutomationSettings(accountId, { buffPresets: [...presets, preset] });
+    if (!result?.success) throw new Error(result?.reason || 'บันทึก Preset จุดบัพไม่สำเร็จ');
+    updateAutomation(result);
+    document.getElementById('buff-preset-name').value = '';
+    setAccountActionMessage(accountId, 'buff-message', `บันทึก Preset ${name} แล้ว`);
+  } catch (error) { setAccountActionMessage(accountId, 'buff-message', error.message || 'บันทึก Preset จุดบัพไม่สำเร็จ', true); }
+});
+
+document.getElementById('buff-point-copy-farm')?.addEventListener('click', async () => {
+  const accountId = activeAccountId;
+  const point = automationByAccount.get(accountId)?.farmPoint;
+  if (!accountId || !point) { setAccountActionMessage(accountId, 'buff-message', 'ยังไม่มีจุดฟาร์มให้คัดลอก', true); return; }
+  try { updateAutomation(await api.saveFarmPoint(accountId, point, 'buff')); }
+  catch (error) { setAccountActionMessage(accountId, 'buff-message', error.message || 'คัดลอกจุดไม่สำเร็จ', true); }
+});
+
+document.getElementById('read-buff-point')?.addEventListener('click', async () => {
+  const accountId = activeAccountId; if (!accountId) return;
+  try { const result = await api.readCurrentFarmLocation(accountId); if (!result?.success) throw new Error(locationFailureLabel(result?.reason)); fillBuffPointForm(result.point); observedPointsByAccount.set(`${accountId}:buff`, result.point); }
+  catch (error) { setAccountActionMessage(accountId, 'buff-message', error.message || 'อ่านจุดบัพไม่สำเร็จ', true); }
+});
+document.getElementById('buff-point-form')?.addEventListener('submit', async (event) => {
+  event.preventDefault(); const accountId = activeAccountId; if (!accountId) return;
+  const selected = buffMapSelect.selectedOptions[0]; const point = { mapKey: buffMapSelect.value, mapName: selected?.textContent?.trim() || buffMapSelect.value, x: document.getElementById('buff-point-x').value, y: document.getElementById('buff-point-y').value, channel: document.getElementById('buff-point-channel').value, channelType: document.getElementById('buff-point-channel-type').value };
+  const observed = observedPointsByAccount.get(`${accountId}:buff`);
+  if (observed && observed.mapKey === point.mapKey && observed.mapName === point.mapName && Number(observed.x) === Number(point.x) && Number(observed.y) === Number(point.y) && (observed.channel ?? '') === (point.channel === '' ? '' : Number(point.channel)) && observed.channelType === point.channelType) { point.source = 'game-read'; point.observedAt = observed.observedAt; }
+  try { updateAutomation(await api.saveFarmPoint(accountId, point, 'buff')); setAccountActionMessage(accountId, 'buff-message', 'บันทึกจุดบัพแล้ว'); }
+  catch (error) { setAccountActionMessage(accountId, 'buff-message', error.message || 'บันทึกจุดบัพไม่สำเร็จ', true); }
 });
 
 for (const id of [
@@ -408,7 +725,7 @@ for (const id of [
 }
 
 for (const [buttonId, feature, messageId] of [
-  ['toggle-auto-farm', 'autoFarm', 'auto-farm-message'],
+  ['toggle-auto-farm', 'auto-farm', 'auto-farm-message'],
   ['toggle-buff', 'buff', 'buff-message'],
 ]) {
   document.getElementById(buttonId).addEventListener('change', async () => {
@@ -419,7 +736,7 @@ for (const [buttonId, feature, messageId] of [
     button.disabled = true;
     setAccountActionMessage(accountId, messageId, enabled ? 'กำลังเริ่ม...' : 'กำลังหยุด...');
     try {
-      updateAutomation(await api.toggleAutomation(accountId, feature, enabled,
+      const result = await api.toggleAutomation(accountId, feature, enabled,
         { seconds: Number(document.getElementById('buff-seconds').value),
           farmAnchorEnabled: document.getElementById('buff-farm-anchor-enabled').checked,
           farmAnchorTolerance: Number(document.getElementById('buff-farm-anchor-tolerance').value),
@@ -431,7 +748,11 @@ for (const [buttonId, feature, messageId] of [
           assistMarkerEnabled: document.getElementById('buff-assist-marker-enabled').checked,
           firstPartyMemberMapCheckEnabled: document.getElementById('buff-first-party-map-check-enabled').checked,
           screenSaverEnabled: document.getElementById('buff-screen-saver-enabled').checked,
-          characterIndex: Number(document.getElementById('buff-character-index').value) }));
+          characterIndex: Number(document.getElementById('buff-character-index').value) });
+      updateAutomation(result);
+      if (!result?.success) throw new Error(feature === 'buff'
+        ? automationFailureLabel(result?.reason)
+        : result?.reason || 'สั่งงานไม่สำเร็จ');
       setAccountActionMessage(accountId, messageId, enabled ? 'เริ่มทำงานแล้ว' : 'หยุดแล้ว');
     } catch (error) {
       button.checked = !enabled;
@@ -466,3 +787,5 @@ if (api) {
   lowResourceButton.disabled = true;
   accountLabel.textContent = 'กรุณาเปิดผ่าน Electron';
 }
+
+window.setInterval(renderBuffCountdown, 1000);

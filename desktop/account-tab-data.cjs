@@ -47,7 +47,7 @@ function updateSavedAccountTabData(profile, data) {
 }
 
 function vitalPercent(value) {
-  const match = String(value || '').match(/^\s*([\d,]+)\s*\/\s*([\d,]+)\s*$/);
+  const match = String(value || '').match(/^\s*([\d,]+)\s*\/\s*([\d,]+)(?:\s*\+\s*([\d,]+))?\s*$/);
   if (!match) return null;
   const current = Number(match[1].replace(/,/g, ''));
   const maximum = Number(match[2].replace(/,/g, ''));
@@ -55,14 +55,32 @@ function vitalPercent(value) {
   return Math.max(0, Math.min(100, current / maximum * 100));
 }
 
+function parseHp(value) {
+  const match = String(value || '').match(/^\s*([\d,]+)\s*\/\s*([\d,]+)(?:\s*\+\s*([\d,]+))?\s*$/);
+  if (!match) return null;
+  const current = Number(match[1].replace(/,/g, ''));
+  const maximum = Number(match[2].replace(/,/g, ''));
+  const shield = Number((match[3] || '0').replace(/,/g, ''));
+  if (![current, maximum, shield].every(Number.isFinite) || maximum <= 0) return null;
+  const combinedMaximum = maximum + shield;
+  return { current, maximum, shield, hpPercent: Math.max(0, Math.min(100, current / maximum * 100)),
+    hpFillPercent: Math.max(0, Math.min(100, current / combinedMaximum * 100)),
+    shieldPercent: Math.max(0, Math.min(100, shield / combinedMaximum * 100)),
+    display: `${match[1]} / ${match[2]}${match[3] ? ` +${match[3]}` : ''}` };
+}
+
 function liveAccountTabInfo(accountId, data) {
   if (!data.characterName || data.characterName === '-') return null;
+  const hp = parseHp(data.hp);
   return {
     accountId,
     level: data.level,
     silver: data.silver,
     silverFull: data.silverFull,
-    hpPercent: vitalPercent(data.hp),
+    hpPercent: hp?.hpPercent ?? null,
+    hpFillPercent: hp?.hpFillPercent ?? null,
+    hpShieldPercent: hp?.shieldPercent ?? 0,
+    hpDisplay: hp?.display || '',
     spPercent: vitalPercent(data.sp),
   };
 }
@@ -72,5 +90,6 @@ module.exports = {
   normalizeAccountTabData,
   updateSavedAccountTabData,
   vitalPercent,
+  parseHp,
   liveAccountTabInfo,
 };

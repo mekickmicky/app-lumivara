@@ -3,3 +3,12 @@ desktop/dist/
 dist/
 release/
 *.log
+*.jks
+*.keystore
+*.apk
+*.aab
+*.apks
+.env*
+!.env.example
+.DS_Store
+Thumbs.db

@@ -1,0 +1,49 @@
+# Lumivara Android prototype
+
+This is a native Android host for user-added live game WebViews. It requires AndroidX WebKit `MULTI_PROFILE`; each WebView is assigned a persistent named profile (`lumivara-account-<id>`) before navigation so cookies, local storage, and logins are separate. If the installed Android System WebView does not advertise that feature, the app shows an unsupported message and does not open account sessions.
+
+The left sidebar keeps account cards and a + button like the desktop layout. On first launch it opens one account; further accounts are added on demand, and the selected account list survives app restarts. Cards read character name, avatar, level, Silver, HP and SP from the game's profile card. The app loads pages in sequence to soften the initial CPU and memory spike; a main-frame load error advances the queue, and a 45-second timeout prevents one stalled load from blocking later accounts. Hidden account pages remain alive and may be throttled or reclaimed by Android. The Motorola One Action has 4 GB RAM, so many full game clients may still exceed available memory; the app reports renderer exits and recreates the affected profile WebView.
+
+The landscape layout follows the desktop's left account sidebar and game panel. The sidebar collapses to character portraits and a + button; tapping a portrait still switches accounts, and its expanded or collapsed state is saved. Actions open in a right-side overlay through the Tools button, which also contains the action status text. The top status strip is hidden to give the game more room. Removing an account closes its live WebView and removes its card; the profile and login data remain on device. Main-frame navigation is limited to the game and HTTPS Google account sign-in. New windows open in the same account's isolated WebView profile and are closed if they leave the allowed domains. A Google sign-in popup returning to the game closes and reloads its account's game page. Other external links, including payment links, are blocked. Android WebView may be rejected by Google's OAuth policy with `disallowed_useragent`; a supported system-browser sign-in then requires a redirect handoff supplied by the game. Game automation scripts are blocked while the main account page is on a non-Lumivara origin. Physical-device game sign-in and action behavior remain unvalidated.
+
+## Build
+
+Open `android/` in Android Studio or run `gradle assembleDebug` there. The project uses Android Gradle Plugin 9.3.1, compile SDK 35, and AndroidX WebKit 1.14.0. Install the debug APK on a device with a WebView implementation that supports `MULTI_PROFILE`.
+
+## Controls
+
+- **Save Point** reads the same map and coordinate selectors documented in `docs/extension-feature-reference.md` and stores a per-profile point in game local storage.
+- **Return** calls only the scene navigation or town-trip APIs already used by the desktop bridge, then checks the page's displayed map key and coordinates for arrival (3 unit tolerance, up to 3 minutes). This is client readback, not server acknowledgement.
+- **Dwell** asks for a duration and watches that account until its map name/map tip matches the extension's documented town rule. It starts the countdown on first confirmed town entry, resets after leaving town, requests return when the timer expires, and resumes town monitoring after displayed arrival is observed.
+- **Follow Party** repeatedly checks the first non-self party row and uses its `button.party-follow[data-follow]` control only when `aria-pressed` is not `true`. The status is based on the page control; it does not claim server-side follow confirmation.
+- **Priest mode** captures the current non-city map as a per-account Priest farm map, then keeps Auto and first-party follow active. Its separate city dwell setting defaults to 5 minutes. The mode is runtime-only and must be enabled again after app restart; the captured map and dwell setting remain saved.
+- **Low Resource** applies the desktop app's existing settings IDs only when the game's Graphics settings surface is open. It is not applied on page load.
+- **Canvas** toggles the current desktop approach of replacing canvases with placeholders and restores the original nodes when disabled. This may disrupt rendering and should be treated as an experimental memory reduction.
+
+The screen stays on while the app is foregrounded and the Activity is locked to landscape. Account WebViews are loaded from the live game site.
+
+## Update checks
+
+The **อัปเดต** button beside Dashboard checks the latest published GitHub Release. On first use, enter the GitHub owner and repository that host the Android releases. Long-press the button to change the saved repository. Settings are saved in the app's private preferences; no access token is used or stored. The release repository must be public. A private source repository can still be used if APK releases are published from a separate public repository. A private GitHub repository is not supported because the app must not contain a GitHub token.
+
+Publish a release with a numeric three-part tag such as `v0.2.4` and attach the signed APK as a Release asset. The checker compares that tag with the installed `versionName`, shows the release notes, and offers to open the APK asset URL in the browser. The button only checks; it does not install an APK. Android verifies APK signatures during installation, so every update must use the same signing key as the installed app. Keep the keystore and its passwords backed up securely and out of Git; the repository ignores `*.jks` and `*.keystore`. If the signing key is lost or changed, Android will not install the update over the existing app.
+
+The checker supports stable numeric tags in `vMAJOR.MINOR.PATCH` or `MAJOR.MINOR.PATCH` form. It uses GitHub's latest published release endpoint, requires an APK asset hosted on `github.com`, and needs an internet connection. Drafts, prereleases that are not returned as latest, private repositories, nonstandard version tags, and releases without an APK cannot be offered. GitHub API rate limits may temporarily prevent a check.
+
+## Manual update verification
+
+1. Install a build whose `versionName` is lower than a published release's numeric tag, and launch the app.
+2. Tap **อัปเดต**, enter the public release repository owner and name, and save. Confirm the latest version, release notes, and APK action appear.
+3. Tap **ดาวน์โหลด APK** and confirm the browser opens the GitHub asset. Return to the app without installing to verify checking did not change the installed version.
+4. Check a repository with no releases or without an APK asset and confirm the app explains why no update is offered. Try offline and confirm the connection error is readable.
+5. Publish/install a matching version for a local release test if desired; Android should accept the update only when signed with the same key.
+
+Priest mode uses the same map selectors and city-name rule as the extension. It rejects unreadable maps and town maps when capturing its Priest farm map. It changes only the game's `#auto-play` control and first non-self party row's `button.party-follow[data-follow]`, with `aria-pressed` readback; it does not send packets, change maps, or use the Farm Point. Enabling Priest cancels the app's generic Follow Party polling for that account. Page reload and renderer replacement restart checks against the saved Priest map with generation guards. Priest activation is not persisted, so a new app process requires the user to enable it again after the game page is ready. Cross-map Follow behavior still needs validation in the game, and Android background Save Mode or WebView throttling can affect Auto controls and timing.
+
+Version 0.2.3 (code 8) was installed and its Activity launched on a Motorola One Action running Android 11. This confirms packaging and startup only; no game sign-in, Priest action, or visual interface inspection was performed.
+
+## Background mode
+
+With accounts open, the app starts a user-visible foreground service. The header reports `BG: กำลังเริ่ม` until the service is running, then `BG: ทำงาน`; it reports `BG: ปิด` when disabled. The user can stop it from the header or its notification. Pressing Home or switching apps while BG is enabled does not automatically apply Save Mode or remove canvases; visible account switching continues to use the app's existing inactive-account treatment. The Activity's WebViews and account-bound Java handlers remain in memory, and the app does not call WebView `pauseTimers()` when the Activity loses focus. This improves process priority but does not guarantee unthrottled JavaScript, uninterrupted sockets, or recovery if Android kills the process or the WebView renderer. Screen-off and long-term headless operation require a separate validated network client. Physical-device background behavior is not yet verified.
+
+When a different account is selected, the previous account uses the extension's `#hud-battery-saver` pointer/mouse event sequence and checks the visible `#battery-saver` overlay. It then replaces canvases with placeholders and watches newly added canvases. The selected account restores its canvases and, if the saver overlay is present, drags `.bs-unlock` through eight pointer/mouse move steps before checking that the overlay disappeared. With BG enabled, pressing Home does not apply this inactive treatment; returning to the app restores the selected account. This follows `my-game-helper/src/content.js` (`dragBatterySaverUnlock`, `screenSaverToggle`, `setRenderReductionMode`) and the desktop bridge's `unlockScreenSaver` and `farmSetCanvas` in `desktop/game-page-bridge.cjs`. Entry, unlock, and WebView background execution still require live validation on the phone; DOM event dispatch is used for the save button and unlock slider, and Canvas DOM replacement is used for render reduction.

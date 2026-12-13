@@ -7,6 +7,7 @@ const {
   updateSavedAccountTabData,
   liveAccountTabInfo,
   vitalPercent,
+  parseHp,
 } = require('../desktop/account-tab-data.cjs');
 
 test('reads the profile card fields used by account tabs', () => {
@@ -51,6 +52,15 @@ test('vital bars handle empty, zero, and oversized values', () => {
   assert.equal(vitalPercent('1,000 / 2,000'), 50);
   assert.equal(vitalPercent('0 / 0'), null);
   assert.equal(vitalPercent(''), null);
+  assert.equal(vitalPercent('6,289 / 6,289 +4,220'), 100);
+  const hp = parseHp('6,289 / 6,289 +4,220');
+  assert.equal(hp.current, 6289);
+  assert.equal(hp.maximum, 6289);
+  assert.equal(hp.shield, 4220);
+  assert.equal(hp.hpPercent, 100);
+  assert.ok(Math.abs(hp.hpFillPercent - 59.844) < 0.01);
+  assert.ok(Math.abs(hp.shieldPercent - 40.156) < 0.01);
+  assert.equal(hp.display, '6,289 / 6,289 +4,220');
 });
 
 test('keeps the previous identity when the card is missing or an avatar URL is unsafe', () => {

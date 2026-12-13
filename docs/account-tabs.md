@@ -21,9 +21,13 @@ The game profile card (`#mm-profile-card`) supplies the tab data. The selectors 
 - `desktop/account-tab-data.cjs` owns the game DOM read script, validation, and the split between saved identity data and live stats.
 - `desktop/main.cjs` schedules the read for each account every three seconds while its game page is loaded, stores account identity, and sends changed live stats over IPC.
 - `desktop/preload.cjs` allows the `accounts:info` event to reach the renderer.
-- `desktop/renderer/account-tabs.js` builds and updates the sidebar tabs. `renderer.js` handles account selection and IPC wiring; `style.css` owns layout and colors.
+- `desktop/main.cjs` publishes each account's Buff rotation phase and last confirmed page surface in initial diagnostics and through `accounts:buff-overlay` updates. A page reload clears the confirmed selector state; stopping Buff disables the overlay state.
+- `desktop/preload.cjs` allows account status, readiness, info, and Buff overlay events to reach the renderer.
+- `desktop/renderer/account-tabs.js` builds and updates the sidebar tabs and applies an account-keyed full-button overlay. The overlay appears only for an enabled character rotation with a confirmed visible selector, no game-ready state, and a future countdown deadline. It shows `BUFF` and `CD MM:SS`, updates once per second without additional page reads, keeps the tab clickable, and updates its accessible name. `renderer.js` handles account selection and IPC wiring; `style.css` owns layout and colors.
 
 The character name, class, and portrait are saved in the app's `accounts.json` and reappear after a restart. Level, silver, and HP/SP fill percentages stay in memory and refresh from the game page. Missing level or silver values show `—`; missing HP/SP values leave the bars empty. When the profile card is unavailable or the account opens an auth page, live values clear while the tab keeps the last saved identity. The class icon is an app icon chosen from the class name, while the portrait comes from the game.
+
+Buff overlay state is volatile runtime data and remains isolated by account ID. Rotation countdowns derive from the controller's `nextRunAt`; the renderer ticks each account's existing timestamp once per second. The selector overlay is shown only after the page bridge confirms the selector and configured character slot. It clears on login readback, Stop, reload, expiry, or account removal. A lost CDP response alone never activates the overlay.
 
 ## Verification
 

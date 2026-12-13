@@ -12,12 +12,17 @@
       <aside class="account-sidebar" aria-label="บัญชีเกม">
         <div class="sidebar-heading">
           <span class="eyebrow">LUMIVARA · DESKTOP</span>
-          <h1>บัญชีเกม</h1>
+          <div class="sidebar-title-row">
+            <h1>บัญชีเกม</h1>
+            <button id="show-dashboard-nav" class="dashboard-nav-button" type="button" aria-label="เปิดภาพรวมทุกบัญชี" title="Dashboard">▦</button>
+          </div>
           <span id="account-count" class="account-count">0 บัญชี</span>
         </div>
 
         <div class="tabs-heading">บัญชีทั้งหมด</div>
-        <nav id="account-tabs" class="account-tabs" aria-label="เลือกบัญชี"></nav>
+        <div class="account-nav-frame">
+          <nav id="account-tabs" class="account-tabs" aria-label="เลือกบัญชี"></nav>
+        </div>
         <div class="sidebar-footer">
           <button id="add-account" class="primary add-account-button" type="button" aria-label="เพิ่มบัญชี">+</button>
           <p id="account-form-error" class="form-error" role="alert" hidden></p>
@@ -25,6 +30,14 @@
       </aside>
 
       <main class="account-main">
+        <section id="dashboard-panel" class="dashboard-panel" aria-label="ภาพรวมทุกบัญชี">
+          <header class="dashboard-header">
+            <div><span class="eyebrow">LUMIVARA · OVERVIEW</span><h2>ภาพรวมทุกบัญชี</h2><p>ข้อมูลล่าสุดจากหน้าเกมแต่ละบัญชี</p></div>
+            <button id="show-game" type="button">กลับไปหน้าเกม</button>
+          </header>
+          <div id="dashboard-totals" class="dashboard-totals"></div>
+          <div id="dashboard-accounts" class="dashboard-accounts"></div>
+        </section>
         <div id="empty-state" class="empty-state">
           <div class="empty-icon">＋</div>
           <h2>ยังไม่มีบัญชีเกม</h2>
@@ -46,7 +59,7 @@
             <div class="status-item"><span>หน้าเกม</span><strong id="active-account-state" class="account-state">กำลังเริ่ม</strong></div>
             <div class="status-item"><span>จุดฟาร์ม</span><strong>ยังไม่กำหนด</strong></div>
             <div class="status-item"><span>Auto Farm</span><strong>ยังไม่พร้อม</strong></div>
-            <div class="status-item"><span>Buff</span><strong>ยังไม่พร้อม</strong></div>
+            <div class="status-item" hidden><span>Buff</span><strong>ยังไม่พร้อม</strong></div>
           </section>
           <div id="game-stage" class="game-stage">
             <div id="game-viewport" class="game-viewport"></div>
