@@ -12,3 +12,8 @@ release/
 !.env.example
 .DS_Store
 Thumbs.db
+
+# local build/staging leftovers
+.pnpm-store/
+.src-bundle*.tgz
+.sell-stage/

@@ -6,6 +6,7 @@ contextBridge.exposeInMainWorld('lumivaraDrawer', {
   getState: () => ipcRenderer.invoke('drawer:get-state'),
   setExpanded: (expanded) => ipcRenderer.send('drawer:set-expanded', expanded === true),
   setSharedListOpen: (open) => ipcRenderer.send('drawer:set-shared-list-open', open === true),
+  setSaveModeOnTabSwitch: (accountId, enabled) => ipcRenderer.invoke('accounts:set-save-mode-on-switch', accountId, enabled === true),
   applyLowResourceSettings: (accountId) => ipcRenderer.invoke('accounts:apply-low-resource-settings', accountId),
   saveCurrentFarmPoint: (accountId) => ipcRenderer.invoke('automation:save-current-point', accountId),
   readCurrentFarmLocation: (accountId) => ipcRenderer.invoke('automation:read-current-location', accountId),

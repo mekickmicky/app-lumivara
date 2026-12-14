@@ -6,7 +6,7 @@ function createDashboardMaintenanceController({
   now = Date.now,
   retryMs = 60_000,
   intervalMs = 1_000,
-  refreshMs = 3 * 60 * 60 * 1_000,
+  refreshMs = 2 * 60 * 60 * 1_000,
 }) {
   const dueAt = new Map();
   const statuses = new Map();
@@ -122,6 +122,14 @@ function createDashboardMaintenanceController({
     return true;
   }
 
+  // Pull the next storage refresh forward (e.g. right after entering the game) without replacing a pending mode-sync.
+  function refreshNow(accountId) {
+    if (!getAccounts().some((account) => account.id === accountId)) return false;
+    dueAt.set(accountId, now());
+    if (!stopped) void pump();
+    return true;
+  }
+
   function request(accountId, reason = 'mode-sync') {
     if (!getAccounts().some((account) => account.id === accountId)) return false;
     requested.set(accountId, { reason, notBefore: now() });
@@ -136,6 +144,7 @@ function createDashboardMaintenanceController({
     reconcile,
     invalidate,
     request,
+    refreshNow,
     tick: () => pump(),
     snapshot: () => [...statuses.values()],
     isRunning: (accountId) => running?.accountId === accountId,

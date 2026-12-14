@@ -58,7 +58,18 @@ button.primary { border-color: #347bd8; background: #2468c4; color: #fff; }
 .subsection-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 18px; padding: 12px 0 7px; border-top: 1px solid #35506d; }
 .subsection-heading h3 { margin: 0; font-size: 13px; }
 .subsection-heading button { min-height: 29px; padding: 4px 7px; font-size: 11px; }
-.preset-list { display: grid; gap: 7px; margin-top: 5px; }
+.preset-list { display: grid; gap: 5px; margin-top: 6px; }
+.preset-add { display: flex; gap: 6px; margin: 4px 0 0; }
+.preset-add input { flex: 1; min-width: 0; margin: 0; }
+.preset-add button { flex: none; width: 36px; padding: 0; font-size: 17px; }
+.preset-row { display: flex; align-items: center; gap: 6px; min-width: 0; padding: 6px 6px 6px 9px; border: 1px solid #2a394a; border-radius: 8px; background: #0d151e; color: #c9d7e6; font-size: 11px; }
+.preset-row > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.preset-row .preset-summary { display: grid; gap: 1px; }
+.preset-summary strong, .preset-summary small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.preset-summary strong { color: #e5edf7; font-size: 12px; }
+.preset-summary small { color: #8193aa; font-size: 10px; }
+.preset-row .icon-action { flex: none; width: 28px; min-height: 28px; font-size: 13px; }
+.preset-row .icon-action:not(:last-child) { border-color: #347bd8; color: #9cc4ff; }
 .empty-state { margin: 0; padding: 12px 9px; border: 1px dashed #35495e; border-radius: 8px; color: #8193aa; font-size: 11px; }
 .log-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
 .log-tabs button { min-height: 30px; font-size: 11px; }

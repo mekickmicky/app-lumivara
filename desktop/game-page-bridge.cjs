@@ -41,10 +41,39 @@ function pageBridgeSource() {
     if (window[bridgeKey]) return;
     const NativeWebSocket = window.WebSocket;
     if (typeof NativeWebSocket !== 'function') return;
+    // Channel state learned from the game socket, so channel shortcuts can send the
+    // channel packet directly ({type:'channel',channel,region}) instead of opening the UI.
+    const CHANNEL_REGIONS = ['sea', 'ne', 'eur', 'nam', 'oc'];
+    const socketChannelState = { region: '', channel: 0, channelCount: 0, sentAt: 0 };
+    const observeOutgoingPacket = (data) => {
+      if (typeof data !== 'string' || data.indexOf('"type":"channel"') < 0) return;
+      try {
+        const packet = JSON.parse(data);
+        if (packet?.type === 'channel' && CHANNEL_REGIONS.includes(packet.region) && Number.isSafeInteger(packet.channel)) {
+          socketChannelState.region = packet.region; socketChannelState.channel = packet.channel;
+          socketChannelState.channelCount = 0; socketChannelState.sentAt = Date.now();
+        }
+      } catch { /* Not a JSON packet. */ }
+    };
+    const observeIncomingPacket = (event) => {
+      const data = event?.data;
+      if (typeof data !== 'string') return;
+      const at = data.indexOf('"channelOnline":[');
+      if (at < 0) return;
+      const end = data.indexOf(']', at);
+      if (end < 0) return;
+      const list = data.slice(at + 17, end).trim();
+      socketChannelState.channelCount = list ? list.split(',').length : 0;
+    };
     class TrackedWebSocket extends NativeWebSocket {
       constructor(...args) {
         super(...args);
         window[socketKey] = this;
+        this.addEventListener('message', observeIncomingPacket);
+      }
+      send(data) {
+        observeOutgoingPacket(data);
+        return super.send(data);
       }
     }
     window.WebSocket = TrackedWebSocket;
@@ -339,7 +368,10 @@ function pageBridgeSource() {
         : payload?.type === 'changeClass' ? 'changeClass:' + payload.classId
           : payload?.type === 'sit' ? 'sit:' + payload.sit
             : payload?.type === 'channel' ? 'channel:' + payload.channel + ':' + payload.region : '';
-      if (!allowedPackets.has(key)) return false;
+      const channelPacketAllowed = payload?.type === 'channel' && CHANNEL_REGIONS.includes(payload.region)
+        && Number.isSafeInteger(payload.channel) && payload.channel >= 1 && payload.channel <= 99
+        && Object.keys(payload).length === 3;
+      if (!allowedPackets.has(key) && !channelPacketAllowed) return false;
       const sender = window[packetSenderKey];
       if (typeof sender === 'function') return sender(payload) === true;
       const socket = window[socketKey];
@@ -447,12 +479,30 @@ function pageBridgeSource() {
         && [...selector.querySelectorAll('button.char-slot[role="option"]')].some(shownThroughAncestors);
       const characterName = document.getElementById('mm-player-name')?.textContent?.trim() || '';
       const currentClassName = document.getElementById('mm-player-class')?.textContent?.trim() || '';
+      // While Save Mode covers the game, the HUD (#mm-player-class) is not refreshed and can show
+      // the class from before Save Mode. Try the Save Mode card instead; otherwise mark the class
+      // reading as unreliable so the controller does not skip a switch based on stale text.
+      const saverActive = isScreenSaverActive();
+      const saverText = saverActive ? (document.querySelector('#battery-saver .bs-name')?.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 80) : '';
+      const saverClassId = (() => {
+        if (!saverText) return '';
+        const labels = [['harvest knight', 'harvestknight'], ['harvestknight', 'harvestknight'], ['iron fist', 'ironfist'], ['ironfist', 'ironfist'],
+          ['the king', 'king'], ['swordsman', 'swordman'], ['swordman', 'swordman'], ['mage', 'mage'], ['archer', 'archer'], ['merchant', 'merchant'],
+          ['thief', 'thief'], ['mamushi', 'mamushi'], ['nekobaku', 'nekobaku'], ['kensei', 'kensei'], ['sinister', 'sinister'],
+          ['priest', 'acolyte'], ['cleric', 'acolyte'], ['acolyte', 'acolyte'], ['king', 'king']];
+        const tail = saverText.split(/[·|]/).slice(1).join(' ').toLocaleLowerCase();
+        const found = labels.find(([label]) => new RegExp('(^|[^a-z])' + label + '([^a-z]|$)').test(tail));
+        return found ? found[1] : '';
+      })();
       const readyReason = life.lifeState === 'dead' ? 'character-dead'
         : selectorVisible ? 'character-selector-visible'
           : !characterName && !currentClassName && !jobs.length ? 'game-context-unavailable' : '';
       return { foes, slots, rawSlots, jobs, jobMenuPresent: Boolean(document.querySelector('#job-menu')), characterName, classId: document.querySelector('#job-menu .job-opt.is-current[data-id]')?.getAttribute('data-id') || '', className: currentClassName,
         ready: !readyReason, readyReason, lifeState: life.lifeState, lifeStateReason: life.lifeStateReason,
-        selectorVisible, screenSaver: isScreenSaverActive() };
+        selectorVisible, screenSaver: saverActive, saverText, saverClassId,
+        classReliable: !saverActive || Boolean(saverClassId),
+        socketState: (() => { const socket = window[socketKey]; return !socket ? 'none' : ['connecting', 'open', 'closing', 'closed'][socket.readyState] || String(socket.readyState); })(),
+        packetSender: typeof window[packetSenderKey] === 'function' };
     };
     const clickBuffControl = (name, index = 0, policyAuthorized = false) => {
       if (name === 'auto-play' && !policyAuthorized) return false;
@@ -1361,6 +1411,36 @@ function pageBridgeSource() {
           const current = readChannel();
           if (!direction) return { success: false, requestId: request.requestId, action: request.action, phase: 'channel-validate', reason: 'invalid-direction', timestamp: new Date().toISOString() };
           if (!Number.isSafeInteger(current?.channel) || !current?.channelType) return { success: false, requestId: request.requestId, action: request.action, phase: 'channel-read', reason: 'current-channel-unavailable', timestamp: new Date().toISOString() };
+          // Fast path: normal channels in a known region switch by sending the same packet the
+          // channel picker sends. PK channels and unknown regions keep the picker flow below.
+          const badgeRegion = (() => {
+            const badge = document.querySelector('#minimap-channel');
+            const text = [badge?.getAttribute('data-region'), badge?.querySelector('.channel-badge')?.getAttribute('data-region'),
+              badge?.querySelector('.channel-badge')?.getAttribute('title'), badge?.textContent].filter(Boolean).join(' ').toUpperCase();
+            const codes = { SEA: 'sea', EA: 'ne', EU: 'eur', NA: 'nam', AU: 'oc' };
+            for (const word of text.split(/[^A-Z]+/)) if (codes[word]) return codes[word];
+            return '';
+          })();
+          const packetRegion = socketChannelState.region && socketChannelState.channel === current.channel ? socketChannelState.region : badgeRegion;
+          const directTarget = current.channel + direction;
+          const countKnown = socketChannelState.channelCount > 0;
+          if (current.channelType === 'normal' && packetRegion && directTarget >= 1
+            && (!countKnown || directTarget <= socketChannelState.channelCount)
+            && sendAllowedPacket({ type: 'channel', channel: directTarget, region: packetRegion })) {
+            const directBy = Date.now() + 4000;
+            let directSamples = 0;
+            while (Date.now() < directBy) {
+              await new Promise((resolve) => setTimeout(resolve, 150));
+              const latest = readChannel();
+              directSamples = latest?.channel === directTarget && latest?.channelType === 'normal' ? directSamples + 1 : 0;
+              if (directSamples >= 2) return { success: true, requestId: request.requestId, action: request.action, phase: 'channel-readback', reason: 'adjacent-channel-confirmed-by-packet', channel: directTarget, channelType: 'normal', region: packetRegion, timestamp: new Date().toISOString() };
+            }
+            const afterDirect = readChannel();
+            if (afterDirect?.channel !== current.channel || afterDirect?.channelType !== current.channelType) {
+              return { success: false, requestId: request.requestId, action: request.action, phase: 'channel-readback', reason: 'channel-packet-readback-mismatch', channel: afterDirect?.channel ?? null, timestamp: new Date().toISOString() };
+            }
+            // Packet was ignored (e.g. channel does not exist); fall back to the picker.
+          }
           const opener = document.querySelector('#minimap-channel .channel-badge');
           if (!opener) return { success: false, requestId: request.requestId, action: request.action, phase: 'channel-open', reason: 'channel-selector-unavailable', timestamp: new Date().toISOString() };
           const visible = (element) => {

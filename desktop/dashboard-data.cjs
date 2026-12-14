@@ -41,6 +41,11 @@ const DASHBOARD_POLL_SCRIPT = `(() => {
   const deathCause = deathCauseElement && isVisible(deathWindow) ? [deathCauseElement.querySelector('strong')?.textContent?.trim(), deathCauseElement.querySelector('b')?.textContent?.trim()]
     .filter(Boolean).join(' · ') || (deathCauseElement.innerText || deathCauseElement.textContent || '').replace(/\\s+/g, ' ').trim() : '';
   const deathKiller = isVisible(deathWindow) ? deathCauseElement?.querySelector('strong')?.textContent?.trim() || '' : '';
+  // Save Mode may cover/hide the death window while its DOM is already filled in.
+  // Read it without the visibility check as a fallback (used only while dead).
+  const deathCauseHidden = deathCauseElement ? ([deathCauseElement.querySelector('strong')?.textContent?.trim(), deathCauseElement.querySelector('b')?.textContent?.trim()]
+    .filter(Boolean).join(' · ') || (deathCauseElement.textContent || '').replace(/\\s+/g, ' ').trim()) : '';
+  const deathKillerHidden = deathCauseElement?.querySelector('strong')?.textContent?.trim() || '';
   const nearbyFoes = [...document.querySelectorAll('#foe-panel .foe-list .foe-row')].slice(0, 100).map((row) => ({
     id: row.getAttribute('data-id') || '', name: row.querySelector('.foe-who b')?.textContent?.trim() || ''
   })).filter((row) => row.id && row.name);
@@ -133,14 +138,19 @@ const DASHBOARD_POLL_SCRIPT = `(() => {
   const regionText = [currentBadge?.getAttribute('data-region'), currentBadge?.getAttribute('aria-label'), currentBadge?.getAttribute('title'), currentBadge?.textContent,
     channelNode?.getAttribute('data-region'), channelNode?.getAttribute('aria-label'), channelNode?.getAttribute('title'), pickerRegionCode].filter(Boolean).join(' ');
   const regionMatch = regionText.match(/\\b(SEA|EA|EU|NA|AU)\\b/i);
-  const region = regionMatch ? regionMatch[1].toUpperCase() : null;
+  // Fallback: the live game socket URL usually names the server (e.g. sea.<host>).
+  const pageSocket = window[Symbol.for('app-lumivara.pageSocket')];
+  let socketHost = '';
+  try { const url = new URL(pageSocket?.url || ''); socketHost = (url.host + url.pathname).slice(0, 120); } catch { socketHost = ''; }
+  const socketRegionMatch = socketHost.match(/(?:^|[^a-z])(sea|ea|eu|na|au)(?:[^a-z]|$)/i);
+  const region = regionMatch ? regionMatch[1].toUpperCase() : socketRegionMatch ? socketRegionMatch[1].toUpperCase() : null;
   return { storage: storageCurrent,
     storageMax: storage ? Number(storage[2].replace(/,/g, '')) : null,
     weight: weight ? Number(weight[1]) : null,
     bagCount: bagSpace ? Number(bagSpace[1].replace(/,/g, '')) : null,
     bagMax: bagSpace ? Number(bagSpace[2].replace(/,/g, '')) : null, hp: hpValue,
     dead: lifeState === 'dead' || isVisible(deathWindow), lifeState: lifeState === 'dead' || isVisible(deathWindow) ? 'dead' : lifeState,
-    deathCause, deathKiller, nearbyFoes, foePanelPresent: Boolean(foePanel), foeListPresent: Boolean(foeList),
+    socketHost, deathCause, deathKiller, deathCauseHidden, deathKillerHidden, nearbyFoes, foePanelPresent: Boolean(foePanel), foeListPresent: Boolean(foeList),
     foePanelVisible, foeListVisible, foeDomChangedAt: foeTracker.changedAt,
     // Save Mode may make the HUD HP read unavailable while the nearby list
     // remains readable. Unknown HP is not evidence that the list is unknown.
@@ -178,6 +188,9 @@ function normalizeDashboardData(data, now = Date.now()) {
     hp: numericOrNull(data.hp), dead: data.dead === true,
     deathCause: typeof data.deathCause === 'string' ? data.deathCause.slice(0, 160) : '',
     deathKiller: typeof data.deathKiller === 'string' ? data.deathKiller.trim().slice(0, 80) : '',
+    socketHost: typeof data.socketHost === 'string' ? data.socketHost.slice(0, 120) : '',
+    deathCauseHidden: typeof data.deathCauseHidden === 'string' ? data.deathCauseHidden.slice(0, 160) : '',
+    deathKillerHidden: typeof data.deathKillerHidden === 'string' ? data.deathKillerHidden.trim().slice(0, 80) : '',
     nearbyFoes: Array.isArray(data.nearbyFoes) ? data.nearbyFoes.slice(0, 100).map((foe) => ({ id: String(foe?.id || '').slice(0, 100), name: String(foe?.name || '').trim().slice(0, 80) })).filter((foe) => foe.id && foe.name) : [],
     foePanelPresent: data.foePanelPresent === true, foeListPresent: data.foeListPresent === true,
     foePanelVisible: data.foePanelVisible === true, foeListVisible: data.foeListVisible === true,

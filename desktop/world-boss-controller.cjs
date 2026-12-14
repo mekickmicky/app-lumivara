@@ -2,6 +2,9 @@ const { randomUUID } = require('node:crypto');
 
 const INTERVAL_MS = 1200;
 const QUALIFY_MS = 10_000;
+// A completed-event latch older than this is never treated as the same event. Protects against
+// servers that reuse the same event id for every daily spawn.
+const COMPLETED_EVENT_TTL_MS = 3 * 60 * 60 * 1000;
 
 function normalizeWorldBossQuota(mine) {
   const count = mine?.count;
@@ -10,7 +13,7 @@ function normalizeWorldBossQuota(mine) {
   return { count, limit, remaining: Math.max(0, limit - Math.min(count, limit)) };
 }
 
-function createWorldBossController({ request, report = () => {}, prepare = async () => null, restore = async () => {}, initialState = {}, now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout }) {
+function createWorldBossController({ request, report = () => {}, log = () => {}, prepare = async () => null, restore = async () => {}, initialState = {}, now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout }) {
   let enabled = initialState.enabled === true;
   let disposed = false;
   let generation = 0;
@@ -24,6 +27,9 @@ function createWorldBossController({ request, report = () => {}, prepare = async
     if (!Number.isInteger(transaction.entryAttempts)) transaction.entryAttempts = 1;
   }
   let completedEventKey = initialState.completedEventKey || '';
+  let completedAt = Number.isFinite(initialState.completedAt) ? initialState.completedAt : 0;
+  let lastLogged = '';
+  let lastEventLogged = '';
   let eventWasActive = initialState.eventWasActive === true;
   let reviveRequested = false;
   // Qualification must be continuous within this live process. Reloads start a fresh timer.
@@ -33,8 +39,13 @@ function createWorldBossController({ request, report = () => {}, prepare = async
   let contributionPercent = null;
 
   const snapshot = () => ({ enabled, phase, error, quota: quotaState, contributionPercent, qualifyingSince: qualifyingSince || null,
-    transaction, completedEventKey, eventWasActive, updatedAt: now() });
-  const publish = (next, reason = '') => { phase = next; error = reason; report(snapshot()); };
+    transaction, completedEventKey, completedAt, eventWasActive, updatedAt: now() });
+  const publish = (next, reason = '') => {
+    phase = next; error = reason;
+    const line = `${next}${reason ? ` (${reason})` : ''}`;
+    if (line !== lastLogged) { lastLogged = line; try { log(`phase ${line}`); } catch {} }
+    report(snapshot());
+  };
   const live = (token) => !disposed && generation === token;
   const continuing = (token) => live(token) && (enabled || Boolean(transaction));
   const call = async (action, fields = {}, token = generation) => {
@@ -72,6 +83,8 @@ function createWorldBossController({ request, report = () => {}, prepare = async
       contributionPercent = Number.isFinite(state.contributionPercent) ? state.contributionPercent : null;
       const active = state.status?.on === true && event?.area === 'breach' && event.fell !== true && !event.outcome;
       const eventKey = eventIdentity(event);
+      const eventLine = `status on=${state.status?.on} area=${event?.area ?? '-'} fell=${event?.fell ?? '-'} outcome=${event?.outcome ?? '-'} key=${eventKey || '-'} active=${active} quota=${quota ? `${quota.count}/${quota.limit}` : '-'} scene=${state.sceneReady === true} room=${state.room === true}`;
+      if (eventLine !== lastEventLogged) { lastEventLogged = eventLine; try { log(eventLine); } catch {} }
 
       if (transaction) {
         await advanceTransaction(state, token);
@@ -81,7 +94,9 @@ function createWorldBossController({ request, report = () => {}, prepare = async
 
       if (!active) {
         eventWasActive = false;
-        if (!eventKey && completedEventKey.startsWith('latch:')) completedEventKey = '';
+        // Any inactive reading ends the previous event, so the next spawn is always new even when
+        // the server reuses the same event id every day.
+        if (completedEventKey) { completedEventKey = ''; completedAt = 0; }
         publish(enabled ? 'WAITING_FOR_EVENT' : 'OFF');
         return;
       }
@@ -90,6 +105,7 @@ function createWorldBossController({ request, report = () => {}, prepare = async
         completedEventKey = '';
       }
       eventWasActive = true;
+      if (completedEventKey && now() - completedAt > COMPLETED_EVENT_TTL_MS) { completedEventKey = ''; completedAt = 0; }
       if (!enabled) { publish('STOPPED_WAITING_FOR_RETURN'); return; }
       if (!quota || quota.remaining <= 0) { publish('WAITING_FOR_QUOTA'); return; }
       if (eventKey && eventKey === completedEventKey) { publish('WAITING_FOR_NEXT_EVENT'); return; }
@@ -329,6 +345,7 @@ function createWorldBossController({ request, report = () => {}, prepare = async
       return;
     }
     completedEventKey = transaction.eventKey === 'latch:active' ? 'latch:completed' : (transaction.eventKey || 'latch:completed');
+    completedAt = now();
     eventWasActive = true;
     transaction = null;
     qualifyingSince = 0;

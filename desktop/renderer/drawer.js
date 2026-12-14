@@ -201,6 +201,7 @@ function automationFailureLabel(reason) {
 
 function renderAutomation() {
   const snapshot = automationByAccount.get(activeAccountId) || {};
+  document.getElementById('save-mode-on-switch').checked = snapshot.saveModeOnTabSwitch !== false;
   const point = snapshot.farmPoint;
   const pointDetails = document.getElementById('farm-point-details');
   if (!farmPointDetailsOpenByAccount.has(activeAccountId)) farmPointDetailsOpenByAccount.set(activeAccountId, !point);
@@ -312,7 +313,14 @@ function renderFarmPresets(snapshot = {}) {
   }
   for (const preset of presets) {
     const row = document.createElement('div'); row.className = 'preset-row';
-    const summary = document.createElement('span'); summary.textContent = `${preset.name} · ${preset.point.mapName} · X ${preset.point.x}, Y ${preset.point.y} · จำกัดพื้นที่ ${preset.farmConfig?.rangeEnabled ? 'เปิด' : 'ปิด'} · รัศมี ${preset.farmConfig?.rangeRadius ?? 300}px`;
+    const summary = document.createElement('span'); summary.className = 'preset-summary';
+    const presetName = document.createElement('strong'); presetName.textContent = preset.name;
+    const point = preset.point;
+    const channel = point.channel ? ` · ${point.channelType === 'pk' ? 'PK ' : ''}CH ${point.channel}` : '';
+    const meta = document.createElement('small');
+    meta.textContent = `${point.mapName} (${point.x}, ${point.y})${channel}${preset.farmConfig?.rangeEnabled ? ` · รัศมี ${preset.farmConfig?.rangeRadius ?? 300}` : ''}`;
+    summary.title = `${preset.name} · ${meta.textContent}`;
+    summary.append(presetName, meta);
     const apply = document.createElement('button'); apply.type = 'button'; apply.className = 'icon-action'; apply.textContent = '✓'; apply.setAttribute('aria-label', `ใช้ Preset ${preset.name}`); apply.title = `ใช้ Preset ${preset.name}`;
     apply.addEventListener('click', async () => {
       const accountId = activeAccountId;
@@ -340,10 +348,13 @@ function renderBuffPresets(snapshot = {}) {
   for (const preset of presets) {
     if (!preset?.point) continue;
     const row = document.createElement('div'); row.className = 'preset-row';
-    const summary = document.createElement('span');
+    const summary = document.createElement('span'); summary.className = 'preset-summary';
     const point = preset.point;
     const channel = point.channel ? ` · ${point.channelType === 'pk' ? 'PK ' : ''}CH ${point.channel}` : '';
-    summary.textContent = `${preset.name} · ${point.mapName} · X ${point.x}, Y ${point.y}${channel} · tolerance ${preset.anchorTolerance}`;
+    const presetName = document.createElement('strong'); presetName.textContent = preset.name;
+    const meta = document.createElement('small'); meta.textContent = `${point.mapName} (${point.x}, ${point.y})${channel} · ระยะ ${preset.anchorTolerance}`;
+    summary.title = `${preset.name} · ${meta.textContent}`;
+    summary.append(presetName, meta);
     const apply = document.createElement('button'); apply.type = 'button'; apply.className = 'icon-action'; apply.textContent = '✓'; apply.setAttribute('aria-label', `ใช้ Preset ${preset.name}`); apply.title = `ใช้ Preset ${preset.name}`;
     apply.addEventListener('click', async () => {
       const accountId = activeAccountId;
@@ -690,6 +701,21 @@ document.getElementById('farm-point-details').addEventListener('toggle', (event)
   if (activeAccountId) farmPointDetailsOpenByAccount.set(activeAccountId, event.currentTarget.open);
 });
 lowResourceButton.addEventListener('click', applyLowResourceSettings);
+document.getElementById('save-mode-on-switch').addEventListener('change', async (event) => {
+  const accountId = activeAccountId; const input = event.currentTarget; const enabled = input.checked;
+  if (!accountId || !api) return;
+  input.disabled = true;
+  try {
+    const result = await api.setSaveModeOnTabSwitch(accountId, enabled);
+    if (!result?.success) throw new Error('save-failed');
+    const snapshot = automationByAccount.get(accountId);
+    if (snapshot) snapshot.saveModeOnTabSwitch = result.enabled;
+    setAccountActionMessage(accountId, 'save-mode-on-switch-status', result.enabled ? 'จะเข้า Save Mode เมื่อสลับ Tab' : 'จะไม่เข้า Save Mode เมื่อสลับ Tab');
+  } catch {
+    if (accountId === activeAccountId) input.checked = !enabled;
+    setAccountActionMessage(accountId, 'save-mode-on-switch-status', 'บันทึกไม่สำเร็จ', true);
+  } finally { input.disabled = false; }
+});
 document.getElementById('read-farm-point').addEventListener('click', async () => {
   const accountId = activeAccountId;
   if (!accountId) return;

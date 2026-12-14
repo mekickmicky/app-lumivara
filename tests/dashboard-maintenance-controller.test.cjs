@@ -19,7 +19,7 @@ test('maintenance queue starts immediately and schedules the next storage read t
   controller.start();
   await flush();
   assert.deepEqual(calls, [{ at: 1_000, reason: 'storage-refresh' }]);
-  now += 3 * 60 * 60 * 1_000 - 1;
+  now += 2 * 60 * 60 * 1_000 - 1;
   await controller.tick();
   assert.equal(calls.length, 1);
   now += 1;

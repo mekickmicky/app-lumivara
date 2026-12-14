@@ -128,7 +128,9 @@ function createFarmEffectsController({ request, report = () => {}, initialConfig
       return { success: false, reason: rangeError };
     }
   };
-  const targetCanvas = () => config.canvasDisabled === true && !traveling;
+  // "Disable canvas" only applies while the account is in the background: the
+  // account whose tab is open must always show its game canvas.
+  const targetCanvas = () => config.canvasDisabled === true && !traveling && backgrounded;
   const targetBackgrounded = () => backgrounded || backgroundSuppressionTokens.size > 0;
   const setBackgroundSuppression = (token, enabled) => {
     if (typeof token !== 'string' || !token) return Promise.resolve({ success: false, reason: 'invalid-background-suppression-token' });
@@ -194,7 +196,7 @@ function createFarmEffectsController({ request, report = () => {}, initialConfig
     backgrounded = next;
     // Background suppression uses reversible CSS and keeps game canvas nodes
     // connected; force a DOM reconciliation when the selected account returns.
-    return applyCanvas(targetCanvas(), false, wasBackgrounded && !next);
+    return applyCanvas(targetCanvas(), wasBackgrounded && !next, wasBackgrounded && !next);
   };
   const pageUnavailable = () => {
     pageReady = false; appliedCanvas = null; appliedBackgrounded = null; dashGeneration += 1; clearDashTimer();

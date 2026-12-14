@@ -17,7 +17,7 @@
         <section class="drawer-panel" data-function-panel="auto-farm" hidden>
           <div class="section-intro"><h2>ฟาร์ม</h2><p id="farm-target-summary">ยังไม่ได้ตั้งจุดฟาร์ม</p></div>
           <div class="farm-minimap-card">
-            <div class="farm-minimap-heading"><strong>แผนที่ย่อของเกม</strong><span>แตะเพื่อเดิน</span></div>
+            <div class="farm-minimap-heading"><strong>แผนที่ย่อ</strong></div>
             <img id="farm-minimap-preview" alt="แผนที่ย่อในเกม คลิกเพื่อเดิน" role="button" tabindex="0" hidden />
             <p id="farm-minimap-status" class="farm-minimap-status" role="status">เปิดหน้าเกมเพื่อแสดงแผนที่</p>
           </div>
@@ -44,16 +44,15 @@
           <div class="option-row"><label for="toggle-auto-farm">กลับจุดฟาร์ม</label><label class="switch"><input id="toggle-auto-farm" type="checkbox" /><span class="switch-track"></span></label></div>
           <div id="world-boss-state" class="drawer-state">World Boss: ปิด</div>
           <div class="option-row"><label for="toggle-world-boss">World Boss อัตโนมัติ</label><label class="switch"><input id="toggle-world-boss" type="checkbox" /><span class="switch-track"></span></label></div>
-          <p class="field-note">เริ่มตรวจสอบเมื่อเปิดใช้งาน; จะยังไม่เข้าห้องจนกว่าจะยืนยันปุ่มออกจากห้องได้</p>
           <div class="option-row"><label for="farm-dash-enabled">Auto Dash</label><label class="switch"><input id="farm-dash-enabled" type="checkbox" /><span class="switch-track"></span></label></div>
           <div class="option-row"><label for="farm-canvas-disabled">ปิด Canvas render</label><label class="switch"><input id="farm-canvas-disabled" type="checkbox" /><span class="switch-track"></span></label></div>
           <div class="subsection-heading"><h3>Preset จุดฟาร์ม</h3></div>
-          <div class="action-row"><input id="farm-preset-name" type="text" maxlength="40" placeholder="ชื่อ Preset" aria-label="ชื่อ Preset จุดฟาร์ม" /><button id="add-farm-preset" class="icon-action" type="button" aria-label="บันทึก Preset จุดฟาร์ม" title="บันทึก Preset จุดฟาร์ม">＋</button></div>
+          <div class="preset-add"><input id="farm-preset-name" type="text" maxlength="40" placeholder="ชื่อ Preset ใหม่ (จากจุดฟาร์มปัจจุบัน)" aria-label="ชื่อ Preset จุดฟาร์ม" /><button id="add-farm-preset" class="primary" type="button" aria-label="บันทึก Preset จุดฟาร์ม" title="บันทึกจุดฟาร์มปัจจุบันเป็น Preset">＋</button></div>
           <div id="farm-preset-list" class="preset-list"><p class="empty-state">ยังไม่มี Preset</p></div>
           <p id="auto-farm-message" class="action-status" role="status" hidden></p>
         </section>
         <section class="drawer-panel" data-function-panel="buff" hidden>
-          <div class="section-intro"><h2>บัพ</h2><p>Priest / Merchant</p></div>
+          <div class="section-intro"><h2>บัพ</h2></div>
           <div id="buff-state" class="drawer-state">สถานะ: ปิด</div>
           <div id="buff-countdown" class="buff-countdown" role="timer" aria-live="off" hidden></div>
           <div class="option-row"><label for="toggle-buff">ยืนบัพ</label><label class="switch"><input id="toggle-buff" type="checkbox" /><span class="switch-track"></span></label></div>
@@ -66,10 +65,9 @@
             <div class="action-row"><button id="read-buff-point" class="icon-action" type="button" aria-label="อ่านตำแหน่งปัจจุบัน" title="อ่านตำแหน่งปัจจุบัน">⌖</button><button class="primary icon-action" type="submit" aria-label="บันทึกจุดบัพ" title="บันทึกจุดบัพ">✓</button><button id="buff-point-copy-farm" class="icon-action" type="button" aria-label="คัดลอกจากจุดฟาร์ม" title="คัดลอกจากจุดฟาร์ม">⧉</button></div>
           </form>
           <div class="subsection-heading"><h3>Preset จุดบัพ</h3></div>
-          <div class="action-row"><input id="buff-preset-name" type="text" maxlength="40" placeholder="ชื่อ Preset" aria-label="ชื่อ Preset จุดบัพ" /><button id="add-buff-preset" class="icon-action" type="button" aria-label="บันทึก Preset จุดบัพ" title="บันทึก Preset จุดบัพ">＋</button></div>
+          <div class="preset-add"><input id="buff-preset-name" type="text" maxlength="40" placeholder="ชื่อ Preset ใหม่" aria-label="ชื่อ Preset จุดบัพ" /><button id="add-buff-preset" class="primary" type="button" aria-label="บันทึก Preset จุดบัพ" title="บันทึก Preset จุดบัพ">＋</button></div>
           <div id="buff-preset-list" class="preset-list"><p class="empty-state">ยังไม่มี Preset จุดบัพ</p></div>
           <div class="option-row"><label for="buff-seconds">รอบบัพ (โหมดปกติ)</label><div class="number-with-unit"><input id="buff-seconds" type="number" min="10" max="3600" value="50" /><span>วินาที</span></div></div>
-          <p class="field-note">โหมดสลับตัวละครใช้รอบ 50 วินาทีตาม extension</p>
           <div class="option-row"><label for="buff-farm-anchor-enabled">ตรวจพื้นที่จุดฟาร์ม</label><label class="switch"><input id="buff-farm-anchor-enabled" type="checkbox" checked /><span class="switch-track"></span></label></div>
           <div class="option-row"><label for="buff-farm-anchor-tolerance">ระยะจากจุดเซฟ</label><div class="number-with-unit"><input id="buff-farm-anchor-tolerance" type="number" min="0" max="20" step="1" value="3" /><span>ช่อง</span></div></div>
           <div class="option-row"><label for="buff-channel-fixed-enabled">Channel คงที่</label><label class="switch"><input id="buff-channel-fixed-enabled" type="checkbox" /><span class="switch-track"></span></label></div>
@@ -88,8 +86,9 @@
           <p id="buff-message" class="action-status" role="status" hidden></p>
         </section>
         <section class="drawer-panel" data-function-panel="settings" hidden>
-          <p>เปิดหน้าตั้งค่าในเกมก่อน แล้วใช้ค่าประหยัดกับบัญชีนี้</p>
-          <button id="apply-low-resource-settings" class="primary icon-action" type="button" aria-label="ตั้งค่าเกมประหยัดสุด" title="ตั้งค่าเกมประหยัดสุด">⚙</button>
+          <div class="option-row"><label for="save-mode-on-switch">เข้า Save Mode เมื่อสลับ Tab</label><label class="switch"><input id="save-mode-on-switch" type="checkbox" checked /><span class="switch-track"></span></label></div>
+          <p id="save-mode-on-switch-status" class="action-status" role="status" hidden></p>
+          <button id="apply-low-resource-settings" class="primary icon-action" type="button" aria-label="ตั้งค่าเกมประหยัดสุด" title="ตั้งค่าเกมประหยัดสุด (เปิดหน้าตั้งค่าในเกมก่อน)">⚙</button>
           <p id="low-resource-status" class="action-status" role="status" hidden></p>
         </section>
         <section class="drawer-panel drawer-activity" data-function-panel="activity" hidden>
@@ -97,17 +96,16 @@
           <ol id="activity-list" class="activity-list"></ol>
         </section>
         <section class="drawer-panel" data-function-panel="pk" hidden>
-          <div class="section-intro"><h2>PK</h2><p>ตั้งค่าแยกตามบัญชี</p></div>
+          <div class="section-intro"><h2>PK</h2></div>
           <div class="option-row"><label for="pk-enabled">สลับอาชีพอัตโนมัติ</label><label class="switch"><input id="pk-enabled" type="checkbox" /><span class="switch-track"></span></label></div>
           <label class="field-label" for="pk-threat-class">อาชีพเมื่อพบผู้เล่นที่เฝ้าดู</label><select id="pk-threat-class"></select>
           <label class="field-label" for="pk-safe-class">อาชีพเมื่อพื้นที่ปลอดภัย</label><select id="pk-safe-class"></select>
           <p id="pk-status" class="drawer-state">รออ่านสถานะ PK</p>
-          <p class="field-note">เลือกอาชีพจากเมนูอาชีพของบัญชีนี้ · ต้องเลือกอาชีพเตือนและปลอดภัยให้ต่างกัน</p>
           <div id="pk-diagnostics" class="drawer-state" aria-live="polite">สถานะเซฟโหมด/รายชื่อ: รอข้อมูล</div>
           <div id="pk-nearby-list" class="preset-list"><p class="empty-state">ยังไม่มีตัวอย่างจากแผงศัตรู</p></div>
         </section>
         <section class="drawer-panel" data-function-panel="pk-list" hidden>
-          <div class="section-intro"><h2>รายชื่อ PK</h2><p>ใช้ร่วมกันทุกบัญชีและตัวละคร</p></div>
+          <div class="section-intro"><h2>รายชื่อ PK</h2></div>
           <form id="pk-add-form" class="action-row"><input id="pk-add-name" maxlength="48" required placeholder="ชื่อผู้เล่น" aria-label="ชื่อผู้เล่น" /><button class="icon-action" type="submit" aria-label="เพิ่มรายชื่อ" title="เพิ่มรายชื่อ">＋</button></form>
           <p id="pk-list-status" class="drawer-state">เพิ่มชื่อเพื่อเริ่มเฝ้าดูทันที</p><div id="pk-list" class="preset-list"></div>
         </section>

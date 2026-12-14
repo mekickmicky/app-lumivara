@@ -1,6 +1,8 @@
 import './style.css';
 import { createAccountTabs, classIconFor } from './account-tabs.js';
 import { dashboardWarning } from './dashboard-warning.mjs';
+import { createInventoryView } from './inventory-view.js';
+import { createSellView } from './sell-view.js';
 
 const api = window.lumivaraApp;
 const addButton = document.getElementById('add-account');
@@ -41,6 +43,12 @@ const dashboardWorldBossInFlight = new Set();
 const dashboardWorldBossErrorByAccount = new Map();
 const dashboardCardNodes = new Map();
 const dashboardDetailsStateByAccount = new Map();
+const memoryByAccount = new Map();
+const memoryTrimByAccount = new Map();
+let memoryTotalMb = null;
+let memoryTrimInFlight = false;
+let memoryAutoTimer = 0;
+const MEMORY_AUTO_KEY = 'lumivara.memoryTrimAutoMinutes';
 
 function dashboardNodeKey(node) {
   if (node.nodeType !== Node.ELEMENT_NODE) return '';
@@ -129,6 +137,49 @@ function closeTelegramSettings() {
   requestLayout();
 }
 
+const inventoryDialog = document.getElementById('inventory-dialog');
+const inventoryStatus = document.getElementById('inventory-status');
+const inventoryView = createInventoryView({
+  api, root: inventoryDialog, getProfiles: () => profiles,
+  setStatus: (message) => { inventoryStatus.textContent = message; },
+});
+
+const sellDialog = document.getElementById('sell-dialog');
+const sellStatus = document.getElementById('sell-status');
+const sellView = createSellView({ api, root: sellDialog, setStatus: (message) => { sellStatus.textContent = message; } });
+async function openSell() {
+  sellDialog.showModal();
+  api.setRendererOverlay(true);
+  await sellView.refresh();
+}
+function closeSell() {
+  sellDialog.close();
+  api?.setRendererOverlay(false);
+  requestLayout();
+}
+
+async function syncInventory(accountId = null) {
+  inventoryStatus.textContent = 'กำลังดึงข้อมูล…';
+  const outcome = await api.syncInventory(accountId);
+  await inventoryView.refresh();
+  const failed = (outcome?.results || []).filter((result) => !result.ok);
+  if (failed.length || !outcome?.results?.length) {
+    inventoryStatus.textContent += ` · ${outcome?.results?.length ? `ไม่สำเร็จ: ${failed.map((result) => result.characterName).join(', ')}` : 'ยังไม่มีชื่อตัวละครให้ซิงก์'}`;
+  }
+}
+
+async function openInventory() {
+  inventoryDialog.showModal();
+  api.setRendererOverlay(true);
+  await inventoryView.refresh();
+}
+
+function closeInventory() {
+  inventoryDialog.close();
+  api?.setRendererOverlay(false);
+  requestLayout();
+}
+
 const farmShortcutsDialog = document.getElementById('farm-shortcuts-dialog');
 const farmShortcutRows = [
   ['previousChannel', 'Channel ก่อนหน้า'], ['nextChannel', 'Channel ถัดไป'], ['toggleDash', 'เปิด/ปิด Dash'],
@@ -195,21 +246,68 @@ function closeFarmShortcuts() {
   requestLayout();
 }
 
+// Keys are named by physical position (event.code), so shortcuts work in any keyboard
+// language (Thai, English, ...). Keep in sync with game-shortcuts-preload.cjs / renderer.js.
+const SHORTCUT_MODIFIERS = ['Ctrl', 'Alt', 'Shift', 'Meta'];
+const SHORTCUT_CODE_NAMES = {
+  BracketLeft: '[', BracketRight: ']', Semicolon: ';', Quote: "'", Comma: ',', Period: '.', Slash: '/',
+  Backslash: '\\', Backquote: '`', Minus: '-', Equal: '=', ArrowUp: 'Up', ArrowDown: 'Down',
+  ArrowLeft: 'Left', ArrowRight: 'Right', NumpadAdd: 'NumAdd', NumpadSubtract: 'NumSub',
+  NumpadMultiply: 'NumMul', NumpadDivide: 'NumDiv', NumpadDecimal: 'NumDot', NumpadEnter: 'NumEnter',
+};
+const shortcutToken = (code) => {
+  const value = String(code || '');
+  if (/^Control(Left|Right)$/.test(value)) return 'Ctrl';
+  if (/^Alt(Left|Right)$/.test(value)) return 'Alt';
+  if (/^Shift(Left|Right)$/.test(value)) return 'Shift';
+  if (/^(Meta|OS)(Left|Right)$/.test(value)) return 'Meta';
+  if (/^Key[A-Z]$/.test(value)) return value.slice(3);
+  if (/^Digit[0-9]$/.test(value)) return value.slice(5);
+  if (/^Numpad[0-9]$/.test(value)) return 'Num' + value.slice(6);
+  return SHORTCUT_CODE_NAMES[value] || value;
+};
+const canonicalShortcut = (tokens) => {
+  const unique = [...new Set(tokens.filter(Boolean))];
+  const mods = SHORTCUT_MODIFIERS.filter((name) => unique.includes(name));
+  const keys = unique.filter((name) => !SHORTCUT_MODIFIERS.includes(name)).sort();
+  return [...mods, ...keys].join('+');
+};
+let farmShortcutCaptureHeld = new Set();
+let farmShortcutCaptureSeen = [];
+const finishFarmShortcutCapture = () => {
+  const action = farmShortcutCapture;
+  const tokens = farmShortcutCaptureSeen;
+  farmShortcutCapture = null; farmShortcutCaptureHeld = new Set(); farmShortcutCaptureSeen = [];
+  if (!action) return;
+  const binding = canonicalShortcut(tokens);
+  const parts = binding ? binding.split('+') : [];
+  if (!parts.some((name) => !SHORTCUT_MODIFIERS.includes(name))) {
+    setFarmShortcutStatus('ต้องมีปุ่มอื่นนอกจาก Ctrl / Alt / Shift อย่างน้อย 1 ปุ่ม', true); renderFarmShortcuts(); return;
+  }
+  if (parts.length > 3) { setFarmShortcutStatus('กดพร้อมกันได้ไม่เกิน 3 ปุ่ม', true); renderFarmShortcuts(); return; }
+  void saveFarmShortcutBindings({ ...farmShortcutBindings, [action]: binding });
+};
 document.addEventListener('keydown', (event) => {
   if (!farmShortcutCapture || !farmShortcutsDialog.open) return;
   event.preventDefault(); event.stopImmediatePropagation();
-  const action = farmShortcutCapture; farmShortcutCapture = null;
-  const next = { ...farmShortcutBindings };
-  if (event.key === 'Escape') { next[action] = ''; void saveFarmShortcutBindings(next); return; }
-  const key = event.code === 'BracketLeft' ? '[' : event.code === 'BracketRight' ? ']' : /^Key[A-Z]$/.test(event.code || '') ? event.code.slice(3) : '';
-  const isPlainAutoKey = action === 'toggleGameAuto' && !event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey && /^[A-Z]$/.test(key);
-  const isCtrlKey = event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey && /^[A-Z\[\]]$/.test(key);
-  if (!isPlainAutoKey && !isCtrlKey) {
-    setFarmShortcutStatus(action === 'toggleGameAuto' ? 'Auto ใช้ตัวอักษรเดี่ยว หรือ Ctrl พร้อมตัวอักษร / [ / ]' : 'ใช้ Ctrl พร้อมตัวอักษร หรือ [ / ]', true);
-    renderFarmShortcuts(); return;
+  if (event.repeat) return;
+  if (event.code === 'Escape' && !farmShortcutCaptureSeen.length) {
+    const action = farmShortcutCapture; farmShortcutCapture = null;
+    void saveFarmShortcutBindings({ ...farmShortcutBindings, [action]: '' }); return;
   }
-  next[action] = isPlainAutoKey ? key : `Ctrl+${key}`;
-  void saveFarmShortcutBindings(next);
+  if (event.code === 'Escape') return;
+  const token = shortcutToken(event.code);
+  farmShortcutCaptureHeld.add(token);
+  if (!farmShortcutCaptureSeen.includes(token)) farmShortcutCaptureSeen.push(token);
+  const preview = canonicalShortcut(farmShortcutCaptureSeen);
+  const button = document.querySelector(`[data-shortcut-action="${farmShortcutCapture}"]`);
+  if (button) button.textContent = preview + '…';
+}, true);
+document.addEventListener('keyup', (event) => {
+  if (!farmShortcutCapture || !farmShortcutsDialog.open || !farmShortcutCaptureSeen.length) return;
+  event.preventDefault(); event.stopImmediatePropagation();
+  // Save once the first key of the combination is released.
+  finishFarmShortcutCapture();
 }, true);
 
 let profiles = [];
@@ -290,9 +388,65 @@ function renderPanel() {
   requestLayout();
 }
 
+function parseGameAmount(value) {
+  const match = typeof value === 'string' ? value.replace(/,/g, '').match(/(-?\d+(?:\.\d+)?)\s*([kmb])?/i) : null;
+  if (!match) return NaN;
+  const scale = { k: 1e3, m: 1e6, b: 1e9 }[match[2]?.toLowerCase()] || 1;
+  return Number(match[1]) * scale;
+}
+
+function memoryLabel(accountId) {
+  const mb = memoryByAccount.get(accountId);
+  const trim = memoryTrimByAccount.get(accountId);
+  const parts = [];
+  if (Number.isFinite(mb)) parts.push(`${mb.toLocaleString()} MB`);
+  if (trim && Number.isFinite(trim.freedMb)) {
+    const time = new Date(trim.completedAt).toLocaleTimeString();
+    parts.push(trim.freedMb > 0 ? `ลดล่าสุด −${trim.freedMb.toLocaleString()} MB (${time})` : `ลดล่าสุด ${time}: ไม่ลดลง`);
+  }
+  return parts.join(' · ');
+}
+
+async function refreshMemoryUsage() {
+  if (!api?.getMemoryUsage) return;
+  try {
+    const usage = await api.getMemoryUsage();
+    if (!usage) return;
+    memoryTotalMb = usage.totalMb;
+    memoryByAccount.clear();
+    for (const item of usage.accounts || []) if (Number.isFinite(item.mb)) memoryByAccount.set(item.accountId, item.mb);
+  } catch { /* keep last sample */ }
+}
+
+async function trimMemory() {
+  const button = document.getElementById('trim-memory-dashboard');
+  if (!api?.trimMemory || memoryTrimInFlight) return;
+  memoryTrimInFlight = true;
+  if (button) { button.disabled = true; button.textContent = 'กำลังลด RAM…'; }
+  try {
+    const result = await api.trimMemory(null);
+    if (result && !result.error) {
+      for (const item of result.accounts || []) memoryTrimByAccount.set(item.accountId, item);
+      const freed = (result.totalBeforeMb || 0) - (result.totalAfterMb || 0);
+      if (button) button.title = `ลดล่าสุด ${new Date().toLocaleTimeString()}: ${result.totalBeforeMb} → ${result.totalAfterMb} MB (${freed >= 0 ? '−' : '+'}${Math.abs(freed)} MB)`;
+    } else if (button) button.title = `ลด RAM ไม่สำเร็จ: ${result?.error || 'ไม่ทราบสาเหตุ'}`;
+    await refreshMemoryUsage();
+  } finally {
+    memoryTrimInFlight = false;
+    if (button) { button.disabled = false; button.textContent = 'ลด RAM'; }
+    renderDashboard();
+  }
+}
+
+function scheduleMemoryAuto(minutes) {
+  if (memoryAutoTimer) window.clearInterval(memoryAutoTimer);
+  memoryAutoTimer = 0;
+  if (minutes > 0) memoryAutoTimer = window.setInterval(() => { void trimMemory(); }, minutes * 60_000);
+}
+
 function renderDashboard() {
   const now = Date.now();
-  let storage = 0, storageMax = 0, storageAccounts = 0, bag = 0, bagMax = 0, bagAccounts = 0, deaths = 0, deathAccounts = 0;
+  let silverTotal = 0, silverAccounts = 0, storage = 0, storageMax = 0, storageAccounts = 0, bag = 0, bagMax = 0, bagAccounts = 0, deaths = 0, deathAccounts = 0;
   const accountIds = new Set(profiles.map((profile) => profile.id));
   const resetAllButton = document.getElementById('dashboard-farm-meter-reset-all');
   if (resetAllButton) {
@@ -310,6 +464,8 @@ function renderDashboard() {
     const fresh = snapshot.data && now - Date.parse(snapshot.data.sampledAt) <= 15_000;
     const data = fresh ? snapshot.data : null;
     const death = snapshot.deaths || { observed: false, count: 0, log: [] };
+    const silverAmount = Number.isFinite(parseGameAmount(accountInfo.silverFull)) ? parseGameAmount(accountInfo.silverFull) : parseGameAmount(accountInfo.silver);
+    if (Number.isFinite(silverAmount)) { silverTotal += silverAmount; silverAccounts++; }
     if (Number.isFinite(data?.storage)) {
       storage += data.storage;
       storageAccounts++;
@@ -328,6 +484,10 @@ function renderDashboard() {
     const classIcon = document.createElement('span'); classIcon.className = 'dashboard-class-icon'; classIcon.textContent = classIconFor(profile.className); classIcon.setAttribute('aria-hidden', 'true');
     const dot = document.createElement('span'); dot.className = `dashboard-state-dot ${state.state || 'loading'}`; dot.setAttribute('aria-hidden', 'true');
     portrait.append(avatar, classIcon, dot);
+    portrait.setAttribute('role', 'button'); portrait.tabIndex = 0; portrait.dataset.dashboardKey = 'portrait';
+    portrait.title = `เปิดเกมบัญชี ${profile.characterName || profile.name}`; portrait.setAttribute('aria-label', portrait.title);
+    portrait.addEventListener('click', () => selectAccount(profile.id));
+    portrait.addEventListener('keydown', (event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); selectAccount(profile.id); } });
     const vitalMeters = document.createElement('div'); vitalMeters.className = 'dashboard-vitals';
     for (const [field, label, percent] of [['hp', 'HP', accountInfo.hpPercent], ['sp', 'SP', accountInfo.spPercent]]) {
       const meter = document.createElement('div'); meter.className = `dashboard-vital ${field}`; meter.dataset.dashboardKey = `vital-${field}`;
@@ -372,29 +532,28 @@ function renderDashboard() {
     const aspd = data?.statusDerived?.find((row) => row.key.toLowerCase() === 'aspd');
     const aspdText = aspd?.value == null ? '' : String(aspd.value).trim();
     const aspdNumber = aspdText ? Number(aspdText) : NaN;
-    const aspdWarning = Number.isFinite(aspdNumber) && aspdNumber !== 193 ? ' danger' : '';
+    const aspdWarning = !Number.isFinite(aspdNumber) ? '' : aspdNumber === 193 ? ' good' : ' danger';
+    const silverRateNumber = parseGameAmount(data?.farmMeter?.silverRate);
+    const killsRateNumber = parseGameAmount(data?.farmMeter?.killsRate);
     const values = [
       ['คลัง', `${Number.isFinite(data?.storage) ? data.storage.toLocaleString() : '—'} / ${storageMaxValue.toLocaleString()}`, dashboardWarning(Number.isFinite(data?.storage) && data.storageMax > 0 ? data.storage / data.storageMax * 100 : null)],
       ['น้ำหนัก', data && Number.isFinite(data.weight) ? `${data.weight}%` : 'ไม่ทราบ', dashboardWarning(data && Number.isFinite(data.weight) ? data.weight : null)],
-      ['กระเป๋า', `${Number.isFinite(data?.bagCount) ? data.bagCount.toLocaleString() : '—'} / ${bagMaxValue.toLocaleString()} ช่อง`, dashboardWarning(Number.isFinite(data?.bagCount) && data.bagMax > 0 ? data.bagCount / data.bagMax * 100 : null)],
-      ['Silver/นาที', data?.farmMeter?.silverRate || '—', ''],
-      ['กำจัด/นาที', data?.farmMeter?.killsRate || '—', ''],
+      ['กระเป๋า', `${Number.isFinite(data?.bagCount) ? data.bagCount.toLocaleString() : '—'} / ${bagMaxValue.toLocaleString()}`, dashboardWarning(Number.isFinite(data?.bagCount) && data.bagMax > 0 ? data.bagCount / data.bagMax * 100 : null)],
+      ['Silver/นาที', data?.farmMeter?.silverRate || '—', silverRateNumber >= 4900 ? ' good' : ''],
+      ['กำจัด/นาที', data?.farmMeter?.killsRate || '—', killsRateNumber >= 110 ? ' good' : ''],
       ['ASPD', aspd?.value || '—', aspdWarning],
     ];
-    for (const [metricIndex, [label, value, warningClass]] of values.entries()) { const item = document.createElement('div'); item.className = `dashboard-metric${warningClass}`; item.dataset.dashboardKey = `metric-${metricIndex}`; const small = document.createElement('span'); small.textContent = label; const strong = document.createElement('strong'); strong.textContent = value; item.append(small, strong); metrics.append(item); }
+    for (const [metricIndex, [label, value, warningClass]] of values.entries()) { const item = document.createElement('div'); item.className = `dashboard-metric${warningClass}`; item.dataset.dashboardKey = `metric-${metricIndex}`; const small = document.createElement('span'); small.textContent = label; const strong = document.createElement('strong'); strong.textContent = value; item.title = `${label}: ${value}`; item.append(small, strong); metrics.append(item); }
     card.append(metrics);
     const farmMeter = data?.farmMeter;
-    const farmMeterControls = document.createElement('div'); farmMeterControls.className = 'dashboard-farm-meter-controls'; farmMeterControls.dataset.dashboardKey = 'farm-meter-controls';
-    const farmMeterResetButton = document.createElement('button'); farmMeterResetButton.type = 'button'; farmMeterResetButton.className = 'text-action'; farmMeterResetButton.dataset.dashboardKey = 'farm-meter-reset-button';
-    farmMeterResetButton.textContent = dashboardFarmMeterResetInFlight.has(profile.id) ? 'กำลังรีเซ็ต…' : 'รีเซ็ตวัดการฟาร์ม';
-    farmMeterResetButton.disabled = dashboardFarmMeterResetInFlight.has(profile.id) || dashboardFarmMeterResetAllInFlight || !api;
+    const farmMeterResetBusy = dashboardFarmMeterResetInFlight.has(profile.id);
+    const farmMeterResetButton = document.createElement('button'); farmMeterResetButton.type = 'button'; farmMeterResetButton.className = 'dashboard-action'; farmMeterResetButton.dataset.dashboardKey = 'farm-meter-reset-button';
+    farmMeterResetButton.textContent = farmMeterResetBusy ? '…' : '↺';
+    farmMeterResetButton.title = farmMeterResetBusy ? 'กำลังรีเซ็ตวัดการฟาร์ม…' : 'รีเซ็ตวัดการฟาร์ม';
+    farmMeterResetButton.disabled = farmMeterResetBusy || dashboardFarmMeterResetAllInFlight || !api;
     farmMeterResetButton.setAttribute('aria-label', `รีเซ็ตวัดการฟาร์มของ ${profile.characterName || profile.name}`);
     farmMeterResetButton.addEventListener('click', () => { void resetDashboardFarmMeter(profile.id); });
-    const farmMeterResetStatus = document.createElement('span'); farmMeterResetStatus.className = 'dashboard-farm-meter-reset-status'; farmMeterResetStatus.dataset.dashboardKey = 'farm-meter-reset-status';
     const farmMeterResetResult = dashboardFarmMeterResetStateByAccount.get(profile.id);
-    farmMeterResetStatus.textContent = farmMeterResetResult?.message || '';
-    farmMeterResetStatus.classList.toggle('error', farmMeterResetResult?.error === true);
-    farmMeterControls.append(farmMeterResetButton, farmMeterResetStatus); card.append(farmMeterControls);
     const detailState = dashboardDetailsStateByAccount.get(profile.id) || {};
     const farmSection = document.createElement('details'); farmSection.className = 'dashboard-farm-meter'; farmSection.dataset.dashboardKey = 'farm-meter';
     farmSection.open = detailState.farm === true;
@@ -427,7 +586,7 @@ function renderDashboard() {
       const itemValue = document.createElement('strong'); itemValue.textContent = typeof value === 'string' && value ? value : '—';
       item.append(itemLabel, itemValue); farmMetrics.append(item);
     }
-    farmSection.append(farmMetrics); card.append(farmSection);
+    farmSection.append(farmMetrics);
     const statusSection = document.createElement('details'); statusSection.className = 'dashboard-status-details'; statusSection.dataset.dashboardKey = 'status-details';
     statusSection.open = detailState.stats === true;
     statusSection.addEventListener('toggle', () => {
@@ -445,7 +604,7 @@ function renderDashboard() {
       row.append(label, value); statusGrid.append(row);
     }
     if (!statusGrid.childElementCount) { const empty = document.createElement('p'); empty.className = 'dashboard-status-empty'; empty.textContent = 'ไม่มีข้อมูลค่าสถานะ'; statusGrid.append(empty); }
-    statusSection.append(statusGrid); card.append(statusSection);
+    statusSection.append(statusGrid);
     const locationText = (point) => {
       if (!point || typeof point.mapName !== 'string' || !Number.isFinite(point.x) || !Number.isFinite(point.y)) return 'ไม่ทราบ';
       const channel = Number.isSafeInteger(point.channel) && point.channel > 0
@@ -453,40 +612,31 @@ function renderDashboard() {
       return `${point.mapName} (${point.x}, ${point.y})${channel}`;
     };
     const currentLocation = data?.location;
-    const savedPoint = snapshot.farmPoint;
-    const location = document.createElement('p'); location.className = 'dashboard-location'; location.dataset.dashboardKey = 'current-location';
-    location.textContent = `ตำแหน่งปัจจุบัน: ${locationText(currentLocation)}`; card.append(location);
     const observedLife = data?.lifeState === 'dead' || data?.dead === true ? 'dead'
       : data?.lifeState === 'alive' || Number.isFinite(data?.hp) && data.hp > 0 ? 'alive' : 'unknown';
-    const lifeStatus = document.createElement('p'); lifeStatus.className = 'dashboard-location'; lifeStatus.dataset.dashboardKey = 'life-status';
-    lifeStatus.textContent = `สถานะตัวละคร: ${observedLife === 'dead' ? 'เสียชีวิต' : observedLife === 'alive' ? 'ยังมีชีวิต' : 'ไม่ทราบ'}`;
-    card.append(lifeStatus);
-    const samePoint = currentLocation && savedPoint
-      && currentLocation.mapKey === savedPoint.mapKey
-      && currentLocation.x === savedPoint.x && currentLocation.y === savedPoint.y
-      && currentLocation.channel === savedPoint.channel
-      && (currentLocation.channelType || 'normal') === (savedPoint.channelType || 'normal');
-    if (savedPoint && !samePoint) {
-      const farm = document.createElement('p'); farm.className = 'dashboard-location'; farm.dataset.dashboardKey = 'saved-location';
-      farm.textContent = `จุดฟาร์มที่บันทึก: ${locationText(savedPoint)}`; card.append(farm);
-    }
+    const place = document.createElement('div'); place.className = 'dashboard-place'; place.dataset.dashboardKey = 'place';
+    const placeRow = document.createElement('div'); placeRow.className = 'dashboard-place-row'; placeRow.dataset.dashboardKey = 'place-row';
+    const location = document.createElement('span'); location.className = 'dashboard-location'; location.dataset.dashboardKey = 'current-location';
+    location.textContent = locationText(currentLocation); location.title = `ตำแหน่งปัจจุบัน: ${location.textContent}`;
+    const lifeStatus = document.createElement('span'); lifeStatus.className = `dashboard-life ${observedLife}`; lifeStatus.dataset.dashboardKey = 'life-status';
+    lifeStatus.textContent = observedLife === 'dead' ? 'เสียชีวิต' : observedLife === 'alive' ? 'มีชีวิต' : 'ไม่ทราบ';
+    lifeStatus.title = 'สถานะตัวละคร';
+    placeRow.append(location, lifeStatus); place.append(placeRow);
     const autoControl = snapshot.gameAuto || { desired: false, actual: null, phase: 'WAITING_FOR_GAME', error: '' };
-    const autoRow = document.createElement('div'); autoRow.className = 'dashboard-auto-control'; autoRow.dataset.dashboardKey = 'game-auto';
     const autoDesired = dashboardAutoDesiredByAccount.has(profile.id)
       ? dashboardAutoDesiredByAccount.get(profile.id) : autoControl.desired === true;
-    const worldBossLabel = document.createElement('label'); worldBossLabel.className = 'dashboard-auto-toggle'; worldBossLabel.dataset.dashboardKey = 'world-boss-label';
-    const worldBossToggle = document.createElement('input'); worldBossToggle.type = 'checkbox'; worldBossToggle.dataset.dashboardKey = 'world-boss-toggle';
     const worldBossConfig = snapshot.worldBossConfig || { enabled: false };
-    worldBossToggle.checked = dashboardWorldBossDesiredByAccount.has(profile.id)
+    const worldBossOn = dashboardWorldBossDesiredByAccount.has(profile.id)
       ? dashboardWorldBossDesiredByAccount.get(profile.id) : worldBossConfig.enabled === true;
+    const worldBossToggle = document.createElement('button'); worldBossToggle.type = 'button'; worldBossToggle.className = 'dashboard-action toggle'; worldBossToggle.dataset.dashboardKey = 'world-boss-toggle';
+    worldBossToggle.textContent = '⚔';
+    worldBossToggle.setAttribute('aria-pressed', String(worldBossOn));
     worldBossToggle.disabled = dashboardWorldBossInFlight.has(profile.id) || !api;
-    worldBossToggle.setAttribute('aria-label', `เปิด World Boss อัตโนมัติของ ${title.textContent}`);
-    worldBossToggle.title = 'เปิดหรือปิด World Boss อัตโนมัติสำหรับบัญชีนี้';
-    worldBossToggle.addEventListener('change', (event) => { void setDashboardWorldBoss(profile.id, event.currentTarget.checked); });
-    const worldBossText = document.createElement('span'); worldBossText.dataset.dashboardKey = 'world-boss-text'; worldBossText.textContent = 'World Boss';
-    worldBossLabel.append(worldBossToggle, worldBossText); autoRow.append(worldBossLabel);
+    worldBossToggle.setAttribute('aria-label', `World Boss อัตโนมัติของ ${title.textContent}`);
+    worldBossToggle.title = `World Boss อัตโนมัติ: ${worldBossOn ? 'เปิด' : 'ปิด'} (กดเพื่อ${worldBossOn ? 'ปิด' : 'เปิด'})`;
+    worldBossToggle.addEventListener('click', (event) => { void setDashboardWorldBoss(profile.id, event.currentTarget.getAttribute('aria-pressed') !== 'true'); });
     const observedAuto = autoControl.actual === true ? 'เปิด' : autoControl.actual === false ? 'ปิด' : 'ยังอ่านไม่ได้';
-    const autoStatus = document.createElement('span'); autoStatus.className = 'dashboard-auto-status'; autoStatus.dataset.dashboardKey = 'game-auto-status';
+    const autoStatus = document.createElement('span');
     const autoError = dashboardAutoErrorByAccount.get(profile.id);
     const accessState = snapshot.gameAccess || {};
     const accessErrors = {
@@ -518,44 +668,39 @@ function renderDashboard() {
           : autoControl.phase === 'WAITING_FOR_GAME' ? `รอเกมพร้อม · ต้องการ${autoDesired ? 'เปิด' : 'ปิด'} / ขณะนี้${observedAuto}`
             : `${autoControl.phase === 'SYNCED' ? 'ตรงกับสวิตช์' : 'กำลังปรับ'} · ต้องการ${autoDesired ? 'เปิด' : 'ปิด'} / ขณะนี้${observedAuto}`;
     if (autoError || autoControl.phase === 'ERROR' || accessState.phase === 'error') autoStatus.classList.add('error');
-    autoRow.append(autoStatus); card.append(autoRow);
     const worldBossState = snapshot.worldBoss || {};
-    const worldBossStatus = document.createElement('p'); worldBossStatus.className = 'dashboard-world-boss-status'; worldBossStatus.dataset.dashboardKey = 'world-boss-status';
     const worldBossError = dashboardWorldBossErrorByAccount.get(profile.id);
     const worldBossPhases = { OFF: 'ปิด', CHECKING: 'กำลังตรวจสอบ', WAITING_FOR_EVENT: 'รอ World Boss', WAITING_FOR_QUOTA: 'รอโควตา',
       WAITING_FOR_EXIT_CONTROL: 'รอปุ่มออกจากห้องบอส', WAITING_FOR_EXIT: 'กำลังยืนยันการออกจากห้องบอส',
       WAITING_FOR_FARM_POINT: 'รอจุดฟาร์มที่พร้อม', PREPARING: 'กำลังเตรียม',
       CONFIGURING: 'กำลังตั้งค่าก่อนเข้า', ENTERING: 'กำลังเข้า World Boss', FIGHTING: 'กำลังต่อสู้', QUALIFYING: 'กำลังยืนยันสิทธิ์รับรางวัล',
-      REVIVING: 'กำลังฟื้น', EXITING: 'กำลังออกจากห้อง', RETURNING: 'กำลังกลับจุดฟาร์ม', COMPLETE: 'กลับจุดฟาร์มแล้ว', ERROR: 'เกิดข้อผิดพลาด' };
-    const worldBossPhase = worldBossPhases[worldBossState.phase] || worldBossState.phase || (worldBossConfig.enabled ? 'กำลังตรวจสอบ' : 'ปิด');
-    worldBossStatus.textContent = worldBossError || `World Boss: ${worldBossPhase}`;
-    if (worldBossError || worldBossState.phase === 'ERROR') worldBossStatus.classList.add('error');
-    card.append(worldBossStatus);
+      REVIVING: 'กำลังฟื้น', EXITING: 'กำลังออกจากห้อง', RETURNING: 'กำลังกลับจุดฟาร์ม', COMPLETE: 'กลับจุดฟาร์มแล้ว', ERROR: 'เกิดข้อผิดพลาด',
+      WAITING_FOR_NEXT_EVENT: 'ทำรอบนี้แล้ว รอรอบถัดไป', WAITING_FOR_BREACH: 'รอเข้าห้องบอส', WAITING_FOR_ROOM_READBACK: 'รอยืนยันว่าอยู่ในห้องบอส',
+      STOPPED_WAITING_FOR_RETURN: 'หยุดแล้ว', STOPPING: 'กำลังหยุด', RECOVERING: 'กำลังลองใหม่' };
+    const worldBossPhaseLabel = worldBossPhases[worldBossState.phase] || worldBossState.phase || (worldBossConfig.enabled ? 'กำลังตรวจสอบ' : 'ปิด');
+    const worldBossPhase = worldBossState.error && worldBossState.phase !== 'OFF' ? `${worldBossPhaseLabel} (${worldBossState.error})` : worldBossPhaseLabel;
     const presets = snapshot.farmPresets || [];
-    const farmControls = document.createElement('div'); farmControls.className = 'dashboard-farm-controls'; farmControls.dataset.dashboardKey = 'farm-controls';
     const presetSelect = document.createElement('select'); presetSelect.dataset.dashboardKey = 'farm-preset-select'; presetSelect.setAttribute('aria-label', `เลือก Farm Point ของ ${title.textContent}`);
-    const placeholder = document.createElement('option'); placeholder.dataset.dashboardKey = 'preset-placeholder'; placeholder.value = ''; placeholder.textContent = presets.length ? 'เลือก Farm Point' : 'ไม่มี Farm Point preset'; presetSelect.append(placeholder);
+    const placeholder = document.createElement('option'); placeholder.dataset.dashboardKey = 'preset-placeholder'; placeholder.value = ''; placeholder.textContent = presets.length ? 'เลือกจุดฟาร์ม' : 'ไม่มี Farm Point preset'; presetSelect.append(placeholder);
     for (const preset of presets) { const option = document.createElement('option'); option.dataset.dashboardKey = `preset-${preset.id}`; option.value = preset.id; option.textContent = preset.name; presetSelect.append(option); }
     const rememberedPreset = dashboardSelectedFarmPresetByAccount.has(profile.id)
       ? dashboardSelectedFarmPresetByAccount.get(profile.id) : snapshot.dashboardFarmPresetId || '';
     if (rememberedPreset && presets.some((item) => item.id === rememberedPreset)) presetSelect.value = rememberedPreset;
     const farmButton = document.createElement('button'); farmButton.type = 'button'; farmButton.dataset.dashboardKey = 'farm-command-button';
-    farmButton.className = 'text-action';
-    farmButton.textContent = dashboardFarmCommandInFlight.has(profile.id) ? 'กำลังเดิน…' : 'เดินไปฟาร์ม';
-    farmButton.setAttribute('aria-label', dashboardFarmCommandInFlight.has(profile.id) ? 'กำลังเริ่มเดินไปฟาร์ม' : 'สั่งเดินไปฟาร์ม');
-    farmButton.title = farmButton.getAttribute('aria-label');
+    farmButton.className = 'dashboard-action';
+    farmButton.textContent = dashboardFarmCommandInFlight.has(profile.id) ? '…' : '➜';
+    farmButton.setAttribute('aria-label', dashboardFarmCommandInFlight.has(profile.id) ? 'กำลังเริ่มเดินไปฟาร์ม' : 'เดินไปฟาร์ม');
     farmButton.disabled = !presetSelect.value || dashboardFarmCommandInFlight.has(profile.id) || !api;
-    farmButton.title = presetSelect.value ? 'เริ่ม Auto Farm กลับไปยัง Preset นี้' : presets.length ? 'เลือก Farm Point preset ก่อน' : 'ยังไม่มี Farm Point preset';
+    farmButton.title = dashboardFarmCommandInFlight.has(profile.id) ? 'กำลังเริ่มเดินไปฟาร์ม…' : presetSelect.value ? 'เดินไปฟาร์ม (Auto Farm ไปยังจุดฟาร์มที่เลือก)' : presets.length ? 'เดินไปฟาร์ม: เลือกจุดฟาร์มก่อน' : 'เดินไปฟาร์ม: ยังไม่มี Farm Point preset';
     presetSelect.addEventListener('change', () => {
       dashboardSelectedFarmPresetByAccount.set(profile.id, presetSelect.value);
       dashboardFarmPresetSaveErrorByAccount.delete(profile.id);
       farmButton.disabled = !presetSelect.value || dashboardFarmCommandInFlight.has(profile.id) || !api;
-      farmButton.title = presetSelect.value ? 'เริ่ม Auto Farm กลับไปยัง Preset นี้' : presets.length ? 'เลือก Farm Point preset ก่อน' : 'ยังไม่มี Farm Point preset';
+      farmButton.title = presetSelect.value ? 'เดินไปฟาร์ม (Auto Farm ไปยังจุดฟาร์มที่เลือก)' : presets.length ? 'เดินไปฟาร์ม: เลือกจุดฟาร์มก่อน' : 'เดินไปฟาร์ม: ยังไม่มี Farm Point preset';
       void saveDashboardFarmPresetSelection(profile.id, presetSelect.value);
     });
     farmButton.addEventListener('click', () => { void commandDashboardFarm(profile.id, presetSelect.value); });
-    farmControls.append(presetSelect, farmButton); card.append(farmControls);
-    const farmCommandStatus = document.createElement('p'); farmCommandStatus.className = 'dashboard-farm-command-status'; farmCommandStatus.dataset.dashboardKey = 'farm-command-status';
+    presetSelect.title = 'จุดฟาร์มที่เลือก'; place.append(presetSelect);
     const liveFarm = snapshot.autoFarm || {};
     const commandStatus = dashboardFarmCommandByAccount.get(profile.id);
     const farmPhases = {
@@ -576,10 +721,8 @@ function renderDashboard() {
           : liveFarm.enabled ? (farmPhases[liveFarm.phase] || 'Auto Farm กำลังทำงาน')
             : commandStatus?.message || '';
     const presetSaveError = dashboardFarmPresetSaveErrorByAccount.get(profile.id);
-    farmCommandStatus.textContent = [presetSaveError ? `บันทึก Farm Point ที่เลือกไม่สำเร็จ: ${presetSaveError}` : '', farmCommandMessage].filter(Boolean).join(' · ');
-    farmCommandStatus.hidden = !farmCommandStatus.textContent;
-    if (presetSaveError || commandStatus?.error || liveFarm.phase === 'ERROR') farmCommandStatus.classList.add('error');
-    card.append(farmCommandStatus);
+    const farmCommandText = [presetSaveError ? `บันทึก Farm Point ที่เลือกไม่สำเร็จ: ${presetSaveError}` : '', farmCommandMessage].filter(Boolean).join(' · ');
+    const farmCommandError = Boolean(presetSaveError || commandStatus?.error || liveFarm.phase === 'ERROR');
     const maintenance = dashboardMaintenanceByAccount.get(profile.id) || snapshot.maintenance;
     const maintenanceLabel = maintenance?.status === 'running'
       ? (maintenance.task === 'storage-refresh' ? 'กำลังเปิดคลังเพื่ออ่านข้อมูล' : 'กำลังปรับ Save Mode')
@@ -590,12 +733,30 @@ function renderDashboard() {
         : maintenance?.status === 'deferred-automation' ? 'รอ Automation ทำงานเสร็จ แล้วลองใหม่'
           : maintenance?.status === 'deferred' ? `รอลองใหม่: ${maintenance.reason || 'บัญชียังไม่พร้อม'}`
             : maintenance?.status === 'canceling' ? 'กำลังหยุดงานและคืนสถานะบัญชี' : '';
-    const sample = document.createElement('p'); sample.className = 'dashboard-sample'; sample.dataset.dashboardKey = 'sample-status';
-    sample.textContent = maintenanceLabel || (snapshot.error ? `อ่านข้อมูลไม่สำเร็จ: ${snapshot.error}`
+    const sampleText = maintenanceLabel || (snapshot.error ? `อ่านข้อมูลไม่สำเร็จ: ${snapshot.error}`
       : data ? `อัปเดต ${new Date(data.sampledAt).toLocaleTimeString()}` : 'กำลังรอข้อมูลจากหน้าเกม');
-    if (snapshot.error) sample.classList.add('error');
-    card.append(sample);
-    const log = document.createElement('p'); log.className = 'dashboard-death-log'; log.dataset.dashboardKey = 'death-log'; log.textContent = `บันทึกตาย: ${(death.log || []).slice(0, 3).join(' · ') || '—'}`; card.append(log);
+    const actions = document.createElement('div'); actions.className = 'dashboard-actions'; actions.dataset.dashboardKey = 'actions';
+    actions.append(farmMeterResetButton, worldBossToggle, farmButton);
+    // Activity list: one row per automated action (Auto, World Boss, farm, ...). Add future actions (e.g. selling) as more rows.
+    const activity = document.createElement('div'); activity.className = 'dashboard-activity'; activity.dataset.dashboardKey = 'activity';
+    const worldBossActive = Boolean(worldBossState.phase) && !['OFF', 'ERROR'].includes(worldBossState.phase);
+    const activityRows = [
+      ['activity-auto', 'Auto', autoStatus.textContent, autoStatus.classList.contains('error') ? 'error' : autoControl.actual === true ? 'active' : ''],
+      ['activity-world-boss', 'World Boss', worldBossError || worldBossPhase, worldBossError || worldBossState.phase === 'ERROR' ? 'error' : worldBossActive ? 'active' : ''],
+      ['activity-farm', 'ฟาร์ม', farmCommandText, farmCommandError ? 'error' : liveFarm.enabled ? 'active' : ''],
+      ['activity-farm-meter', 'วัดฟาร์ม', farmMeterResetResult?.message || '', farmMeterResetResult?.error === true ? 'error' : ''],
+      ['activity-deaths', 'บันทึกตาย', (death.log || []).slice(0, 3).join(' · '), ''],
+      ['activity-ram', 'RAM', memoryLabel(profile.id), ''],
+      ['activity-sample', 'ข้อมูล', sampleText, snapshot.error ? 'error' : ''],
+    ];
+    for (const [key, label, text, tone] of activityRows) {
+      if (!text) continue;
+      const row = document.createElement('div'); row.className = `dashboard-activity-row${tone ? ` ${tone}` : ''}`; row.dataset.dashboardKey = key;
+      const rowLabel = document.createElement('span'); rowLabel.textContent = label;
+      const rowValue = document.createElement('strong'); rowValue.textContent = text; rowValue.title = text;
+      row.append(rowLabel, rowValue); activity.append(row);
+    }
+    card.append(actions, place, activity, farmSection, statusSection);
     const existingCard = dashboardCardNodes.get(profile.id);
     if (existingCard) syncDashboardNode(existingCard, card);
     else {
@@ -604,7 +765,13 @@ function renderDashboard() {
     }
   }
   syncAccountTabAutoStates();
-  dashboardTotals.textContent = `บัญชี ${profiles.length} · คลัง ${storageAccounts ? `${storage.toLocaleString()} / ${storageMax.toLocaleString()} (${storageAccounts}/${profiles.length} อ่านได้)` : `— / ${storageMax.toLocaleString()}`} · กระเป๋า ${bagAccounts ? `${bag.toLocaleString()} / ${bagMax.toLocaleString()} ช่อง (${bagAccounts}/${profiles.length} อ่านได้)` : `— / ${bagMax.toLocaleString()} ช่อง`} · ตาย ${deathAccounts ? `${deaths} ครั้ง (${deathAccounts} บัญชี)` : 'ไม่ทราบ'}`;
+  const silverBox = document.createElement('div'); silverBox.className = 'dashboard-silver-total';
+  const silverLabel = document.createElement('span'); silverLabel.textContent = `Silver รวม${silverAccounts < profiles.length ? ` (${silverAccounts}/${profiles.length} ตัว)` : ''}`;
+  const silverValue = document.createElement('strong'); silverValue.textContent = silverAccounts ? Math.round(silverTotal).toLocaleString() : '—';
+  silverBox.append(silverLabel, silverValue);
+  const totalsText = document.createElement('span'); totalsText.className = 'dashboard-totals-text';
+  totalsText.textContent = `บัญชี ${profiles.length} · คลัง ${storageAccounts ? `${storage.toLocaleString()} / ${storageMax.toLocaleString()} (${storageAccounts}/${profiles.length} อ่านได้)` : `— / ${storageMax.toLocaleString()}`} · กระเป๋า ${bagAccounts ? `${bag.toLocaleString()} / ${bagMax.toLocaleString()} ช่อง (${bagAccounts}/${profiles.length} อ่านได้)` : `— / ${bagMax.toLocaleString()} ช่อง`} · ตาย ${deathAccounts ? `${deaths} ครั้ง (${deathAccounts} บัญชี)` : 'ไม่ทราบ'}${Number.isFinite(memoryTotalMb) ? ` · RAM ทั้งแอป ${memoryTotalMb.toLocaleString()} MB` : ''}`;
+  dashboardTotals.replaceChildren(silverBox, totalsText);
 }
 
 function setDashboard(snapshot) {
@@ -941,6 +1108,26 @@ if (!api) {
     updateButton.disabled = true;
     try { await api.checkForUpdate(); } finally { updateButton.disabled = false; }
   });
+  document.getElementById('trim-memory-dashboard').addEventListener('click', () => { void trimMemory(); });
+  const memoryAutoSelect = document.getElementById('trim-memory-auto');
+  const savedMemoryAuto = String(Number(localStorage.getItem(MEMORY_AUTO_KEY)) || 0);
+  if ([...memoryAutoSelect.options].some((option) => option.value === savedMemoryAuto)) memoryAutoSelect.value = savedMemoryAuto;
+  scheduleMemoryAuto(Number(memoryAutoSelect.value));
+  memoryAutoSelect.addEventListener('change', () => {
+    localStorage.setItem(MEMORY_AUTO_KEY, memoryAutoSelect.value);
+    scheduleMemoryAuto(Number(memoryAutoSelect.value));
+  });
+  void refreshMemoryUsage();
+  window.setInterval(() => { void refreshMemoryUsage(); }, 5000);
+  document.getElementById('inventory-open').addEventListener('click', () => { void openInventory(); });
+  document.getElementById('inventory-open-dashboard').addEventListener('click', () => { void openInventory(); });
+  document.getElementById('inventory-close').addEventListener('click', closeInventory);
+  document.getElementById('sell-open').addEventListener('click', () => { closeInventory(); void openSell(); });
+  document.getElementById('sell-close').addEventListener('click', closeSell);
+  sellDialog.addEventListener('cancel', () => { api.setRendererOverlay(false); requestLayout(); });
+  document.getElementById('inventory-sync').addEventListener('click', () => { void syncInventory(); });
+  inventoryDialog.addEventListener('cancel', () => { api.setRendererOverlay(false); requestLayout(); });
+  inventoryDialog.addEventListener('click', (event) => { if (event.target === inventoryDialog) closeInventory(); });
   document.getElementById('telegram-settings-open').addEventListener('click', openTelegramSettings);
   document.getElementById('telegram-settings-open-dashboard').addEventListener('click', openTelegramSettings);
   document.getElementById('farm-shortcuts-open').addEventListener('click', openFarmShortcuts);

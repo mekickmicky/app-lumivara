@@ -32,10 +32,9 @@
       <main class="account-main">
         <section id="dashboard-panel" class="dashboard-panel" aria-label="ภาพรวมทุกบัญชี">
           <header class="dashboard-header">
-            <div><span class="eyebrow">LUMIVARA · OVERVIEW</span><h2>ภาพรวมทุกบัญชี</h2><p>ข้อมูลล่าสุดจากหน้าเกมแต่ละบัญชี</p></div>
-            <div class="panel-actions"><button id="dashboard-farm-meter-reset-all" class="icon-action text-action" type="button">รีเซ็ตวัดการฟาร์มทั้งหมด</button><button id="pk-list-open-dashboard" class="icon-action text-action" type="button" aria-label="รายชื่อ PK ร่วมกัน" title="รายชื่อ PK">รายชื่อ PK</button><button id="telegram-settings-open-dashboard" class="icon-action text-action" type="button" aria-label="ตั้งค่าการแจ้งเตือน Telegram" title="ตั้งค่าการแจ้งเตือน Telegram">Telegram</button><button id="farm-shortcuts-open-dashboard" class="icon-action text-action" type="button" aria-label="ตั้งค่าคีย์ลัด" title="ตั้งค่าคีย์ลัด">คีย์ลัด</button><button id="check-update-dashboard" class="icon-action text-action" type="button" aria-label="ตรวจสอบอัปเดต" title="ตรวจสอบอัปเดต">อัปเดต</button></div>
+            <div id="dashboard-totals" class="dashboard-totals"></div>
+            <div class="panel-actions"><button id="inventory-open-dashboard" class="icon-action text-action" type="button" aria-label="ดูของทั้งหมด" title="ดูของทั้งหมด">คลังของ</button><button id="dashboard-farm-meter-reset-all" class="icon-action text-action" type="button">รีเซ็ตวัดการฟาร์มทั้งหมด</button><button id="pk-list-open-dashboard" class="icon-action text-action" type="button" aria-label="รายชื่อ PK ร่วมกัน" title="รายชื่อ PK">รายชื่อ PK</button><button id="telegram-settings-open-dashboard" class="icon-action text-action" type="button" aria-label="ตั้งค่าการแจ้งเตือน Telegram" title="ตั้งค่าการแจ้งเตือน Telegram">Telegram</button><button id="farm-shortcuts-open-dashboard" class="icon-action text-action" type="button" aria-label="ตั้งค่าคีย์ลัด" title="ตั้งค่าคีย์ลัด">คีย์ลัด</button><button id="trim-memory-dashboard" class="icon-action text-action" type="button" aria-label="ลด RAM ของทุกบัญชีโดยไม่โหลดเกมใหม่" title="ลด RAM ของทุกบัญชีโดยไม่โหลดเกมใหม่">ลด RAM</button><select id="trim-memory-auto" class="memory-auto-select" aria-label="ลด RAM อัตโนมัติ" title="ลด RAM อัตโนมัติ"><option value="0">ลด RAM อัตโนมัติ: ปิด</option><option value="15">ทุก 15 นาที</option><option value="30">ทุก 30 นาที</option><option value="60">ทุก 60 นาที</option></select><button id="check-update-dashboard" class="icon-action text-action" type="button" aria-label="ตรวจสอบอัปเดต" title="ตรวจสอบอัปเดต">อัปเดต</button></div>
           </header>
-          <div id="dashboard-totals" class="dashboard-totals"></div>
           <div id="dashboard-accounts" class="dashboard-accounts"></div>
         </section>
         <div id="empty-state" class="empty-state">
@@ -51,6 +50,7 @@
               <h2 id="active-account-name"></h2>
             </div>
             <div class="panel-actions">
+              <button id="inventory-open" class="icon-action text-action" type="button" aria-label="ดูของทั้งหมด" title="ดูของทั้งหมด">คลังของ</button>
               <button id="pk-list-open" class="icon-action text-action" type="button" aria-label="รายชื่อ PK ร่วมกัน" title="รายชื่อ PK">รายชื่อ PK</button>
               <button id="telegram-settings-open" class="icon-action text-action" type="button" aria-label="ตั้งค่าการแจ้งเตือน Telegram" title="ตั้งค่าการแจ้งเตือน Telegram">Telegram</button>
               <button id="farm-shortcuts-open" class="icon-action text-action" type="button" aria-label="ตั้งค่าคีย์ลัด" title="ตั้งค่าคีย์ลัด">คีย์ลัด</button>
@@ -73,7 +73,6 @@
     <dialog id="telegram-settings-dialog" class="settings-dialog" aria-labelledby="telegram-settings-title">
       <form id="telegram-settings-form">
         <header><div><span class="eyebrow">NOTIFICATIONS</span><h2 id="telegram-settings-title">แจ้งเตือนผ่าน Telegram</h2></div><button id="telegram-settings-close" class="icon-action" type="button" aria-label="ปิด" title="ปิด">×</button></header>
-        <p class="settings-description">การตั้งค่านี้ใช้ร่วมกันทุกบัญชีและทุกตัวละคร ข้อความจะแสดงชื่อตัวละคร คลังจะตรวจเมื่อเปิดหน้าคลังหรือระหว่างรอบดูแลบัญชี ซึ่งอาจเลื่อนออกไปขณะทำงานอัตโนมัติ</p>
         <label class="settings-field">Bot Token<input id="telegram-bot-token" type="password" autocomplete="new-password" placeholder="วาง Bot Token" /></label>
         <label class="settings-field">Chat ID<input id="telegram-chat-id" type="text" autocomplete="off" placeholder="เช่น 123456789" /></label>
         <label class="settings-check"><input id="telegram-inventory-full" type="checkbox" /> แจ้งเตือนเมื่อคลังเต็ม</label>
@@ -84,12 +83,34 @@
     </dialog>
     <dialog id="farm-shortcuts-dialog" class="settings-dialog farm-shortcuts-dialog" aria-labelledby="farm-shortcuts-title">
       <header><div><span class="eyebrow">KEYBOARD</span><h2 id="farm-shortcuts-title">ตั้งค่าคีย์ลัด</h2></div><button id="farm-shortcuts-close" class="icon-action" type="button" aria-label="ปิด" title="ปิด">×</button></header>
-      <p class="settings-description">คีย์ลัดใช้ร่วมกันทุกบัญชี แต่สั่งงานเฉพาะบัญชีเกมที่แสดงและได้รับโฟกัส กดปุ่มแถวเพื่อเปลี่ยนคีย์ลัด; ระหว่างจับคีย์ กด Esc เพื่อล้างคีย์ลัดนั้น</p>
       <h3 class="farm-shortcut-group-title">Farm</h3>
       <div id="farm-shortcut-list" class="farm-shortcut-list"></div>
-      <div class="farm-shortcut-fixed-row"><span>กด Esc ในเกมเพื่อปลดล็อก Save Mode ที่แสดงทับ; หากไม่เปิด Esc ส่งต่อให้เกม</span><kbd>Esc</kbd></div>
-      <p class="settings-description farm-shortcut-hint">Auto ใช้ตัวอักษรเดี่ยวได้ (ค่าเริ่มต้น F); รายการอื่นใช้ Ctrl พร้อมตัวอักษรหรือ [ / ]</p>
+      <div class="farm-shortcut-fixed-row"><span>ปลด Save Mode</span><kbd>Esc</kbd></div>
       <p id="farm-shortcut-message" class="settings-status" role="status"></p>
+    </dialog>
+    <dialog id="inventory-dialog" class="settings-dialog inventory-dialog" aria-labelledby="inventory-title">
+      <header><div><span class="eyebrow">INVENTORY</span><h2 id="inventory-title">คลังอุปกรณ์ทุกตัวละคร</h2></div><div class="panel-actions"><button id="inventory-sync" class="icon-action text-action" type="button" title="ดึงข้อมูลคลัง/กระเป๋าล่าสุดจาก Explorer ของเกม">ซิงก์ข้อมูล</button><button id="inventory-read-gear" class="icon-action text-action" type="button" title="เปิดกระเป๋าในเกมเพื่ออ่าน Preset และของที่สวม ทีละตัวละคร">อ่านของที่สวม</button><button id="sell-open" class="icon-action text-action" type="button" title="รายการอุปกรณ์น่าขายพร้อมราคาประเมิน">ขายของ</button><button id="inventory-close" class="icon-action" type="button" aria-label="ปิด" title="ปิด">×</button></div></header>
+      <nav id="inventory-tabs" class="inv-tabs" aria-label="ตัวละคร"></nav>
+      <p id="inventory-status" class="settings-status" role="status"></p>
+      <div class="inv-layout">
+        <aside class="inv-filters"><div class="inv-presets"><select id="inventory-preset-select" aria-label="ตัวกรองที่บันทึกไว้"></select><button id="inventory-preset-delete" class="icon-action" type="button" title="ลบตัวกรองที่เลือก">🗑</button><input id="inventory-preset-name" type="text" placeholder="ชื่อตัวกรอง" maxlength="40" /><button id="inventory-preset-save" class="icon-action text-action" type="button">บันทึก</button></div><div id="inventory-filters"></div></aside>
+        <div id="inventory-resizer" class="inv-resizer" role="separator" aria-orientation="vertical" aria-label="ปรับความกว้างตัวกรอง" tabindex="0"></div>
+        <section class="inv-main"><div id="inventory-count" class="inv-count"></div><div id="inventory-grid" class="inv-grid"></div><aside id="inventory-detail" class="inv-detail" aria-label="รายละเอียดอุปกรณ์"></aside></section>
+      </div>
+    </dialog>
+    <dialog id="sell-dialog" class="settings-dialog sell-dialog" aria-labelledby="sell-title">
+      <header><div><span class="eyebrow">SELL LIST</span><h2 id="sell-title">อุปกรณ์น่าขาย (ราคาประเมิน)</h2></div><div class="panel-actions"><button id="sell-update" class="icon-action text-action" type="button" title="ดึงประวัติขายสำเร็จของตลาดจากหน้า Explorer (ย้อนหลัง 3 วัน ครั้งแรกใช้เวลาไม่กี่นาที)">อัปเดตราคาตลาด</button><button id="sell-close" class="icon-action" type="button" aria-label="ปิด" title="ปิด">×</button></div></header>
+      <div class="sell-tools">
+        <label>ราคาต่ำสุดที่น่าขาย <input id="sell-min" type="number" min="0" step="500" value="3000"></label>
+        <label>ที่เก็บ <select id="sell-source"><option value="bag">เฉพาะกระเป๋า</option><option value="both">กระเป๋า + คลัง</option></select></label>
+        <label><input id="sell-show-unknown" type="checkbox"> แสดงของที่ประเมินราคาไม่ได้</label>
+        <button id="sell-pick" class="icon-action text-action" type="button">เลือก 50 ชิ้นราคาสูงสุด</button>
+        <button id="sell-clear" class="icon-action text-action" type="button">ล้างที่เลือก</button>
+        <button id="sell-copy" class="icon-action text-action" type="button">คัดลอกรายการที่เลือก</button>
+      </div>
+      <p id="sell-status" class="settings-status" role="status"></p>
+      <p id="sell-summary" class="sell-summary" role="status"></p>
+      <div id="sell-list" class="sell-list"></div>
     </dialog>
     <script type="module" src="/renderer.js"></script>
   </body>
