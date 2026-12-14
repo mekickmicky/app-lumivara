@@ -1,0 +1,374 @@
+const { randomUUID } = require('node:crypto');
+
+const INTERVAL_MS = 1200;
+const QUALIFY_MS = 10_000;
+
+function normalizeWorldBossQuota(mine) {
+  const count = mine?.count;
+  const limit = mine?.limit;
+  if (!Number.isInteger(count) || count < 0 || !Number.isInteger(limit) || limit < 0) return null;
+  return { count, limit, remaining: Math.max(0, limit - Math.min(count, limit)) };
+}
+
+function createWorldBossController({ request, report = () => {}, prepare = async () => null, restore = async () => {}, initialState = {}, now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout }) {
+  let enabled = initialState.enabled === true;
+  let disposed = false;
+  let generation = 0;
+  let timer = null;
+  let busy = false;
+  let phase = enabled ? 'CHECKING' : 'OFF';
+  let error = '';
+  let transaction = initialState.transaction || null;
+  if (transaction?.stage === 'ENTRY') {
+    if (!Number.isFinite(transaction.entryRequestedAt)) transaction.entryRequestedAt = 0;
+    if (!Number.isInteger(transaction.entryAttempts)) transaction.entryAttempts = 1;
+  }
+  let completedEventKey = initialState.completedEventKey || '';
+  let eventWasActive = initialState.eventWasActive === true;
+  let reviveRequested = false;
+  // Qualification must be continuous within this live process. Reloads start a fresh timer.
+  let qualifyingSince = 0;
+  let qualifyingLastReadAt = 0;
+  let quotaState = null;
+  let contributionPercent = null;
+
+  const snapshot = () => ({ enabled, phase, error, quota: quotaState, contributionPercent, qualifyingSince: qualifyingSince || null,
+    transaction, completedEventKey, eventWasActive, updatedAt: now() });
+  const publish = (next, reason = '') => { phase = next; error = reason; report(snapshot()); };
+  const live = (token) => !disposed && generation === token;
+  const continuing = (token) => live(token) && (enabled || Boolean(transaction));
+  const call = async (action, fields = {}, token = generation) => {
+    if (!live(token)) return { success: false, reason: 'cancelled' };
+    const result = await request({ requestId: randomUUID(), action, ...fields, isCurrent: () => live(token) });
+    return live(token) ? result : { success: false, reason: 'cancelled' };
+  };
+  const schedule = (token, delay = INTERVAL_MS) => {
+    if (!continuing(token)) return;
+    if (timer !== null) clearTimer(timer);
+    timer = setTimer(() => { timer = null; void tick(token); }, delay);
+  };
+  const action = async (name, token, fields) => {
+    const result = await call(name, fields, token);
+    if (!result?.success) throw new Error(result?.reason || `${name}-failed`);
+    return result;
+  };
+  const eventIdentity = (event) => {
+    if (event?.id != null) return `id:${event.id}`;
+    if (event?.spawnedAt != null) return `spawn:${event.spawnedAt}`;
+    if (event?.startedAt != null) return `start:${event.startedAt}`;
+    // The API does not always return an event id. In that case the persisted active/inactive
+    // latch prevents a reload from treating the same continuously active breach as new.
+    return '';
+  };
+  const tick = async (token) => {
+    if (!continuing(token) || busy) return;
+    busy = true;
+    try {
+      const state = await call('worldBossState', {}, token);
+      if (!state?.success) throw new Error(state?.reason || 'world-boss-state-unavailable');
+      const event = state.status?.current;
+      const quota = normalizeWorldBossQuota(state.mine);
+      quotaState = quota;
+      contributionPercent = Number.isFinite(state.contributionPercent) ? state.contributionPercent : null;
+      const active = state.status?.on === true && event?.area === 'breach' && event.fell !== true && !event.outcome;
+      const eventKey = eventIdentity(event);
+
+      if (transaction) {
+        await advanceTransaction(state, token);
+        return;
+      }
+      if (!state.statusAvailable || !state.quotaAvailable || !quota) throw new Error('world-boss-data-unavailable');
+
+      if (!active) {
+        eventWasActive = false;
+        if (!eventKey && completedEventKey.startsWith('latch:')) completedEventKey = '';
+        publish(enabled ? 'WAITING_FOR_EVENT' : 'OFF');
+        return;
+      }
+      if (!eventKey && !eventWasActive) {
+        // A fresh inactive -> active edge is the identity for events without server identifiers.
+        completedEventKey = '';
+      }
+      eventWasActive = true;
+      if (!enabled) { publish('STOPPED_WAITING_FOR_RETURN'); return; }
+      if (!quota || quota.remaining <= 0) { publish('WAITING_FOR_QUOTA'); return; }
+      if (eventKey && eventKey === completedEventKey) { publish('WAITING_FOR_NEXT_EVENT'); return; }
+      if (!eventKey && completedEventKey === 'latch:completed') { publish('WAITING_FOR_NEXT_EVENT'); return; }
+      if (state.exitCapability !== true) { publish('WAITING_FOR_EXIT_CONTROL', 'world-boss-exit-control-unverified'); return; }
+      if (state.sceneReady !== true || state.room === true) {
+        publish('WAITING_FOR_FARM_POINT', 'world-boss-origin-not-confirmed');
+        return;
+      }
+
+      publish('PREPARING');
+      const prepared = await prepare(event);
+      if (!prepared || prepared.success === false || !prepared.originPoint) {
+        publish('WAITING_FOR_FARM_POINT', prepared?.reason || 'world-boss-origin-unavailable');
+        return;
+      }
+      if (!live(token)) {
+        transaction = { ...prepared, eventKey: eventKey || 'latch:active', event, stage: 'RETURNING' };
+        qualifyingSince = 0;
+        qualifyingLastReadAt = 0;
+        publish('STOPPING', 'world-boss-stop-requested');
+        return;
+      }
+      transaction = { ...prepared, eventKey: eventKey || 'latch:active', event, stage: 'ENTRY', entryRequestedAt: 0, entryAttempts: 0 };
+      if (!enabled) {
+        transaction.stage = 'RETURNING';
+        return;
+      }
+      qualifyingSince = 0;
+      qualifyingLastReadAt = 0;
+      publish('CONFIGURING');
+      await action('worldBossSetRange', token, { rangeEnabled: false, rangeRadius: transaction.rangeRadius });
+      publish('ENTERING');
+      transaction.entryRequestedAt = now();
+      transaction.entryAttempts = 1;
+      await action('worldBossEnter', token, {});
+      transaction.stage = 'ENTRY';
+    } catch (failure) {
+      if (live(token)) {
+        if (transaction) { qualifyingSince = 0; qualifyingLastReadAt = 0; }
+        const reason = failure?.message || 'world-boss-failed';
+        const exitControlUnavailable = reason === 'world-boss-exit-control-unavailable' || reason === 'world-boss-exit-window-unavailable';
+        const phase = transaction?.stage === 'EXITING'
+          ? (exitControlUnavailable ? 'WAITING_FOR_EXIT_CONTROL' : 'WAITING_FOR_EXIT')
+          : transaction ? 'RECOVERING' : 'ERROR';
+        publish(phase, reason);
+      }
+    } finally {
+      busy = false;
+      schedule(continuing(generation) ? generation : token);
+    }
+  };
+
+  const advanceTransaction = async (state, token) => {
+    const inRoom = state.room === true;
+    if (!state.success || state.localReadAvailable === false || state.sceneReady !== true || !state.statusAvailable || !state.quotaAvailable) {
+      qualifyingSince = 0;
+      qualifyingLastReadAt = 0;
+    }
+    if (transaction.stage === 'RETURNING') {
+      await restoreTransaction(token);
+      return;
+    }
+    if (transaction.stage === 'EXITING') {
+      if (inRoom) {
+        const exited = await action('worldBossExit', token, {});
+        if (exited.room === true || exited.exited !== true) {
+          publish('WAITING_FOR_EXIT', exited.reason || 'world-boss-exit-unconfirmed');
+          return;
+        }
+      } else if (state.sceneReady !== true) {
+        publish('WAITING_FOR_EXIT', 'world-boss-exit-unconfirmed');
+        return;
+      }
+      transaction.stage = 'RETURNING';
+      await restoreTransaction(token);
+      return;
+    }
+    if (inRoom) {
+      transaction.enteredRoom = true;
+      const eventEnded = state.statusAvailable && (state.status?.on === false
+        || state.status?.current?.fell === true || Boolean(state.status?.current?.outcome));
+      if (eventEnded) {
+        qualifyingSince = 0;
+        qualifyingLastReadAt = 0;
+        transaction.stage = 'EXITING';
+        publish('EXITING');
+        const exited = await action('worldBossExit', token, {});
+        if (exited.room === true || exited.exited !== true) {
+          publish('WAITING_FOR_EXIT', exited.reason || 'world-boss-exit-unconfirmed');
+          return;
+        }
+        transaction.stage = 'RETURNING';
+        await restoreTransaction(token);
+        return;
+      }
+      if (!enabled) {
+        qualifyingSince = 0;
+        qualifyingLastReadAt = 0;
+        transaction.stage = 'EXITING';
+        publish('EXITING', 'world-boss-stop-requested');
+        const exited = await action('worldBossExit', token, {});
+        if (exited.room === true || exited.exited !== true) {
+          publish('WAITING_FOR_EXIT', exited.reason || 'world-boss-exit-unconfirmed');
+          return;
+        }
+        transaction.stage = 'RETURNING';
+        await restoreTransaction(token);
+        return;
+      }
+      await action('worldBossSetRange', token, { rangeEnabled: false, rangeRadius: transaction.rangeRadius });
+      if (state.lifeState === 'dead') {
+        qualifyingSince = 0;
+        qualifyingLastReadAt = 0;
+        if (!reviveRequested) {
+          publish('REVIVING');
+          await action('worldBossRevive', token, {});
+          reviveRequested = true;
+        } else publish('REVIVING', 'waiting-for-revive');
+        return;
+      }
+      reviveRequested = false;
+      if (transaction.stage === 'ENTRY') {
+        transaction.stage = 'FIGHTING';
+      }
+      // Reassert combat policy after a revive or UI interruption.
+      await action('worldBossEnsureAuto', token, {});
+      await action('worldBossApproach', token, {});
+      // The combat and navigation actions may take time; only start/continue the timer
+      // from a fresh, fully readable state after they finish.
+      const fresh = await call('worldBossState', {}, token);
+      if (!fresh?.success || fresh.sceneReady !== true || fresh.room !== true) {
+        qualifyingSince = 0;
+        qualifyingLastReadAt = 0;
+        publish('FIGHTING', 'world-boss-state-unavailable');
+        return;
+      }
+      if (fresh.lifeState === 'dead') {
+        qualifyingSince = 0;
+        qualifyingLastReadAt = 0;
+        publish('REVIVING');
+        await action('worldBossRevive', token, {});
+        reviveRequested = true;
+        return;
+      }
+      if (!fresh.statusAvailable || !fresh.quotaAvailable) {
+        qualifyingSince = 0;
+        qualifyingLastReadAt = 0;
+        publish('FIGHTING', 'world-boss-data-unavailable');
+        return;
+      }
+      const eventEndedFresh = fresh.status?.on === false || fresh.status?.current?.fell === true || Boolean(fresh.status?.current?.outcome);
+      const percent = fresh.contributionPercent;
+      const qualifies = fresh.lifeState === 'alive' && fresh.rewardEligible === true && Number.isFinite(percent) && percent >= 2;
+      if (eventEndedFresh) {
+        qualifyingSince = 0;
+        qualifyingLastReadAt = 0;
+        transaction.stage = 'EXITING';
+        publish('EXITING');
+        const exited = await action('worldBossExit', token, {});
+        if (exited.room === true || exited.exited !== true) {
+          publish('WAITING_FOR_EXIT', exited.reason || 'world-boss-exit-unconfirmed');
+          return;
+        }
+        transaction.stage = 'RETURNING';
+      }
+      if (transaction.stage === 'RETURNING') {
+        await restoreTransaction(token);
+        return;
+      }
+      if (qualifies) {
+        if (qualifyingLastReadAt && now() - qualifyingLastReadAt > INTERVAL_MS * 3) qualifyingSince = 0;
+        if (!qualifyingSince) qualifyingSince = now();
+        qualifyingLastReadAt = now();
+        publish('QUALIFYING');
+        if (now() - qualifyingSince < QUALIFY_MS) return;
+      } else {
+        qualifyingSince = 0;
+        qualifyingLastReadAt = 0;
+        publish('FIGHTING');
+        return;
+      }
+      transaction.stage = 'EXITING';
+      publish('EXITING');
+      const exited = await action('worldBossExit', token, {});
+      if (exited.room === true || exited.exited !== true) {
+        publish('WAITING_FOR_EXIT', exited.reason || 'world-boss-exit-unconfirmed');
+        return;
+      }
+    } else if (transaction.stage === 'ENTRY' && enabled && state.sceneReady === true && state.statusAvailable && state.status?.on === true) {
+      // Avoid spending quota on repeated clicks while the scene transition is pending.
+      if (now() - transaction.entryRequestedAt >= 20_000 && transaction.entryAttempts < 3) {
+        publish('ENTERING');
+        transaction.entryRequestedAt = now();
+        transaction.entryAttempts += 1;
+        await action('worldBossEnter', token, {});
+      } else if (now() - transaction.entryRequestedAt >= 20_000 && transaction.entryAttempts >= 3) {
+        transaction.stage = 'RETURNING';
+        await restoreTransaction(token);
+        return;
+      } else publish('WAITING_FOR_BREACH', 'world-boss-entry-pending');
+      qualifyingSince = 0;
+      return;
+    } else if (transaction.enteredRoom && state.sceneReady === true) {
+      transaction.stage = 'RETURNING';
+      await restoreTransaction(token);
+      return;
+    } else if (transaction.stage === 'ENTRY' && enabled && state.sceneReady === true
+      && now() - transaction.entryRequestedAt >= 20_000 && transaction.entryAttempts >= 3) {
+      transaction.stage = 'RETURNING';
+      await restoreTransaction(token);
+      return;
+    } else if (transaction.stage === 'ENTRY' && !enabled) {
+      transaction.stage = 'RETURNING';
+      await restoreTransaction(token);
+      return;
+    } else if (transaction.stage === 'RETURNING' || (state.sceneReady === true && (state.statusAvailable && (state.status?.on === false
+      || state.status?.current?.fell === true || Boolean(state.status?.current?.outcome))))) {
+      transaction.stage = 'RETURNING';
+    } else if (transaction.stage !== 'RETURNING') {
+      qualifyingSince = 0;
+      publish('WAITING_FOR_ROOM_READBACK', 'world-boss-room-state-unconfirmed');
+      return;
+    }
+    if (transaction.stage === 'EXITING') transaction.stage = 'RETURNING';
+    if (transaction.stage === 'RETURNING') {
+      await restoreTransaction(token);
+    }
+  };
+
+  const restoreTransaction = async (token) => {
+    publish('RETURNING');
+    const result = await restore(transaction);
+    if (!live(token)) return;
+    if (!result?.success || result.arrived === false || result.waiting === true) {
+      publish('RETURNING', result?.reason || 'returning-to-origin');
+      return;
+    }
+    completedEventKey = transaction.eventKey === 'latch:active' ? 'latch:completed' : (transaction.eventKey || 'latch:completed');
+    eventWasActive = true;
+    transaction = null;
+    qualifyingSince = 0;
+    qualifyingLastReadAt = 0;
+    publish(enabled ? 'COMPLETE' : 'OFF');
+  };
+
+  const start = () => {
+    if (disposed) return snapshot();
+    if (enabled) { if (!busy) void tick(generation); return snapshot(); }
+    enabled = true;
+    generation += 1;
+    const token = generation;
+    publish(transaction ? 'RETURNING' : 'CHECKING');
+    void tick(token);
+    return snapshot();
+  };
+  const stop = async () => {
+    enabled = false;
+    if (timer !== null) clearTimer(timer);
+    timer = null;
+    if (!transaction) { generation += 1; qualifyingSince = 0; qualifyingLastReadAt = 0; publish('OFF'); }
+    else publish('STOPPING', 'world-boss-stop-requested');
+    // Continue the persisted transaction through exit and the verified farm return.
+    if (transaction && !busy) {
+      const token = generation;
+      if (disposed) return snapshot();
+      void tick(token);
+    }
+    return snapshot();
+  };
+  const dispose = () => {
+    disposed = true;
+    enabled = false;
+    generation += 1;
+    if (timer !== null) clearTimer(timer);
+    timer = null;
+  };
+  if (enabled || transaction) queueMicrotask(() => { if (!disposed) void tick(generation); });
+  return { start, stop, dispose, snapshot };
+}
+
+module.exports = { createWorldBossController, normalizeWorldBossQuota, INTERVAL_MS };

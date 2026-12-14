@@ -1,10 +1,11 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
-const allowedEvents = new Set(['drawer:state', 'drawer:event', 'drawer:automation']);
+const allowedEvents = new Set(['drawer:state', 'drawer:event', 'drawer:automation', 'drawer:open-panel', 'drawer:dismiss']);
 
 contextBridge.exposeInMainWorld('lumivaraDrawer', {
   getState: () => ipcRenderer.invoke('drawer:get-state'),
   setExpanded: (expanded) => ipcRenderer.send('drawer:set-expanded', expanded === true),
+  setSharedListOpen: (open) => ipcRenderer.send('drawer:set-shared-list-open', open === true),
   applyLowResourceSettings: (accountId) => ipcRenderer.invoke('accounts:apply-low-resource-settings', accountId),
   saveCurrentFarmPoint: (accountId) => ipcRenderer.invoke('automation:save-current-point', accountId),
   readCurrentFarmLocation: (accountId) => ipcRenderer.invoke('automation:read-current-location', accountId),
@@ -16,6 +17,10 @@ contextBridge.exposeInMainWorld('lumivaraDrawer', {
   toggleAutomation: (accountId, feature, enabled, settings) =>
     ipcRenderer.invoke('automation:toggle', accountId, feature, enabled, settings),
   saveAutomationSettings: (accountId, settings) => ipcRenderer.invoke('automation:settings', accountId, settings),
+  getPkState: (accountId) => ipcRenderer.invoke('pk:get-state', accountId),
+  savePkSettings: (accountId, settings) => ipcRenderer.invoke('pk:save-settings', accountId, settings),
+  addPkName: (name) => ipcRenderer.invoke('pk:add', name),
+  deletePkName: (key) => ipcRenderer.invoke('pk:delete', key),
   on(eventName, callback) {
     if (!allowedEvents.has(eventName) || typeof callback !== 'function') return () => {};
     const listener = (_event, payload) => callback(payload);

@@ -237,7 +237,8 @@ function dashboardMaintenanceScript(reason, desiredSave, opToken) {
       const text = document.getElementById('storage-count')?.textContent?.trim() || '';
       const match = text.match(/([\d,]+)\s*\/\s*([\d,]+)/);
       if (!match) throw new Error('storage-count-unavailable');
-      data = { storage: Number(match[1].replace(/,/g, '')), storageMax: Number(match[2].replace(/,/g, '')) };
+      data = { storage: Number(match[1].replace(/,/g, '')), storageMax: Number(match[2].replace(/,/g, '')),
+        characterName: document.getElementById('mm-player-name')?.textContent?.trim() || '' };
       return { success: true, ...data };
     } catch (cause) {
       return { success: false, reason: cause?.message || 'storage-read-failed' };

@@ -1,7 +1,11 @@
-const { app, BrowserWindow, WebContentsView, ipcMain, session, dialog } = require('electron');
+const { app, BrowserWindow, WebContentsView, ipcMain, session, dialog, shell } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs/promises');
 const { randomUUID } = require('node:crypto');
+const https = require('node:https');
+const os = require('node:os');
+const { spawn } = require('node:child_process');
+const { checkForUpdate, downloadAsset, buildWindowsUpdateScript } = require('./app-updater.cjs');
 const { lowResourceSettingsScript } = require('./low-resource-settings.cjs');
 const {
   accountTabDataScript,
@@ -20,6 +24,7 @@ const { writeProfileStore, readProfileStore } = require('./profile-store.cjs');
 const { classifyGameNavigation, handleGameDidNavigate } = require('./game-navigation.cjs');
 const { DEFAULT_BUFF_CONFIG, normalizeBuffConfig, createBuffController } = require('./buff-controller.cjs');
 const { createAutoFarmController } = require('./auto-farm-controller.cjs');
+const { createWorldBossController } = require('./world-boss-controller.cjs');
 const { createAutoControlController } = require('./auto-control-controller.cjs');
 const { createDashboardGameAccess } = require('./dashboard-game-access.cjs');
 const { gameAutoDesired, setGameAutoDesired } = require('./game-auto-preferences.cjs');
@@ -38,12 +43,51 @@ const CHARACTER_REFRESH_MS = 3000;
 let windowRef = null;
 let drawerView = null;
 let drawerExpanded = false;
+const automationMouseDispatches = new WeakSet();
+
+function watchForDrawerOutsideClicks(webContents) {
+  webContents.on('before-mouse-event', (event, input) => {
+    if (input?.type !== 'mouseDown' || !drawerExpanded || automationMouseDispatches.has(webContents)) return;
+    sendDrawer('drawer:dismiss');
+  });
+}
 let gameViewport = null;
 let profiles = [];
 let profileStorePath = '';
 let farmPresetStorePath = '';
+let farmShortcutStorePath = '';
+const FARM_SHORTCUT_DEFAULTS = Object.freeze({
+  previousChannel: 'Ctrl+Z', nextChannel: 'Ctrl+X', toggleDash: 'Ctrl+D', openCharacter: 'Ctrl+E',
+  toggleCanvas: 'Ctrl+C', commandPreset: 'Ctrl+F', savePoint: 'Ctrl+S', toggleScreenSaver: 'Ctrl+V', toggleGameAuto: 'F',
+});
+const FARM_SHORTCUT_LEGACY_DEFAULTS = Object.freeze({
+  previousChannel: 'Ctrl+[', nextChannel: 'Ctrl+]', toggleDash: 'Ctrl+G', openCharacter: 'Ctrl+T',
+  toggleCanvas: 'Ctrl+Y', commandPreset: 'Ctrl+P', savePoint: 'Ctrl+S', toggleScreenSaver: 'Ctrl+V', toggleGameAuto: 'F',
+});
+let farmShortcutBindings = { ...FARM_SHORTCUT_DEFAULTS };
 let sharedFarmPresets = [];
 let dashboardStorePath = '';
+let pkStorePath = '';
+let pkLedger = [];
+const pkLatches = new Map();
+const pkRuntime = new Map();
+const pkJobsByAccount = new Map();
+const rememberPkJobs = (accountId, state) => {
+  if (state?.jobMenuPresent === true && Array.isArray(state?.jobs)) pkJobsByAccount.set(accountId, {
+    jobs: state.jobs, generation: pageGenerations.get(accountId) || 0, characterName: String(state.characterName || '')
+  });
+};
+const cachedPkJobs = (accountId, characterName = '') => {
+  const cached = pkJobsByAccount.get(accountId);
+  if (!cached || cached.generation !== (pageGenerations.get(accountId) || 0)
+    || !characterName || cached.characterName !== characterName) return [];
+  return cached.jobs;
+};
+const pkAccessReleases = new Map();
+const selectedUnlockInFlight = new Set();
+let telegramSettingsPath = '';
+let telegramSettings = { botToken: '', chatId: '', inventoryFull: false, characterDeath: false };
+const telegramTransitions = new Map();
 let eventSequence = 0;
 let visibleAccountId = null;
 let selectionVersion = 0;
@@ -59,8 +103,15 @@ const pageBridgeInstalls = new Map();
 const pageGenerations = new Map();
 const buffControllers = new Map();
 const autoFarmControllers = new Map();
+const worldBossControllers = new Map();
+const worldBossTransactions = new Set();
+const worldBossPreparations = new Set();
+const worldBossPersistSignatures = new Map();
+const worldBossAccessLeases = new Map();
+const worldBossToggleQueues = new Map();
 const autoControlControllers = new Map();
 const autoControlToggleGenerations = new Map();
+const autoControlToggleInFlight = new Set();
 const dashboardFarmPreflightInFlight = new Set();
 const dashboardFarmAccessLeases = new Map();
 const farmTravelAccessLeases = new Map();
@@ -73,13 +124,18 @@ const buffSurfaceByAccount = new Map();
 const buffOverlayByAccount = new Map();
 const settingsInFlight = new Set();
 const dashboardFarmCommandInFlight = new Set();
+const dashboardFarmMeterResetInFlight = new Set();
+const dashboardFarmPresetSaveGenerations = new Map();
+const farmShortcutActionsInFlight = new Set();
+const farmShortcutLastAtByAccount = new Map();
+const saveModeShortcutUnlockInFlight = new Set();
 const identityRefreshInFlight = new Set();
 const manualSlotPersistInFlight = new Set();
 
 function evaluateBridgeRequest(debuggerApi, request, timeoutMs) {
   const entry = [...gameViews.entries()].find(([, view]) => view.webContents.debugger === debuggerApi);
   const profile = entry ? profiles.find((item) => item.id === entry[0]) : null;
-  const policyRequest = profile ? { autoPolicyManaged: true, autoPolicyEnabled: gameAutoDesired(profile) } : {};
+  const policyRequest = profile ? { autoPolicyManaged: true, autoPolicyEnabled: gameAutoDesired(profile) && !worldBossTransactions.has(profile.id) } : {};
   return evaluateBridgeRequestRaw(debuggerApi, { ...request, ...policyRequest }, timeoutMs);
 }
 let characterRefreshTimer = null;
@@ -90,11 +146,15 @@ const dashboardErrors = new Map();
 const dashboardDeaths = new Map();
 const dashboardPolls = new Set();
 let dashboardSaveQueue = Promise.resolve();
+let pkSaveQueue = Promise.resolve();
 let dashboardMaintenance = null;
 let dashboardIsOpen = true;
+let rendererOverlayOpen = false;
+let pkListOverlayOpen = false;
 let dashboardSelectedAccountId = null;
 const dashboardMaintenanceStates = new Map();
 const dashboardMaintenanceDesiredSave = new Map();
+const backgroundSaveSyncRequestedAt = new Map();
 const dashboardManagedSavers = new Set();
 let dashboardOperationToken = 0;
 let accountEntryGeneration = 0;
@@ -113,7 +173,7 @@ async function saveDashboardDeaths() {
 
 async function pollDashboardProfile(profile) {
   const view = gameViews.get(profile.id);
-  if (dashboardPolls.has(profile.id) || !view || view.webContents.isDestroyed() || view.webContents.isLoading()
+  if (dashboardPolls.has(profile.id) || dashboardFarmMeterResetInFlight.has(profile.id) || !view || view.webContents.isDestroyed() || view.webContents.isLoading()
     || !isAllowedGameUrl(view.webContents.getURL())) return;
   dashboardPolls.add(profile.id);
   const generation = pageGenerations.get(profile.id) || 0;
@@ -134,6 +194,8 @@ async function pollDashboardProfile(profile) {
       send('accounts:dashboard', dashboardAccountSnapshot(profile, { error }));
       return;
     }
+    await processTelegramTransitions(profile, normalized);
+    await processPkWatch(profile, normalized);
     dashboardErrors.delete(profile.id);
     dashboardData.set(profile.id, data);
     const previous = dashboardDeaths.get(profile.id);
@@ -152,14 +214,483 @@ async function pollDashboardProfile(profile) {
   }
 }
 
+async function savePkLedger() {
+  const save = pkSaveQueue.catch(() => {}).then(async () => {
+    const temp = `${pkStorePath}.tmp`;
+    await fs.writeFile(temp, JSON.stringify({ entries: pkLedger, latches: Object.fromEntries(pkLatches) }), { encoding: 'utf8', mode: 0o600 });
+    await fs.rename(temp, pkStorePath);
+  });
+  pkSaveQueue = save; return save;
+}
+
+async function releasePkAccess(accountId) {
+  const runtime = pkRuntime.get(accountId);
+  const release = pkAccessReleases.get(accountId);
+  pkAccessReleases.delete(accountId);
+  let result = { success: true, reason: 'no-pk-access-lease' };
+  if (release) {
+    try { result = await release(); }
+    catch (error) { result = { success: false, reason: error.message || 'save-mode-restore-failed' }; }
+  }
+  if (runtime) runtime.saverRestoreStatus = result.success ? result.reason : `restore-failed:${result.reason || 'unknown'}`;
+  if (!result.success && dashboardBaseWantedSave(accountId)) dashboardMaintenance?.request(accountId, 'mode-sync');
+  return result;
+}
+
+const pkClassIds = new Map([
+  ['swordsman', 'swordman'], ['swordman', 'swordman'], ['mage', 'mage'], ['archer', 'archer'],
+  ['merchant', 'merchant'], ['thief', 'thief'], ['mamushi', 'mamushi'], ['nekobaku', 'nekobaku'],
+  ['kensei', 'kensei'], ['ironfist', 'ironfist'], ['iron fist', 'ironfist'], ['king', 'king'], ['the king', 'king'], ['sinister', 'sinister'],
+  ['harvestknight', 'harvestknight'], ['harvest knight', 'harvestknight'], ['priest', 'acolyte'], ['cleric', 'acolyte'], ['acolyte', 'acolyte'],
+]);
+const pkClassKey = (value) => String(value || '').replace(/\bF[6-9]\b/gi, '').replace(/\s+/g, ' ').trim().toLocaleLowerCase();
+const pkClassId = (value) => pkClassIds.get(pkClassKey(value)) || null;
+const pkClassReadback = (state, classId) => {
+  const actualId = pkClassId(state?.className) || state?.classId || null;
+  return { classId, actualId, confirmed: Boolean(classId) && actualId === classId };
+};
+async function requestPkClassPacket(accountId, classId) {
+  const view = gameViews.get(accountId);
+  if (!view || view.webContents.isDestroyed() || !view.webContents.debugger.isAttached()) return { success: false, reason: 'game-page-unavailable' };
+  return evaluateBridgeRequest(view.webContents.debugger, { requestId: randomUUID(), action: 'pkSelectClass', classId }, 5000);
+}
+
+async function beginPkSafeReturn(profile, runtime, screenSaverBefore) {
+  if (runtime.safeReturnTxn) return { success: true, transaction: runtime.safeReturnTxn };
+  const accountId = profile.id;
+  const token = `pk-safe-return:${accountId}:${randomUUID()}`;
+  const txn = { token, safeKey: profile.automation?.pkWatch?.safeClassId || '', safeEpoch: runtime.safeEpoch,
+    phase: 'switching-safe-class', startedAt: Date.now(), screenSaverBefore,
+    cancelled: false, cleaned: false };
+  runtime.safeReturnTxn = txn;
+  runtime.safeReturnPhase = txn.phase;
+  const cleanup = async () => {
+    if (txn.cleaned) return { success: true, reason: 'safe-return-already-cleaned' };
+    txn.cancelled = true;
+    if (txn.watchdog) clearTimeout(txn.watchdog);
+    if (txn.waitTimer) clearTimeout(txn.waitTimer);
+    txn.waitResolve?.(); txn.waitResolve = null;
+    txn.cleaned = true;
+    runtime.safeReturnPhase = txn.completed ? 'complete' : runtime.safeReturnPhase || 'cancelled';
+    runtime.saverRestoreStatus = txn.completed ? 'save-mode-left-unchanged' : 'save-mode-not-modified';
+    if (runtime.safeReturnTxn === txn) runtime.safeReturnTxn = null;
+    if (pkAccessReleases.get(accountId) === cleanup) pkAccessReleases.delete(accountId);
+    return { success: true, reason: txn.completed ? 'save-mode-left-unchanged' : 'save-mode-not-modified' };
+  };
+  pkAccessReleases.set(accountId, cleanup);
+  txn.readyAt = Date.now(); txn.lastCommandAt = 0;
+  return { success: true, transaction: txn };
+}
+
+async function runPkSafeReturnLoop(profile, runtime, txn, generation) {
+  const accountId = profile.id;
+  const delay = () => new Promise((resolve) => {
+    if (txn.cancelled) return resolve();
+    txn.waitResolve = resolve;
+    txn.waitTimer = setTimeout(() => { txn.waitTimer = null; txn.waitResolve = null; resolve(); }, 2000);
+  });
+  const watchedPresent = (state) => (state?.foes || []).some((foe) =>
+    pkLedger.some((row) => row.watched && row.key === String(foe.name || '').toLocaleLowerCase()));
+  const safeState = (state) => {
+    return pkClassReadback(state, txn.safeKey);
+  };
+  const readState = async () => {
+    const view = gameViews.get(accountId);
+    if (!view || view.webContents.isDestroyed() || view.webContents.isLoading() || !view.webContents.debugger.isAttached()) return { success: false, reason: 'game-page-unavailable' };
+    return evaluateBridgeRequest(view.webContents.debugger, { requestId: randomUUID(), action: 'pkState' }, 5000);
+  };
+  const cancelForThreat = async (state) => {
+    if (!watchedPresent(state)) return false;
+    runtime.responseActive = true; runtime.safeTargetLatched = false; runtime.absentSince = null;
+    runtime.target = profile.automation?.pkWatch?.threatClassId || null;
+    runtime.safeReturnPhase = 'threat-returned'; txn.cancelled = true;
+    await releasePkAccess(accountId);
+    return true;
+  };
+  while (!txn.cancelled && runtime.safeReturnTxn === txn) {
+    const liveView = gameViews.get(accountId);
+    if (!liveView || liveView.webContents.isDestroyed()) {
+      runtime.blockedReason = 'game-view-destroyed'; runtime.error = runtime.blockedReason;
+      runtime.safeReturnPhase = 'cancelled-by-view-destroyed';
+      await releasePkAccess(accountId); return;
+    }
+    if (pkRuntime.get(accountId) !== runtime || profile.automation?.pkWatch?.enabled !== true
+      || (pageGenerations.get(accountId) || 0) !== generation || worldBossTransactions.has(accountId) || worldBossPreparations.has(accountId)) {
+      runtime.blockedReason = 'safe-return-cancelled-by-lifecycle'; runtime.error = runtime.blockedReason;
+      await releasePkAccess(accountId); return;
+    }
+    let read;
+    try { read = await readState(); }
+    catch (error) {
+      runtime.safeReturnPhase = 'reading-game-state'; runtime.blockedReason = error.message || 'safe-state-read-failed'; runtime.error = runtime.blockedReason;
+      await delay(); continue;
+    }
+    if (txn.cancelled || runtime.safeReturnTxn !== txn) return;
+    if (!read.success) {
+      runtime.safeReturnPhase = 'reading-game-state'; runtime.blockedReason = read.reason || 'safe-state-read-failed'; runtime.error = runtime.blockedReason;
+      await delay(); continue;
+    }
+    if (await cancelForThreat(read.state)) return;
+    const selected = safeState(read.state);
+    if (selected.confirmed) {
+      runtime.currentClassConfirmation = { target: txn.safeKey, actualClass: read.state.className || '',
+        screenSaver: read.state.screenSaver, verifiedAt: new Date().toISOString(), source: 'live-class-id-or-label' };
+      if (runtime.lastAttempt?.target === txn.safeKey) {
+        runtime.lastAttempt.actualClass = read.state.className || '';
+        runtime.lastAttempt.readbackSampleAt = new Date().toISOString();
+        runtime.lastAttempt.screenSaverAfter = read.state.screenSaver;
+        runtime.lastAttempt.readbackCurrent = true;
+        runtime.lastAttempt.verifiedAt = runtime.currentClassConfirmation.verifiedAt;
+        runtime.lastAttempt.status = 'verified';
+      }
+      runtime.safeReturnPhase = 'complete'; runtime.blockedReason = ''; runtime.error = '';
+      runtime.active = false; runtime.responseActive = false;
+      txn.completed = true;
+      runtime.safeReturnCompletedEpoch = runtime.safeEpoch;
+      runtime.safeReturnCompletedAt = runtime.currentClassConfirmation.verifiedAt;
+      runtime.safeReturnCompletedTarget = txn.safeKey;
+      await releasePkAccess(accountId);
+      return;
+    }
+    if (read.state.lifeState === 'dead') {
+      runtime.safeReturnPhase = 'waiting-for-living-character'; runtime.blockedReason = 'character-dead'; runtime.error = runtime.blockedReason;
+      await delay(); continue;
+    }
+    runtime.safeReturnPhase = 'switching-safe-class'; runtime.blockedReason = ''; runtime.error = '';
+    txn.attemptCount = (txn.attemptCount || 0) + 1;
+    if (txn.attemptCount > 3) {
+      runtime.safeReturnPhase = 'safe-class-retries-exhausted';
+      runtime.retryStatus = 'pk-retries-exhausted';
+      runtime.blockedReason = runtime.lastAttempt?.sent ? 'class-readback-retries-exhausted' : (runtime.lastAttempt?.sentReason || 'class-packet-unavailable'); runtime.error = runtime.blockedReason;
+      runtime.safeReturnFailedEpoch = txn.safeEpoch;
+      txn.cancelled = true; await releasePkAccess(accountId); return;
+    }
+    runtime.lastAttempt = { target: txn.safeKey, observedNames: (read.state.foes || []).map((foe) => foe.name),
+      sampleAt: new Date().toISOString(), screenSaverBefore: read.state.screenSaver,
+      actualClassBefore: read.state.className || '', sent: false, sentReason: '', actualClass: '', verifiedAt: null,
+      screenSaverAfter: null, status: 'safe-epoch-command' };
+    let sent;
+    try {
+      sent = await requestPkClassPacket(accountId, txn.safeKey);
+    } catch (error) {
+      runtime.blockedReason = error.message || 'safe-class-command-failed'; runtime.error = runtime.blockedReason;
+      await delay(); continue;
+    }
+    runtime.lastAttempt.method = 'packet'; runtime.lastAttempt.classId = sent.classId || null;
+    if (sent.success) {
+      txn.lastCommandAt = Date.now(); runtime.lastAttempt.sent = true;
+      runtime.lastAttempt.status = 'packet-sent-awaiting-readback';
+      runtime.awaitingKey = txn.safeKey; runtime.awaitingAt = txn.lastCommandAt;
+      runtime.safeReturnPhase = 'verifying-safe-class';
+    } else {
+      runtime.lastAttempt.sentReason = sent.reason || 'class-switch-failed';
+      runtime.blockedReason = runtime.lastAttempt.sentReason; runtime.error = runtime.blockedReason;
+    }
+    await delay();
+  }
+}
+
+async function processPkWatch(profile, data) {
+  if (worldBossTransactions.has(profile.id) || worldBossPreparations.has(profile.id)) return;
+  const character = data.characterName || '';
+  const latchKey = character ? `${profile.id}:${character}` : '';
+  if (character && data.lifeState === 'alive' && pkLatches.has(latchKey)) { pkLatches.delete(latchKey); await savePkLedger(); }
+  const state = profile.automation?.pkWatch || {};
+  const killer = /\s+โจมตี\s*$/u.test(data.deathKiller || '') ? data.deathKiller.replace(/\s+โจมตี\s*$/u, '').trim() : '';
+  if (character && data.lifeState === 'dead') {
+    const oldLatch = pkLatches.get(latchKey);
+    const latch = oldLatch || { dead: true, counted: false };
+    const wasCounted = latch.counted === true;
+    if (killer && !latch.counted) {
+      const key = killer.toLocaleLowerCase();
+      let row = pkLedger.find((item) => item.key === key);
+      if (!row) { row = { key, name: killer, kills: 0, watched: false, manual: false }; pkLedger.push(row); }
+      row.kills += 1; if (row.kills >= 2) row.watched = true;
+      latch.counted = true;
+    }
+    pkLatches.set(latchKey, latch); if (!oldLatch || killer && !wasCounted && latch.counted) await savePkLedger();
+  }
+  const view = gameViews.get(profile.id);
+  if (!state.enabled) { await releasePkAccess(profile.id); pkRuntime.delete(profile.id); return; }
+  if (!state.threatClassId || !state.safeClassId || state.threatClassId === state.safeClassId) {
+    const runtime = pkRuntime.get(profile.id) || { active: false };
+    runtime.error = 'ต้องเลือกอาชีพสำหรับสถานะเตือนและปลอดภัย'; pkRuntime.set(profile.id, runtime); return;
+  }
+  const runtime = pkRuntime.get(profile.id) || { active: false, absentSince: null, target: null, lastSeenAt: null, pending: false, awaitingKey: null, awaitingAt: 0, confirmedKey: '' };
+  const buffBusy = ['enabled', 'stopping'].some((key) => buffControllers.get(profile.id)?.snapshot()?.[key]);
+  const viewReady = view && !view.webContents.isDestroyed() && !view.webContents.isLoading() && isAllowedGameUrl(view.webContents.getURL()) && view.webContents.debugger.isAttached();
+  if (!viewReady || buffBusy) {
+    runtime.blockedReason = buffBusy ? 'buff-automation-active' : 'game-view-unavailable';
+    runtime.error = runtime.blockedReason; pkRuntime.set(profile.id, runtime); return;
+  }
+  const foes = data.nearbyFoes || [];
+  const watchedPresent = foes.some((foe) => pkLedger.some((row) => row.watched && row.key === foe.name.toLocaleLowerCase()));
+  const now = Date.now();
+  const sampleTime = Date.parse(data.sampledAt) || now;
+  const previousTarget = runtime.target;
+  if (watchedPresent) {
+    runtime.responseActive = true;
+    runtime.safeTargetLatched = false;
+    runtime.absentSince = null;
+    runtime.safeReturnFailedEpoch = null;
+    runtime.target = state.threatClassId || null;
+  } else if (data.foesAvailable === true) {
+    if (runtime.absentSince === null) runtime.absentSince = now;
+    if (now - runtime.absentSince >= 30_000) {
+      if (!runtime.safeTargetLatched) runtime.safeEpoch = (runtime.safeEpoch || 0) + 1;
+      runtime.safeTargetLatched = true;
+      runtime.target = state.safeClassId || null;
+    }
+    else runtime.target = null;
+  } else if (runtime.safeTargetLatched && runtime.target === state.safeClassId) {
+    // Once reliable absence has lasted 30 seconds, keep verifying/retrying the
+    // safe class through brief unreadable samples. Only a watched name or page
+    // lifecycle reset should cancel this confirmed safe target.
+    runtime.target = state.safeClassId || null;
+  } else {
+    runtime.absentSince = null;
+    runtime.target = null;
+  }
+  if (previousTarget && previousTarget !== runtime.target) {
+    runtime.retryStatus = '';
+    if (runtime.lastAttempt?.target === previousTarget && !runtime.lastAttempt.verifiedAt) {
+      runtime.lastAttempt.status = 'superseded'; runtime.lastAttempt.supersededBy = runtime.target || '';
+    }
+    runtime.awaitingKey = null; runtime.awaitingAt = 0;
+  }
+  if (data.foesAvailable === true) {
+    const exhaustedForCurrentTarget = runtime.retryStatus === 'pk-retries-exhausted'
+      && ((runtime.retryTarget === runtime.target && runtime.retryCount >= 3)
+        || (runtime.safeReturnFailedEpoch === runtime.safeEpoch && runtime.target === state.safeClassId));
+    if (!exhaustedForCurrentTarget) { runtime.blockedReason = ''; runtime.error = ''; }
+  }
+  runtime.lastSeenAt = sampleTime;
+  pkRuntime.set(profile.id, runtime);
+  if (!runtime.target && runtime.safeReturnTxn) {
+    runtime.safeReturnPhase = 'cancelled-target-unavailable';
+    await releasePkAccess(profile.id);
+    return;
+  }
+  if (runtime.safeReturnTxn) {
+    if (watchedPresent) {
+      runtime.safeTargetLatched = false; runtime.absentSince = null; runtime.target = state.threatClassId || null;
+      runtime.safeReturnPhase = 'threat-returned'; await releasePkAccess(profile.id);
+    }
+    return;
+  }
+  if (runtime.pending || !runtime.target) return;
+  runtime.pending = true;
+  try {
+    const generation = pageGenerations.get(profile.id) || 0;
+    let read = await evaluateBridgeRequest(view.webContents.debugger, { requestId: randomUUID(), action: 'pkState' }, 5000);
+    if (!read.success) { runtime.blockedReason = read.reason || 'pk-state-read-failed'; runtime.error = runtime.blockedReason; return; }
+    if (pkRuntime.get(profile.id) !== runtime || generation !== (pageGenerations.get(profile.id) || 0)) return;
+    const getClassTarget = (state) => pkClassReadback(state, runtime.target);
+    const bridgeHasWatchedFoe = (state) => (state.foes || []).some((foe) =>
+      pkLedger.some((row) => row.watched && row.key === String(foe.name || '').toLocaleLowerCase()));
+    let classTarget = getClassTarget(read.state);
+    if (read.state.jobMenuPresent && !(read.state.jobs || []).some((job) => job.classId === runtime.target)) {
+      runtime.blockedReason = 'class-id-unavailable'; runtime.error = runtime.blockedReason; return;
+    }
+    const isSafeTarget = runtime.target === state.safeClassId && runtime.safeTargetLatched === true;
+    if (isSafeTarget && bridgeHasWatchedFoe(read.state)) {
+      runtime.responseActive = true; runtime.safeTargetLatched = false; runtime.absentSince = null;
+      runtime.target = state.threatClassId || null; runtime.safeReturnPhase = 'threat-returned';
+      if (runtime.safeReturnTxn) await releasePkAccess(profile.id);
+      return;
+    }
+    if (runtime.safeReturnTxn && !isSafeTarget) {
+      runtime.safeReturnPhase = 'cancelled-threat-return';
+      await releasePkAccess(profile.id);
+      runtime.blockedReason = 'safe-return-cancelled-threat-present'; runtime.error = runtime.blockedReason;
+      return;
+    }
+    if (isSafeTarget && runtime.safeReturnCompletedEpoch !== runtime.safeEpoch
+      && runtime.safeReturnFailedEpoch !== runtime.safeEpoch) {
+      const started = await beginPkSafeReturn(profile, runtime, read.state.screenSaver);
+      if (!started.success) {
+        runtime.blockedReason = started.reason || runtime.blockedReason || 'safe-return-unavailable'; runtime.error = runtime.blockedReason; return;
+      }
+      runtime.safeReturnPhase = 'switching-safe-class';
+      void runPkSafeReturnLoop(profile, runtime, started.transaction, generation).catch(async (error) => {
+        runtime.blockedReason = error.message || 'safe-return-loop-failed'; runtime.error = runtime.blockedReason;
+        runtime.safeReturnPhase = 'recovering-safe-return';
+        await releasePkAccess(profile.id);
+      });
+      return;
+    }
+    if (isSafeTarget) return;
+    const { confirmed: classConfirmed } = classTarget;
+    if (classConfirmed) {
+      runtime.retryTarget = runtime.target; runtime.retryCount = 0;
+      if (runtime.awaitingKey === runtime.target && Date.now() - runtime.awaitingAt < CHARACTER_REFRESH_MS) return;
+      runtime.confirmedKey = runtime.target;
+      runtime.awaitingKey = null; runtime.awaitingAt = 0; runtime.error = ''; runtime.blockedReason = '';
+      if (runtime.lastAttempt?.status === 'superseded' && !runtime.lastAttempt.supersededBy) runtime.lastAttempt.supersededBy = runtime.target;
+      runtime.currentClassConfirmation = { target: runtime.target, actualClass: read.state.className || '',
+        screenSaver: read.state.screenSaver, verifiedAt: new Date().toISOString(), source: 'live-class-id-or-label' };
+      if (runtime.lastAttempt?.target === runtime.target) {
+        runtime.lastAttempt.actualClass = read.state.className || '';
+        runtime.lastAttempt.readbackSampleAt = data.sampledAt;
+        runtime.lastAttempt.screenSaverAfter = read.state.screenSaver;
+        runtime.lastAttempt.readbackCurrent = true;
+        runtime.lastAttempt.verifiedAt = new Date().toISOString();
+        runtime.lastAttempt.status = 'verified';
+      }
+      if (!watchedPresent && runtime.target === state.safeClassId && runtime.absentSince !== null && Date.now() - runtime.absentSince >= 30_000) {
+        runtime.active = false; runtime.responseActive = false;
+        runtime.safeReturnCompletedAt = runtime.currentClassConfirmation.verifiedAt;
+        runtime.safeReturnCompletedTarget = runtime.target;
+        if (runtime.safeReturnTxn) {
+          runtime.safeReturnPhase = 'confirming-safe-class';
+          await releasePkAccess(profile.id);
+        } else runtime.safeReturnPhase = 'already-current';
+      }
+      return;
+    }
+    if (runtime.awaitingKey === runtime.target && Date.now() - runtime.awaitingAt < CHARACTER_REFRESH_MS) return;
+    if (runtime.retryTarget !== runtime.target) { runtime.retryTarget = runtime.target; runtime.retryCount = 0; }
+    if (runtime.retryCount >= 3) {
+      runtime.retryStatus = 'pk-retries-exhausted';
+      runtime.blockedReason = runtime.lastAttempt?.sent ? 'class-readback-retries-exhausted' : (runtime.lastAttempt?.sentReason || 'class-packet-unavailable'); runtime.error = runtime.blockedReason;
+      return;
+    }
+    if (data.lifeState === 'dead' || read.state.lifeState === 'dead') {
+      runtime.blockedReason = 'character-dead'; runtime.error = runtime.blockedReason; return;
+    }
+    if (read.state.ready !== true) {
+      runtime.blockedReason = read.state.readyReason || 'class-switch-not-ready'; runtime.error = runtime.blockedReason; return;
+    }
+    if (isSafeTarget && !runtime.safeReturnTxn && read.state.screenSaver === null) {
+      runtime.blockedReason = 'save-mode-state-unavailable'; runtime.error = runtime.blockedReason;
+    }
+    if (runtime.awaitingKey === runtime.target) runtime.error = 'class-readback-timeout';
+    if (worldBossTransactions.has(profile.id) || pkRuntime.get(profile.id) !== runtime || profile.automation?.pkWatch?.enabled !== true || ['enabled', 'stopping'].some((key) => buffControllers.get(profile.id)?.snapshot()?.[key]) || view.webContents.isLoading()) {
+      runtime.blockedReason = 'class-action-preempted'; runtime.error = runtime.blockedReason; return;
+    }
+    runtime.lastAttempt = { target: runtime.target, observedNames: foes.map((foe) => foe.name), sampleAt: data.sampledAt,
+      screenSaverBefore: read.state.screenSaver, actualClassBefore: read.state.className || '', sent: false, sentReason: '', actualClass: '', verifiedAt: null, screenSaverAfter: null };
+    runtime.lastAttempt.status = runtime.safeReturnTxn ? 'safe-return-requested' : 'class-switch-requested';
+    runtime.retryCount += 1;
+    const sent = await requestPkClassPacket(profile.id, runtime.target);
+    if (sent.success) {
+      runtime.lastAttempt.method = 'packet'; runtime.lastAttempt.classId = sent.classId || runtime.target;
+      runtime.lastAttempt.status = 'packet-sent-awaiting-readback';
+      runtime.awaitingKey = runtime.target; runtime.awaitingAt = Date.now();
+      if (runtime.safeReturnTxn) { runtime.safeReturnTxn.packetSent = true; runtime.safeReturnTxn.packetAt = runtime.awaitingAt; runtime.safeReturnPhase = 'waiting-for-safe-class-readback'; }
+    }
+    else { runtime.error = sent.reason || 'class-switch-failed'; runtime.blockedReason = runtime.error; runtime.lastAttempt.sentReason = runtime.error; runtime.lastAttempt.method = 'packet'; runtime.lastAttempt.classId = sent.classId || runtime.target; }
+    runtime.lastAttempt.sent = sent.success === true;
+  } catch (error) {
+    runtime.blockedReason = error.message || 'pk-class-request-failed'; runtime.error = runtime.blockedReason;
+  } finally { runtime.pending = false; }
+}
+
+function publicTelegramSettings() {
+  return { configured: Boolean(telegramSettings.botToken && telegramSettings.chatId), botTokenSet: Boolean(telegramSettings.botToken),
+    chatId: telegramSettings.chatId, inventoryFull: telegramSettings.inventoryFull, characterDeath: telegramSettings.characterDeath };
+}
+
+function telegramRequest(text) {
+  return new Promise((resolve, reject) => {
+    const body = JSON.stringify({ chat_id: telegramSettings.chatId, text });
+    const request = https.request({ hostname: 'api.telegram.org', path: `/bot${telegramSettings.botToken}/sendMessage`, method: 'POST',
+      headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) }, timeout: 12000 }, (response) => {
+      let responseBody = '';
+      response.on('data', (chunk) => { responseBody += chunk; });
+      response.on('end', () => {
+        let result = null; try { result = JSON.parse(responseBody); } catch {}
+        if (response.statusCode >= 200 && response.statusCode < 300 && result?.ok) resolve(true);
+        else reject(new Error('Telegram ส่งข้อความไม่สำเร็จ ตรวจสอบ Bot Token และ Chat ID'));
+      });
+    });
+    request.on('timeout', () => request.destroy(new Error('timeout')));
+    request.on('error', () => reject(new Error('เชื่อมต่อ Telegram ไม่สำเร็จ')));
+    request.end(body);
+  });
+}
+
+async function sendTelegramMessage(text) {
+  if (!telegramSettings.botToken || !telegramSettings.chatId) return false;
+  try { await telegramRequest(text); return true; } catch {
+    send('telegram:status', { message: 'Telegram ไม่สามารถส่งข้อความได้ ตรวจสอบการเชื่อมต่อและตั้งค่า' });
+    return false;
+  }
+}
+
+async function processTelegramTransitions(profile, data) {
+  const character = (typeof data.characterName === 'string' ? data.characterName.trim() : '') || profile.characterName || profile.name || '';
+  if (!character || character === '-') return;
+  const transitionKey = `${profile.id}:${character}`;
+  const state = telegramTransitions.get(transitionKey) || { dead: false, storageFull: false, killerLookupAttempted: false };
+  if (telegramSettings.characterDeath && data.dead && !state.dead) {
+    let cause = data.deathCause || 'ไม่ทราบ';
+    let channelNumber = data.channel;
+    let channelType = data.channelType;
+    let region = data.region;
+    let deathPk = data.deathPk;
+    let deathPkLog = data.deathPkLog;
+    if (cause === 'ไม่ทราบ' && data.screenSaver === true && !state.killerLookupAttempted) {
+      state.killerLookupAttempted = true;
+      const generation = pageGenerations.get(profile.id) || 0;
+      const view = gameViews.get(profile.id);
+      let access;
+      try {
+        access = await acquireDashboardGameAccess(profile, `death-cause:${randomUUID()}`);
+        if (access.success && view && !view.webContents.isDestroyed() && gameViews.get(profile.id) === view
+          && (pageGenerations.get(profile.id) || 0) === generation) {
+          const revealed = normalizeDashboardData(await view.webContents.executeJavaScript(DASHBOARD_POLL_SCRIPT, true));
+          if (revealed?.deathCause && revealed.deathCause !== cause) cause = revealed.deathCause;
+          if (revealed?.channel && !channelNumber) { channelNumber = revealed.channel; channelType = revealed.channelType; }
+          if (revealed?.region) region = revealed.region;
+          if (revealed?.deathPk) { deathPk = true; deathPkLog = revealed.deathPkLog || deathPkLog; }
+        }
+      } catch {} finally {
+        if (access?.success) {
+          try {
+            const released = await access.release();
+            if (!released?.success && dashboardBaseWantedSave(profile.id)) dashboardMaintenance?.request(profile.id, 'mode-sync');
+          } catch { if (dashboardBaseWantedSave(profile.id)) dashboardMaintenance?.request(profile.id, 'mode-sync'); }
+        }
+      }
+    }
+    const detail = deathPk ? `\nประเภท: ถูกผู้เล่นฆ่า (PK)${deathPkLog ? `\nบันทึก PK: ${deathPkLog}` : ''}` : '';
+    const channel = Number.isSafeInteger(channelNumber) && channelNumber > 0 ? `CH ${channelNumber} (${channelType === 'pk' ? 'PK' : 'ปกติ'})` : 'CH ไม่ทราบ';
+    region = region || 'ไม่ทราบ';
+    void sendTelegramMessage(`💀 ตัวละคร ${character} ตาย\nสาเหตุ: ${cause}${detail}\nช่อง: ${channel}\nเซิร์ฟเวอร์: ${region}`);
+  }
+  if (telegramSettings.inventoryFull && data.storageVisible && data.storageFull && !state.storageFull) {
+    void sendTelegramMessage(`🎒 คลังเต็ม\nตัวละคร: ${character}\n${data.storage ?? '—'} / ${data.storageMax ?? '—'}`);
+  }
+  if (data.lifeState === 'dead') state.dead = true;
+  else if (data.lifeState === 'alive') { state.dead = false; state.killerLookupAttempted = false; }
+  if (data.storageVisible && Number.isFinite(data.storage) && Number.isFinite(data.storageMax) && data.storageMax > 0) state.storageFull = data.storageFull;
+  telegramTransitions.set(transitionKey, state);
+}
+
 function pollDashboard() {
-  for (const profile of profiles) void pollDashboardProfile(profile);
+  syncBackgroundCanvases();
+  const now = Date.now();
+  for (const profile of profiles) {
+    const background = dashboardIsOpen || dashboardSelectedAccountId !== profile.id;
+    const data = dashboardData.get(profile.id);
+    if (background && dashboardBaseWantedSave(profile.id) && dashboardWantedSave(profile.id)
+      && data?.screenSaver !== true && !worldBossTransactions.has(profile.id) && !worldBossPreparations.has(profile.id)
+      && now - (backgroundSaveSyncRequestedAt.get(profile.id) || 0) >= 10_000) {
+      backgroundSaveSyncRequestedAt.set(profile.id, now);
+      dashboardMaintenance?.request(profile.id, 'mode-sync');
+    }
+    void pollDashboardProfile(profile);
+  }
 }
 
 function dashboardAccountSnapshot(profile, extra = {}) {
   return { accountId: profile.id, data: dashboardData.get(profile.id) || null,
     deaths: dashboardDeaths.get(profile.id) || updateDeathRecord(null, null),
     farmPoint: profile.automation?.farmPoint || null, farmPresets: sharedFarmPresets,
+    dashboardFarmPresetId: profile.dashboardFarmPresetId || '',
+    worldBossConfig: { enabled: false, ...(profile.automation?.worldBossConfig || {}) },
+    worldBoss: worldBossControllers.get(profile.id)?.snapshot() || { enabled: profile.automation?.worldBossConfig?.enabled === true, phase: 'OFF', error: '' },
     gameAuto: { desired: gameAutoDesired(profile), ...(autoControlControllers.get(profile.id)?.snapshot() || { actual: null, phase: 'WAITING_FOR_GAME', error: '' }) },
     gameAccess: dashboardAccessStates.get(profile.id) || { phase: 'idle', error: '' },
     autoFarm: autoFarmControllers.get(profile.id)?.snapshot() || { enabled: false, phase: 'OFF', error: '' }, ...extra };
@@ -173,11 +704,18 @@ function sendDrawer(channel, payload) {
   if (drawerView && !drawerView.webContents.isDestroyed()) drawerView.webContents.send(channel, payload);
 }
 
+function publishFarmShortcutBindings() {
+  for (const view of gameViews.values()) {
+    if (!view.webContents.isDestroyed()) view.webContents.send('accounts:farm-shortcut-bindings', isAllowedGameUrl(view.webContents.getURL())
+      ? { ...farmShortcutBindings, __gamePage: true } : {});
+  }
+}
+
 function drawerSnapshot() {
-  const profile = profiles.find((item) => item.id === visibleAccountId);
+  const profile = profiles.find((item) => item.id === visibleAccountId) || profiles.find((item) => item.id === dashboardSelectedAccountId) || profiles[0];
   return {
     accountId: profile?.id || null,
-    name: profile ? (profile.characterName || profile.name) : '',
+    name: pkListOverlayOpen ? 'รายชื่อ PK ร่วมกัน' : profile ? (profile.characterName || profile.name) : '',
     selectionVersion,
     events: profile ? (accountEvents.get(profile.id) || []) : [],
     automation: profile ? emptyAutomationSnapshot(profile.id, profile) : null,
@@ -199,6 +737,8 @@ function emptyAutomationSnapshot(accountId, profile = null) {
     buffConfig: normalizeBuffConfig(storedBuff),
     buffLogs: buffLogs.get(accountId) || [],
     autoFarm: autoFarmControllers.get(accountId)?.snapshot() || { status: 'OFF', phase: 'OFF', error: '' },
+    worldBossConfig: { enabled: false, ...(profile?.automation?.worldBossConfig || {}) },
+    worldBoss: worldBossControllers.get(accountId)?.snapshot() || { enabled: profile?.automation?.worldBossConfig?.enabled === true, phase: 'OFF', error: '' },
     farmEffects: farmEffectsControllers.get(accountId)?.snapshot() || { dashEnabled: profile?.automation?.farmConfig?.dashEnabled === true, canvasDisabled: profile?.automation?.farmConfig?.canvasDisabled === true, dashStatus: 'WAITING_FOR_PAGE', canvasStatus: 'WAITING_FOR_PAGE', dashError: '', canvasError: '' },
     buff: { status: liveBuff?.enabled ? 'ON' : 'OFF', phase: liveBuff?.phase || 'OFF', error: liveBuff?.error || '', nextRunAt: liveBuff?.nextRunAt || null },
   };
@@ -265,6 +805,7 @@ function ensureBuffController(profile) {
   const controller = createBuffController({
     request: async (request) => {
       if (request.isCurrent && !request.isCurrent()) throw new Error('cancelled');
+      if (worldBossTransactions.has(profile.id) || worldBossPreparations.has(profile.id)) throw new Error('world-boss-transaction-active');
       const view = gameViews.get(profile.id);
       if (!view || view.webContents.isDestroyed() || !isAllowedGameUrl(view.webContents.getURL())) throw new Error('game-page-unavailable');
       if (!pageBridgeLifecycles.has(profile.id) || !view.webContents.debugger.isAttached()) throw new Error('bridge-unavailable');
@@ -333,6 +874,7 @@ function ensureAutoControlController(profile) {
   const controller = createAutoControlController({
     request: async (request) => {
       if (request.isCurrent && !request.isCurrent()) throw new Error('cancelled');
+      if ((worldBossTransactions.has(profile.id) || worldBossPreparations.has(profile.id)) && request.action !== 'farmStop') throw new Error('world-boss-transaction-active');
       const view = gameViews.get(profile.id);
       if (!view || view.webContents.isDestroyed() || !isAllowedGameUrl(view.webContents.getURL())) throw new Error('game-page-unavailable');
       if (!pageBridgeLifecycles.has(profile.id) || !view.webContents.debugger.isAttached()) throw new Error('bridge-unavailable');
@@ -367,6 +909,177 @@ function ensureAutoControlController(profile) {
   return controller;
 }
 
+function ensureWorldBossController(profile) {
+  if (worldBossControllers.has(profile.id)) return worldBossControllers.get(profile.id);
+  if (profile.automation?.worldBossConfig?.transaction) worldBossTransactions.add(profile.id);
+  const controller = createWorldBossController({
+    initialState: profile.automation?.worldBossConfig || {},
+    request: async (request) => {
+      if (request.isCurrent && !request.isCurrent()) throw new Error('cancelled');
+      const view = gameViews.get(profile.id);
+      if (!view || view.webContents.isDestroyed() || !isAllowedGameUrl(view.webContents.getURL())) throw new Error('game-page-unavailable');
+      if (!pageBridgeLifecycles.has(profile.id) || !view.webContents.debugger.isAttached()) throw new Error('bridge-unavailable');
+      const generation = pageGenerations.get(profile.id) || 0;
+      const timeout = ['worldBossExit', 'worldBossRevive'].includes(request.action) ? 30_000 : 10_000;
+      const result = await evaluateBridgeRequest(view.webContents.debugger, request, timeout);
+      if ((pageGenerations.get(profile.id) || 0) !== generation) throw new Error('page-changed-during-command');
+      if (request.isCurrent && !request.isCurrent()) throw new Error('cancelled');
+      return result;
+    },
+    prepare: async () => {
+      if (worldBossTransactions.has(profile.id) || worldBossPreparations.has(profile.id)) return { success: false, reason: 'world-boss-transaction-active' };
+      if (buffControllers.get(profile.id)?.snapshot()?.enabled || buffControllers.get(profile.id)?.snapshot()?.stopping) return { success: false, reason: 'buff-active' };
+      worldBossPreparations.add(profile.id);
+      try {
+        if (dashboardMaintenance?.isRunning(profile.id)) {
+          dashboardMaintenance.invalidate(profile.id);
+          const deadline = Date.now() + 5000;
+          while (dashboardMaintenance.isRunning(profile.id) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 50));
+          if (dashboardMaintenance.isRunning(profile.id)) return { success: false, reason: 'maintenance-active' };
+        }
+        const farm = autoFarmControllers.get(profile.id)?.snapshot();
+        if (farm?.enabled && !['AT_FARM', 'AT_FARM_CHANNEL_MISMATCH'].includes(farm.phase)) return { success: false, reason: 'farm-not-stable' };
+        const view = gameViews.get(profile.id);
+        if (!view || view.webContents.isDestroyed() || !view.webContents.debugger.isAttached()) return { success: false, reason: 'bridge-unavailable' };
+        const access = await acquireDashboardGameAccess(profile, `world-boss:${randomUUID()}`);
+        if (!access.success) return { success: false, reason: access.reason || 'game-access-failed' };
+        let origin;
+        let state;
+        try {
+          origin = await evaluateBridgeRequest(view.webContents.debugger, { requestId: randomUUID(), action: 'readFarmPoint' }, 5000);
+          state = await evaluateBridgeRequest(view.webContents.debugger, { requestId: randomUUID(), action: 'farmState' }, 5000);
+        } catch (error) { await access.release(); throw error; }
+        if (!origin?.success || !origin.point?.mapKey || !Number.isFinite(Number(origin.point.x)) || !Number.isFinite(Number(origin.point.y))) { await access.release(); return { success: false, reason: origin?.reason || 'origin-location-unavailable' }; }
+        if (!state?.success || state.state?.lifeState !== 'alive' || state.state?.sceneMovementActive || state.state?.appMovementActive) { await access.release(); return { success: false, reason: 'farm-origin-not-stable' }; }
+        const farmPoint = profile.automation?.farmPoint;
+        if (!farmPoint || origin.point.mapKey !== farmPoint.mapKey) { await access.release(); return { success: false, reason: 'farm-origin-map-mismatch' }; }
+        const farmConfig = { ...(profile.automation?.farmConfig || {}) };
+        let bossState;
+        try { bossState = await evaluateBridgeRequest(view.webContents.debugger, { requestId: randomUUID(), action: 'worldBossState' }, 8000); }
+        catch (error) { await access.release(); throw error; }
+        if (!bossState?.success || !Number.isFinite(bossState.rangeRadius)) { await access.release(); return { success: false, reason: 'farm-range-readback-unavailable' }; }
+        const transaction = { originPoint: origin.point, farmPoint: { ...origin.point }, previousFarmEnabled: farm?.enabled === true,
+          farmConfig, rangeEnabled: bossState.rangeEnabled === true, rangeRadius: bossState.rangeRadius, startedAt: Date.now() };
+        worldBossTransactions.add(profile.id);
+        dashboardMaintenance?.invalidate(profile.id);
+        await autoFarmControllers.get(profile.id)?.stop();
+        ensureAutoControlController(profile).setReady(false);
+        await releasePkAccess(profile.id);
+        profile.automation = { ...(profile.automation || {}), worldBossConfig: { ...(profile.automation?.worldBossConfig || {}), enabled: true, transaction } };
+        worldBossAccessLeases.set(profile.id, access);
+        await saveProfiles();
+        return transaction;
+      } finally { worldBossPreparations.delete(profile.id); }
+    },
+    restore: async (transaction) => {
+      if (!transaction?.originPoint) return { success: false, pending: false, reason: 'world-boss-origin-unavailable' };
+      const view = gameViews.get(profile.id);
+      if (!view || view.webContents.isDestroyed() || !view.webContents.debugger.isAttached()) return { success: false, pending: true, reason: 'bridge-unavailable' };
+      if (!worldBossAccessLeases.has(profile.id)) {
+        const access = await acquireDashboardGameAccess(profile, `world-boss-return:${randomUUID()}`);
+        if (!access.success) return { success: false, pending: true, reason: access.reason || 'game-access-failed' };
+        worldBossAccessLeases.set(profile.id, access);
+      }
+      if (transaction.returnPrepared !== true) {
+        const prepared = await evaluateBridgeRequest(view.webContents.debugger, { requestId: randomUUID(), action: 'worldBossPrepareReturn' }, 5000);
+        if (!prepared?.success) return { success: false, pending: true, reason: prepared?.reason || 'world-boss-return-not-ready' };
+        transaction.returnPrepared = true;
+        const config = profile.automation?.worldBossConfig || {};
+        profile.automation = { ...(profile.automation || {}), worldBossConfig: { ...config, transaction } };
+        await saveProfiles();
+      }
+      const origin = transaction.originPoint;
+      const travel = await evaluateBridgeRequest(view.webContents.debugger, { requestId: randomUUID(), action: 'farmTravelStep', anchor: { ...origin, tolerance: 0 } }, 10_000);
+      if (!travel?.success && !travel?.deferred) return { success: false, pending: true, reason: travel?.reason || 'return-to-origin-pending' };
+      const readback = await evaluateBridgeRequest(view.webContents.debugger, { requestId: randomUUID(), action: 'farmState' }, 5000);
+      if (!readback?.success) return { success: false, pending: true, reason: 'return-location-unavailable' };
+      const state = readback.state;
+      const sameMap = [state.mapKey, state.uiMapKey, state.sceneMapKey].includes(origin.mapKey);
+      const sameGrid = sameMap && Math.floor(Number(state.x)) === Math.floor(Number(origin.x)) && Math.floor(Number(state.y)) === Math.floor(Number(origin.y));
+      if (!sameGrid) return { success: false, pending: true, reason: 'returning-to-origin' };
+      if (origin.channel && (state.channel !== Number(origin.channel) || state.channelType !== (origin.channelType || 'normal'))) {
+        const channel = await evaluateBridgeRequest(view.webContents.debugger, { requestId: randomUUID(), action: 'buffSelectChannel', channel: Number(origin.channel), channelType: origin.channelType || 'normal' }, 10_000);
+        if (!channel?.success) return { success: false, pending: true, reason: channel?.reason || 'return-channel-pending' };
+        const verified = await evaluateBridgeRequest(view.webContents.debugger, { requestId: randomUUID(), action: 'farmState' }, 5000);
+        if (!verified?.success || verified.state.channel !== Number(origin.channel) || verified.state.channelType !== (origin.channelType || 'normal')) return { success: false, pending: true, reason: 'return-channel-unconfirmed' };
+      }
+      const finalReadback = await evaluateBridgeRequest(view.webContents.debugger, { requestId: randomUUID(), action: 'farmState' }, 5000);
+      if (!finalReadback?.success || finalReadback.state.lifeState !== 'alive'
+        || ![finalReadback.state.mapKey, finalReadback.state.uiMapKey, finalReadback.state.sceneMapKey].includes(origin.mapKey)
+        || Math.floor(Number(finalReadback.state.x)) !== Math.floor(Number(origin.x))
+        || Math.floor(Number(finalReadback.state.y)) !== Math.floor(Number(origin.y))) return { success: false, pending: true, reason: 'return-location-unconfirmed' };
+      const farmConfig = transaction.farmConfig || {};
+      const range = await evaluateBridgeRequest(view.webContents.debugger, { requestId: randomUUID(), action: 'worldBossSetRange', rangeEnabled: transaction.rangeEnabled === true, rangeRadius: transaction.rangeRadius || 300 }, 7000);
+      if (!range?.success) return { success: false, pending: true, reason: range?.reason || 'farm-range-restore-unconfirmed' };
+      const accessLease = worldBossAccessLeases.get(profile.id);
+      if (accessLease) {
+        const released = await accessLease.release();
+        if (!released.success) return { success: false, pending: true, reason: released.reason || 'screen-saver-restore-pending' };
+        worldBossAccessLeases.delete(profile.id);
+      }
+      worldBossTransactions.delete(profile.id);
+      const config = profile.automation?.worldBossConfig || {};
+      profile.automation = { ...(profile.automation || {}), worldBossConfig: { ...config, transaction: null } };
+      await saveProfiles();
+      if (transaction.previousFarmEnabled) ensureAutoFarmController(profile).start(transaction.farmPoint || profile.automation?.farmPoint || origin, farmConfig);
+      ensureAutoControlController(profile).setReady(true);
+      return { success: true, arrived: true };
+    },
+    report: (status) => {
+      const prior = profile.automation?.worldBossConfig || {};
+      const nextPersistent = { ...prior, enabled: status.enabled, transaction: status.transaction ?? prior.transaction ?? null,
+        completedEventKey: status.completedEventKey ?? prior.completedEventKey ?? '' };
+      if (Object.hasOwn(status, 'transaction')) nextPersistent.transaction = status.transaction;
+      if (Object.hasOwn(status, 'completedEventKey')) nextPersistent.completedEventKey = status.completedEventKey;
+      nextPersistent.eventWasActive = status.eventWasActive ?? prior.eventWasActive ?? false;
+      const persistSignature = JSON.stringify(nextPersistent);
+      if (persistSignature !== worldBossPersistSignatures.get(profile.id)) {
+        profile.automation = { ...(profile.automation || {}), worldBossConfig: nextPersistent };
+        worldBossPersistSignatures.set(profile.id, persistSignature);
+        void saveProfiles().catch(() => {});
+      }
+      if (profile.id === visibleAccountId) sendDrawer('drawer:automation', emptyAutomationSnapshot(profile.id, profile));
+      send('accounts:dashboard', dashboardAccountSnapshot(profile));
+    },
+  });
+  worldBossControllers.set(profile.id, controller);
+  return controller;
+}
+
+function setWorldBossEnabled(profile, enabled) {
+  const previous = worldBossToggleQueues.get(profile.id) || Promise.resolve();
+  const operation = previous.catch(() => {}).then(async () => {
+    const oldConfig = { ...(profile.automation?.worldBossConfig || {}) };
+    const nextConfig = { ...oldConfig, enabled: enabled === true };
+    profile.automation = { ...(profile.automation || {}), worldBossConfig: nextConfig };
+    try {
+      await saveProfiles();
+    } catch (error) {
+      profile.automation = { ...(profile.automation || {}), worldBossConfig: oldConfig };
+      return { success: false, reason: 'world-boss-preference-save-failed', message: error.message || 'Could not save World Boss preference' };
+    }
+    const controller = ensureWorldBossController(profile);
+    try {
+      if (enabled === true) controller.start();
+      else await controller.stop();
+    } catch (error) {
+      profile.automation = { ...(profile.automation || {}), worldBossConfig: oldConfig };
+      if (oldConfig.enabled === true) controller.start(); else await controller.stop().catch(() => {});
+      await saveProfiles().catch(() => {});
+      return { success: false, reason: 'world-boss-controller-update-failed', message: error.message || 'Could not update World Boss' };
+    }
+    const worldBossConfig = { enabled: enabled === true, ...(profile.automation?.worldBossConfig || {}) };
+    const worldBoss = controller.snapshot();
+    if (profile.id === visibleAccountId) sendDrawer('drawer:automation', emptyAutomationSnapshot(profile.id, profile));
+    send('accounts:dashboard', dashboardAccountSnapshot(profile));
+    return { success: true, worldBossConfig, worldBoss };
+  });
+  worldBossToggleQueues.set(profile.id, operation);
+  return operation.finally(() => {
+    if (worldBossToggleQueues.get(profile.id) === operation) worldBossToggleQueues.delete(profile.id);
+  });
+}
+
 function ensureAutoFarmController(profile) {
   if (autoFarmControllers.has(profile.id)) return autoFarmControllers.get(profile.id);
   const controller = createAutoFarmController({
@@ -381,9 +1094,10 @@ function ensureAutoFarmController(profile) {
         const result = await access.release();
         if (!result.success) throw new Error(result.reason || 'save-mode-restore-failed');
       }
-      await ensureFarmEffectsController(profile).setTraveling(traveling);
+      if (!worldBossTransactions.has(profile.id)) await ensureFarmEffectsController(profile).setTraveling(traveling);
     },
     request: async (request) => {
+      if ((worldBossTransactions.has(profile.id) || worldBossPreparations.has(profile.id)) && request.action !== 'farmStop') throw new Error('world-boss-transaction-active');
       const view = gameViews.get(profile.id);
       if (!view || view.webContents.isDestroyed() || !isAllowedGameUrl(view.webContents.getURL())) throw new Error('game-page-unavailable');
       if (!pageBridgeLifecycles.has(profile.id) || !view.webContents.debugger.isAttached()) throw new Error('bridge-unavailable');
@@ -422,6 +1136,7 @@ function ensureFarmEffectsController(profile) {
   const controller = createFarmEffectsController({
     initialConfig: profile.automation?.farmConfig || {},
     request: async (request) => {
+      if ((worldBossTransactions.has(profile.id) || worldBossPreparations.has(profile.id)) && request.action !== 'farmSetCanvasBackgrounded') throw new Error('world-boss-transaction-active');
       const view = gameViews.get(profile.id);
       if (!view || view.webContents.isDestroyed() || !isAllowedGameUrl(view.webContents.getURL())) throw new Error('game-page-unavailable');
       if (!pageBridgeLifecycles.has(profile.id) || !view.webContents.debugger.isAttached()) throw new Error('bridge-unavailable');
@@ -434,6 +1149,17 @@ function ensureFarmEffectsController(profile) {
   });
   farmEffectsControllers.set(profile.id, controller);
   return controller;
+}
+
+function syncBackgroundCanvases() {
+  const foregroundAccountId = !dashboardIsOpen
+    ? (dashboardSelectedAccountId || (gameViewport ? visibleAccountId : null))
+    : null;
+  const suppressBackground = dashboardIsOpen || rendererOverlayOpen || Boolean(foregroundAccountId);
+  for (const profile of profiles) {
+    const controller = ensureFarmEffectsController(profile);
+    void controller.setBackgrounded(suppressBackground && profile.id !== foregroundAccountId);
+  }
 }
 
 function partitionFor(profile) {
@@ -450,14 +1176,14 @@ function isAllowedGameUrl(url) {
   }
 }
 
-async function unlockScreenSaverWithDebugger(profile) {
+async function unlockScreenSaverWithDebugger(profile, stillCurrent = () => true) {
   const view = gameViews.get(profile.id);
   if (!view || view.webContents.isDestroyed() || !isAllowedGameUrl(view.webContents.getURL())
     || !pageBridgeLifecycles.has(profile.id) || !view.webContents.debugger.isAttached()) return { success: false, reason: 'game-page-not-ready' };
   const webContents = view.webContents;
   const generation = pageGenerations.get(profile.id) || 0;
   const isCurrent = () => gameViews.get(profile.id) === view && !webContents.isDestroyed()
-    && (pageGenerations.get(profile.id) || 0) === generation;
+    && (pageGenerations.get(profile.id) || 0) === generation && stillCurrent();
   let geometry;
   try {
     geometry = await evaluateBridgeRequest(webContents.debugger, { requestId: randomUUID(), action: 'farmScreenSaverUnlockGeometry' }, 5000);
@@ -473,6 +1199,7 @@ async function unlockScreenSaverWithDebugger(profile) {
   }
   let pressed = false;
   let lastX = startX;
+  automationMouseDispatches.add(webContents);
   try {
     await webContents.debugger.sendCommand('Input.dispatchMouseEvent', { type: 'mouseMoved', x: startX, y, button: 'none', buttons: 0 });
     if (!isCurrent()) return { success: false, reason: 'page-changed-during-command' };
@@ -485,6 +1212,7 @@ async function unlockScreenSaverWithDebugger(profile) {
       await webContents.debugger.sendCommand('Input.dispatchMouseEvent', { type: 'mouseMoved', x: lastX, y, button: 'left', buttons: 1 });
       await new Promise((resolve) => setTimeout(resolve, 60));
     }
+    if (!isCurrent()) return { success: false, reason: 'page-changed-during-command' };
     return { success: true, reason: 'save-mode-drag-dispatched' };
   } catch (error) {
     return { success: false, reason: error.message || 'save-mode-drag-failed' };
@@ -492,6 +1220,7 @@ async function unlockScreenSaverWithDebugger(profile) {
     if (pressed && !webContents.isDestroyed()) {
       await webContents.debugger.sendCommand('Input.dispatchMouseEvent', { type: 'mouseReleased', x: lastX, y, button: 'left', buttons: 0, clickCount: 1 }).catch(() => {});
     }
+    automationMouseDispatches.delete(webContents);
   }
 }
 
@@ -500,7 +1229,7 @@ function dashboardAutomationBusy(accountId, reason = '') {
   const buff = buffControllers.get(accountId)?.snapshot();
   const stableFarm = ['AT_FARM', 'AT_FARM_CHANNEL_MISMATCH'].includes(farm?.phase);
   const farmActive = farm?.enabled === true && !(reason === 'mode-sync' && stableFarm);
-  return dashboardGameAccess?.isActive(accountId) === true || dashboardFarmPreflightInFlight.has(accountId)
+  return worldBossTransactions.has(accountId) || worldBossPreparations.has(accountId) || dashboardGameAccess?.isActive(accountId) === true || dashboardFarmPreflightInFlight.has(accountId)
     || dashboardFarmCommandInFlight.has(accountId) || Boolean(farmActive || farm?.stopping || buff?.enabled || buff?.stopping);
 }
 
@@ -527,7 +1256,12 @@ function createDashboardMaintenance() {
       const view = gameViews.get(profile.id);
       if (!view || view.webContents.isDestroyed() || view.webContents.isCrashed()) return { eligible: false, reason: 'page-unavailable' };
       if (!isAllowedGameUrl(view.webContents.getURL()) || view.webContents.isLoading()) return { eligible: false, reason: 'page-not-ready' };
-      if (dashboardAutomationBusy(profile.id, reason)) return { eligible: false, reason: 'automation-active' };
+      const backgroundModeSync = reason === 'mode-sync' && dashboardBaseWantedSave(profile.id) === true
+        && (dashboardIsOpen || dashboardSelectedAccountId !== profile.id)
+        && !dashboardGameAccess?.isActive(profile.id) && !worldBossTransactions.has(profile.id)
+        && !worldBossPreparations.has(profile.id) && !dashboardFarmPreflightInFlight.has(profile.id)
+        && !dashboardFarmCommandInFlight.has(profile.id);
+      if (dashboardAutomationBusy(profile.id, reason) && !backgroundModeSync) return { eligible: false, reason: 'automation-active' };
       const selectedUnlock = reason === 'mode-sync' && dashboardSelectedAccountId === profile.id && !dashboardWantedSave(profile.id);
       if (!dashboardIsOpen && visibleAccountId === profile.id && !selectedUnlock) return { eligible: false, reason: 'account-in-use' };
       return { eligible: true };
@@ -554,6 +1288,15 @@ function createDashboardMaintenance() {
         if (signal.aborted || view.webContents.isDestroyed() || gameViews.get(profile.id) !== view
           || (pageGenerations.get(profile.id) || 0) !== generation) return { success: false, reason: 'cancelled' };
         if (raw?.success && reason === 'storage-refresh') {
+          const characterName = typeof raw.characterName === 'string' ? raw.characterName.trim().slice(0, 48) : '';
+          const full = Number(raw.storageMax) > 0 && Number(raw.storage) >= Number(raw.storageMax);
+          if (telegramSettings.inventoryFull && characterName) {
+            const transitionKey = `${profile.id}:${characterName}`;
+            const state = telegramTransitions.get(transitionKey) || { dead: false, storageFull: false };
+            if (full && !state.storageFull) void sendTelegramMessage(`🎒 คลังเต็ม\nตัวละคร: ${characterName}\n${raw.storage} / ${raw.storageMax}`);
+            state.storageFull = full;
+            telegramTransitions.set(transitionKey, state);
+          }
           const previous = dashboardData.get(profile.id) || {};
           const data = { ...previous, storage: raw.storage, storageMax: raw.storageMax, sampledAt: new Date().toISOString() };
           dashboardData.set(profile.id, data);
@@ -592,10 +1335,9 @@ function ensureDashboardGameAccess() {
         return { success: false, reason: 'game-page-not-ready' };
       }
       try {
-        const probe = await evaluateBridgeRequest(view.webContents.debugger, { requestId: randomUUID(), action: 'probe' }, 5000);
-        const state = await evaluateBridgeRequest(view.webContents.debugger, { requestId: randomUUID(), action: 'farmState' }, 5000);
-        if (!state.success) return { success: false, reason: state.reason || 'game-state-unavailable' };
-        return { success: true, gameReady: probe.gameReady === true && probe.selectorVisible !== true, state: state.state };
+        const access = await evaluateBridgeRequest(view.webContents.debugger, { requestId: randomUUID(), action: 'dashboardAccessState' }, 5000);
+        if (!access.success) return { success: false, reason: access.reason || 'game-state-unavailable' };
+        return { success: true, gameReady: access.gameReady === true, state: access.state };
       } catch (error) { return { success: false, reason: error.message || 'game-state-unavailable' }; }
     },
     unlock: async (accountId) => {
@@ -623,6 +1365,28 @@ function ensureDashboardGameAccess() {
 
 async function acquireDashboardGameAccess(profile, owner) {
   return ensureDashboardGameAccess().acquire(profile.id, owner);
+}
+
+async function unlockSelectedAccount(profile) {
+  if (!profile || selectedUnlockInFlight.has(profile.id) || worldBossTransactions.has(profile.id) || worldBossPreparations.has(profile.id)) return;
+  selectedUnlockInFlight.add(profile.id);
+  const generation = pageGenerations.get(profile.id) || 0;
+  try {
+    const access = await acquireDashboardGameAccess(profile, `selected-tab:${randomUUID()}`);
+    if (!access.success) {
+      dashboardAccessStates.set(profile.id, { accountId: profile.id, phase: 'error', error: access.reason || 'game-access-failed' });
+      send('accounts:dashboard', dashboardAccountSnapshot(profile));
+      return;
+    }
+    if (dashboardIsOpen || dashboardSelectedAccountId !== profile.id || (pageGenerations.get(profile.id) || 0) !== generation) {
+      await access.release(); return;
+    }
+    const released = await access.release();
+    if (!released.success) {
+      dashboardAccessStates.set(profile.id, { accountId: profile.id, phase: 'error', error: released.reason || 'save-mode-restore-failed' });
+      send('accounts:dashboard', dashboardAccountSnapshot(profile));
+    }
+  } finally { selectedUnlockInFlight.delete(profile.id); }
 }
 
 async function waitForGameAutoPolicy(profile, enabled, timeoutMs = 12_000) {
@@ -700,6 +1464,11 @@ async function refreshCharacter(profile) {
     const info = liveAccountTabInfo(profile.id, data);
     if (info) {
       const previous = accountInfos.get(profile.id);
+      if (data.saveMode && previous) {
+        for (const key of ['level', 'silver', 'silverFull']) {
+          if (!info[key]) info[key] = previous[key] || '';
+        }
+      }
       if (!previous || Object.keys(info).some((key) => info[key] !== previous[key])) {
         accountInfos.set(profile.id, info);
         send('accounts:info', info);
@@ -727,7 +1496,45 @@ function refreshCharacters() {
 async function loadProfiles() {
   profileStorePath = path.join(app.getPath('userData'), 'accounts.json');
   farmPresetStorePath = path.join(app.getPath('userData'), 'farm-presets.json');
+  farmShortcutStorePath = path.join(app.getPath('userData'), 'farm-shortcuts.json');
+  try {
+    const saved = JSON.parse(await fs.readFile(farmShortcutStorePath, 'utf8'));
+    if (saved && typeof saved === 'object' && !Array.isArray(saved)) {
+      const validBinding = (action, value) => typeof value === 'string'
+        && (/^(?:Ctrl\+[A-Z\[\]])$/.test(value) || (action === 'toggleGameAuto' && /^[A-Z]$/.test(value)));
+      const bindings = Object.fromEntries(Object.keys(FARM_SHORTCUT_DEFAULTS).map((action) => [action,
+        validBinding(action, saved[action]) ? saved[action] : action === 'toggleGameAuto' && saved[action] === undefined ? FARM_SHORTCUT_DEFAULTS[action] : '']));
+      const migrations = Object.keys(FARM_SHORTCUT_DEFAULTS).filter((action) => FARM_SHORTCUT_DEFAULTS[action] !== FARM_SHORTCUT_LEGACY_DEFAULTS[action]
+        && saved[action] === FARM_SHORTCUT_LEGACY_DEFAULTS[action]);
+      const customBindings = new Set(Object.keys(FARM_SHORTCUT_DEFAULTS).filter((action) => saved[action]
+        && saved[action] !== FARM_SHORTCUT_LEGACY_DEFAULTS[action] && validBinding(action, saved[action])).map((action) => saved[action]));
+      for (const action of migrations) {
+        const nextBinding = FARM_SHORTCUT_DEFAULTS[action];
+        bindings[action] = customBindings.has(nextBinding) ? '' : nextBinding;
+      }
+      farmShortcutBindings = bindings;
+      if (migrations.length) {
+        try { await fs.writeFile(farmShortcutStorePath, JSON.stringify(bindings, null, 2)); }
+        catch (error) { console.warn('[App Lumivara] Migrated Farm shortcuts could not be saved:', error.message); }
+      }
+    }
+  } catch (error) { if (error.code !== 'ENOENT') console.warn('[App Lumivara] Farm shortcuts could not be read'); }
   dashboardStorePath = path.join(app.getPath('userData'), 'dashboard-deaths.json');
+  pkStorePath = path.join(app.getPath('userData'), 'pk-watch.json');
+  try {
+    const savedPk = JSON.parse(await fs.readFile(pkStorePath, 'utf8'));
+    pkLedger = Array.isArray(savedPk.entries) ? savedPk.entries.filter((row) => row && typeof row.key === 'string' && typeof row.name === 'string').slice(0, 1000) : [];
+    if (savedPk.latches && typeof savedPk.latches === 'object') for (const [key, value] of Object.entries(savedPk.latches)) if (value === true || value?.dead === true) pkLatches.set(key, value === true ? { dead: true, counted: true } : value);
+  } catch (error) { if (error.code !== 'ENOENT') console.warn('[App Lumivara] PK records could not be read'); }
+  telegramSettingsPath = path.join(app.getPath('userData'), 'telegram-settings.json');
+  try {
+    const savedTelegram = JSON.parse(await fs.readFile(telegramSettingsPath, 'utf8'));
+    if (savedTelegram && typeof savedTelegram === 'object') telegramSettings = {
+      botToken: typeof savedTelegram.botToken === 'string' ? savedTelegram.botToken : '',
+      chatId: typeof savedTelegram.chatId === 'string' ? savedTelegram.chatId : '',
+      inventoryFull: savedTelegram.inventoryFull === true, characterDeath: savedTelegram.characterDeath === true,
+    };
+  } catch (error) { if (error.code !== 'ENOENT') console.warn('[App Lumivara] Telegram settings could not be read'); }
   try {
     const savedDeaths = JSON.parse(await fs.readFile(dashboardStorePath, 'utf8'));
     if (savedDeaths && typeof savedDeaths === 'object' && !Array.isArray(savedDeaths)) {
@@ -919,7 +1726,8 @@ async function runAccountEntryForProfile(profile, generation) {
   const result = await runAccountEntryFlow({
     readState,
     lastManualCharacterIndex: Number.isSafeInteger(profile.lastManualCharacterIndex) ? profile.lastManualCharacterIndex : null,
-    canSelectCharacter: () => !['enabled', 'stopping'].some((key) => buffControllers.get(profile.id)?.snapshot()?.[key]),
+    canSelectCharacter: () => !worldBossTransactions.has(profile.id) && !worldBossPreparations.has(profile.id)
+      && !['enabled', 'stopping'].some((key) => buffControllers.get(profile.id)?.snapshot()?.[key]),
     isCurrent,
     timeoutMs: 90_000,
     loginTimeoutMs: 30_000,
@@ -972,7 +1780,7 @@ async function probeGamePage(profile, view) {
     if ((pageGenerations.get(profile.id) || 0) !== generation) return null;
     const gameState = response.bridgeInstalled && response.socketOpen && response.characterAvailable
       ? 'ready' : response.bridgeInstalled ? 'probing' : 'unavailable';
-    ensureAutoControlController(profile).setReady(gameState === 'ready' && response.gameReady === true && response.selectorVisible !== true);
+    ensureAutoControlController(profile).setReady(gameState === 'ready' && response.gameReady === true && response.selectorVisible !== true && !worldBossTransactions.has(profile.id));
     const readiness = accountReadiness.get(profile.id) || {
       accountId: profile.id, page: { state: 'loaded', at: new Date().toISOString() },
     };
@@ -1017,9 +1825,11 @@ async function probeGamePage(profile, view) {
 }
 
 function makeGameView(profile) {
+  ensureWorldBossController(profile);
   const accountSession = session.fromPartition(partitionFor(profile));
   const view = new WebContentsView({
     webPreferences: {
+      preload: path.join(__dirname, 'game-shortcuts-preload.cjs'),
       partition: partitionFor(profile),
       contextIsolation: true,
       nodeIntegration: false,
@@ -1027,6 +1837,7 @@ function makeGameView(profile) {
       backgroundThrottling: false,
     },
   });
+  watchForDrawerOutsideClicks(view.webContents);
   const initialBounds = windowRef?.getContentBounds?.() || { width: 1200, height: 800 };
   view.setBounds({ x: 0, y: 0, width: Math.max(MIN_VIEW_WIDTH, initialBounds.width), height: Math.max(MIN_VIEW_HEIGHT, initialBounds.height) });
   view.setVisible(false);
@@ -1058,14 +1869,18 @@ function makeGameView(profile) {
   });
 
   view.webContents.on('will-navigate', (event, url) => {
-    if (classifyGameNavigation(url, isAllowedGameUrl, isAllowedAuthUrl) === 'blocked') {
+    const classification = classifyGameNavigation(url, isAllowedGameUrl, isAllowedAuthUrl);
+    if (classification === 'blocked') {
       event.preventDefault();
       recordEvent(profile, 'warning', 'บล็อกการนำทางไปยังเว็บที่ไม่อนุญาต');
-    }
+    } else if (classification !== 'game') view.webContents.send('accounts:farm-shortcut-bindings', {});
   });
 
   view.webContents.on('did-start-loading', () => {
+    view.webContents.send('accounts:farm-shortcut-bindings', {});
     pageGenerations.set(profile.id, (pageGenerations.get(profile.id) || 0) + 1);
+    void releasePkAccess(profile.id);
+    pkRuntime.delete(profile.id);
     ensureAutoControlController(profile).setReady(false);
     farmMinimapFrames.delete(profile.id);
     farmEffectsControllers.get(profile.id)?.pageUnavailable();
@@ -1078,6 +1893,7 @@ function makeGameView(profile) {
   view.webContents.on('did-finish-load', () => {
     const url = view.webContents.getURL();
     if (isAllowedGameUrl(url)) {
+      view.webContents.send('accounts:farm-shortcut-bindings', { ...farmShortcutBindings, __gamePage: true });
       setAccountReadiness(profile, 'loaded', 'unknown', 'game-client-not-yet-confirmed');
       reportProfileState(profile, 'page-loaded', 'โหลดเอกสารหน้าเกมเสร็จ; สถานะเกมยังไม่ยืนยัน');
       void bridgeReady.then(async () => { await ensureFarmEffectsController(profile).pageAvailable(); await probeGamePage(profile, view); });
@@ -1100,7 +1916,11 @@ function makeGameView(profile) {
     reportProfileState(profile, 'crashed', `WebView หยุดทำงาน (${details.reason})`);
   });
   view.webContents.on('destroyed', () => {
+    void releasePkAccess(profile.id);
+    pkRuntime.delete(profile.id);
     autoControlControllers.get(profile.id)?.setReady(false);
+    worldBossControllers.get(profile.id)?.dispose();
+    worldBossControllers.delete(profile.id);
     autoFarmControllers.get(profile.id)?.dispose();
     autoFarmControllers.delete(profile.id);
     void farmEffectsControllers.get(profile.id)?.dispose();
@@ -1129,6 +1949,8 @@ function makeGameView(profile) {
   windowRef.contentView.addChildView(view);
   if (drawerView && !drawerView.webContents.isDestroyed()) windowRef.contentView.addChildView(drawerView);
   gameViews.set(profile.id, view);
+  view.webContents.send('accounts:farm-shortcut-bindings', isAllowedGameUrl(view.webContents.getURL())
+    ? { ...farmShortcutBindings, __gamePage: true } : {});
   ensureAutoControlController(profile);
   accountSession.setPermissionRequestHandler((requestingContents, permission, callback) => {
     callback(permission === 'notifications' && isAllowedGameUrl(requestingContents.getURL()));
@@ -1174,6 +1996,7 @@ function applyViewport(viewport) {
     if (previous) recordEvent(previous, 'info', 'ซ่อนแท็บบัญชี');
     if (next) recordEvent(next, 'info', 'แสดงแท็บบัญชี');
     visibleAccountId = nextVisibleId;
+    if (!dashboardIsOpen && nextVisibleId) dashboardSelectedAccountId = nextVisibleId;
     selectionVersion += 1;
     sendDrawer('drawer:state', drawerSnapshot());
   }
@@ -1183,19 +2006,26 @@ function applyViewport(viewport) {
     if (selected) {
       view.setBounds({ x: Math.round(x), y: Math.round(y), width: Math.round(width), height: Math.round(height) });
     }
-    view.setVisible(selected);
+    view.setVisible(selected && !rendererOverlayOpen);
   }
+  syncBackgroundCanvases();
   updateDrawerBounds();
 }
 
 function updateDrawerBounds() {
   if (!drawerView || drawerView.webContents.isDestroyed()) return;
+  if (pkListOverlayOpen && !rendererOverlayOpen && (!gameViewport || !visibleAccountId) && windowRef) {
+    const { width, height } = windowRef.getContentBounds();
+    drawerView.setBounds(drawerBounds({ x: 0, y: 0, width: Math.max(50, width - 50), height }, drawerExpanded));
+    drawerView.setVisible(true);
+    return;
+  }
   if (!gameViewport || !visibleAccountId) {
     drawerView.setVisible(false);
     return;
   }
   drawerView.setBounds(drawerBounds(gameViewport, drawerExpanded));
-  drawerView.setVisible(true);
+  drawerView.setVisible(!rendererOverlayOpen);
 }
 
 function createDrawerView() {
@@ -1239,6 +2069,7 @@ function createWindow() {
       sandbox: true,
     },
   });
+  watchForDrawerOutsideClicks(windowRef.webContents);
 
   const devUrl = process.env.VITE_DEV_SERVER_URL;
   if (process.env.LUMIVARA_APP_DEV === '1' && devUrl) void windowRef.loadURL(devUrl);
@@ -1273,16 +2104,104 @@ function createWindow() {
   notifyAccounts();
 }
 
+
+let updateInProgress = false;
+ipcMain.handle('app:get-version', () => app.getVersion());
+ipcMain.handle('app:check-update', async (event) => {
+  if (event.sender !== windowRef?.webContents || updateInProgress) return { status: 'busy' };
+  updateInProgress = true;
+  try {
+    const result = await checkForUpdate(app.getVersion());
+    if (result.status === 'current') {
+      await dialog.showMessageBox(windowRef, { type: 'info', message: `ใช้เวอร์ชันล่าสุดแล้ว (${app.getVersion()})`, buttons: ['ตกลง'] });
+      return result;
+    }
+    if (result.status === 'no-asset') {
+      await dialog.showMessageBox(windowRef, { type: 'info', message: `มีเวอร์ชัน ${result.latest} แต่ยังไม่มีไฟล์ Windows ใน Release`, detail: 'ลองใหม่อีกครั้งหลัง GitHub build เสร็จ', buttons: ['ตกลง'] });
+      return result;
+    }
+    if (result.status !== 'available') {
+      await dialog.showMessageBox(windowRef, { type: 'info', message: 'ยังไม่พบเวอร์ชันใหม่', buttons: ['ตกลง'] });
+      return result;
+    }
+    const canInstall = app.isPackaged && process.platform === 'win32';
+    const choice = await dialog.showMessageBox(windowRef, {
+      type: 'question', message: `มีเวอร์ชันใหม่ ${result.latest} (ปัจจุบัน ${app.getVersion()})`,
+      detail: `${result.notes || ''}${canInstall ? '\n\nแอปจะปิดและเปิดใหม่หลังอัปเดต ข้อมูลบัญชีไม่หาย' : '\n\nเวอร์ชันนี้ติดตั้งอัตโนมัติไม่ได้ จะเปิดหน้าดาวน์โหลดแทน'}`.trim(),
+      buttons: [canInstall ? 'อัปเดตเลย' : 'เปิดหน้าดาวน์โหลด', 'ภายหลัง'], defaultId: 0, cancelId: 1,
+    });
+    if (choice.response !== 0) return result;
+    if (!canInstall) { await shell.openExternal(result.url); return result; }
+    const zipPath = path.join(os.tmpdir(), 'lumivara-update', result.asset.name);
+    windowRef?.setProgressBar(0);
+    try {
+      await downloadAsset(result.asset, zipPath, (fraction) => windowRef?.setProgressBar(fraction));
+    } finally {
+      windowRef?.setProgressBar(-1);
+    }
+    const appDir = path.dirname(process.execPath);
+    const scriptPath = path.join(os.tmpdir(), 'lumivara-update', 'apply-update.ps1');
+    await fs.writeFile(scriptPath, `\ufeff${buildWindowsUpdateScript({ pid: process.pid, zipPath, appDir, exeName: path.basename(process.execPath), stagingDir: path.join(os.tmpdir(), 'lumivara-update', 'staging') })}`, 'utf8');
+    spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', scriptPath], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+    app.quit();
+    return result;
+  } catch (error) {
+    await dialog.showMessageBox(windowRef, { type: 'error', message: 'อัปเดตไม่สำเร็จ', detail: String(error?.message || error), buttons: ['ตกลง'] });
+    return { status: 'error' };
+  } finally {
+    updateInProgress = false;
+  }
+});
+
 ipcMain.handle('accounts:list', () => profiles.map(publicProfile));
+ipcMain.on('accounts:renderer-overlay', (event, open) => {
+  if (event.sender !== windowRef?.webContents) return;
+  rendererOverlayOpen = open === true;
+  for (const [id, view] of gameViews) if (!view.webContents.isDestroyed()) view.setVisible(!rendererOverlayOpen && id === visibleAccountId);
+  syncBackgroundCanvases();
+  updateDrawerBounds();
+});
+ipcMain.handle('telegram:get-settings', (event) => event.sender === windowRef?.webContents ? publicTelegramSettings() : null);
+ipcMain.handle('telegram:save-settings', async (event, raw = {}) => {
+  if (event.sender !== windowRef?.webContents) return { success: false, message: 'คำขอไม่ถูกต้อง' };
+  const next = {
+    botToken: typeof raw.botToken === 'string' ? raw.botToken.trim().slice(0, 180) : telegramSettings.botToken,
+    chatId: typeof raw.chatId === 'string' ? raw.chatId.trim().slice(0, 100) : telegramSettings.chatId,
+    inventoryFull: raw.inventoryFull === true, characterDeath: raw.characterDeath === true,
+  };
+  if (!next.botToken && next.chatId || next.botToken && !next.chatId) return { success: false, message: 'กรอก Bot Token และ Chat ID ให้ครบ' };
+  const tempPath = `${telegramSettingsPath}.tmp`;
+  try {
+    await fs.writeFile(tempPath, JSON.stringify(next), { encoding: 'utf8', mode: 0o600 });
+    await fs.rename(tempPath, telegramSettingsPath);
+    const credentialsChanged = telegramSettings.botToken !== next.botToken || telegramSettings.chatId !== next.chatId;
+    const inventoryChanged = telegramSettings.inventoryFull !== next.inventoryFull;
+    const deathChanged = telegramSettings.characterDeath !== next.characterDeath;
+    telegramSettings = next;
+    if (credentialsChanged) telegramTransitions.clear();
+    else for (const state of telegramTransitions.values()) {
+      if (inventoryChanged) state.storageFull = false;
+      if (deathChanged) state.dead = false;
+    }
+    return { success: true, settings: publicTelegramSettings() };
+  } catch { return { success: false, message: 'บันทึกการตั้งค่า Telegram ไม่สำเร็จ' }; }
+});
+ipcMain.handle('telegram:test', async (event) => {
+  if (event.sender !== windowRef?.webContents) return { success: false, message: 'คำขอไม่ถูกต้อง' };
+  if (!telegramSettings.botToken || !telegramSettings.chatId) return { success: false, message: 'กรอก Bot Token และ Chat ID ก่อน' };
+  return await sendTelegramMessage('✅ ทดสอบการแจ้งเตือน App Lumivara สำเร็จ')
+    ? { success: true, message: 'ส่งข้อความทดสอบแล้ว' } : { success: false, message: 'ส่งข้อความไม่สำเร็จ ตรวจสอบ Bot Token, Chat ID และการเชื่อมต่อ' };
+});
 ipcMain.handle('accounts:dashboard-maintenance', (event) => {
   if (event.sender !== windowRef?.webContents) return [];
   return [...dashboardMaintenanceStates.values()];
 });
-ipcMain.handle('accounts:set-game-auto', async (event, accountId, enabled) => {
-  if (event.sender !== windowRef?.webContents) return { success: false, reason: 'unauthorized-dashboard-command' };
+async function applyGameAutoPreference(profile, enabled) {
+  const accountId = profile.id;
   if (typeof enabled !== 'boolean') return { success: false, reason: 'invalid-auto-preference' };
-  const profile = profiles.find((item) => item.id === accountId);
-  if (!profile) return { success: false, reason: 'account-unavailable' };
+  if (autoControlToggleInFlight.has(accountId)) return { success: false, reason: 'game-auto-toggle-in-progress', enabled: gameAutoDesired(profile) };
+  autoControlToggleInFlight.add(accountId);
+  try {
   const generation = (autoControlToggleGenerations.get(accountId) || 0) + 1;
   autoControlToggleGenerations.set(accountId, generation);
   const previous = gameAutoDesired(profile);
@@ -1309,35 +2228,254 @@ ipcMain.handle('accounts:set-game-auto', async (event, accountId, enabled) => {
     }
     return { success: false, reason: 'preference-save-failed', message: error.message || 'Could not save Auto preference' };
   }
+  } finally { autoControlToggleInFlight.delete(accountId); }
+}
+ipcMain.handle('accounts:set-game-auto', async (event, accountId, enabled) => {
+  if (event.sender !== windowRef?.webContents) return { success: false, reason: 'unauthorized-dashboard-command' };
+  const profile = profiles.find((item) => item.id === accountId);
+  if (!profile) return { success: false, reason: 'account-unavailable' };
+  return applyGameAutoPreference(profile, enabled);
+});
+ipcMain.handle('accounts:set-world-boss', async (event, accountId, enabled) => {
+  if (event.sender !== windowRef?.webContents) return { success: false, reason: 'unauthorized-dashboard-command' };
+  if (typeof enabled !== 'boolean') return { success: false, reason: 'invalid-world-boss-preference' };
+  const profile = profiles.find((item) => item.id === accountId);
+  if (!profile) return { success: false, reason: 'account-unavailable' };
+  if (dashboardFarmCommandInFlight.has(accountId)) return { success: false, reason: 'dashboard-command-in-progress' };
+  return setWorldBossEnabled(profile, enabled);
+});
+ipcMain.handle('accounts:dashboard-farm-meter-reset', async (event, accountId) => {
+  if (event.sender !== windowRef?.webContents) return { accountId, success: false, reason: 'unauthorized-dashboard-command' };
+  if (typeof accountId !== 'string' || !accountId) return { accountId, success: false, reason: 'account-unavailable' };
+  const profile = profiles.find((item) => item.id === accountId);
+  const view = gameViews.get(accountId);
+  if (!profile || !view || view.webContents.isDestroyed() || view.webContents.isLoading()
+    || !isAllowedGameUrl(view.webContents.getURL())) return { accountId, success: false, reason: 'game-page-not-ready' };
+  if (dashboardFarmMeterResetInFlight.has(accountId)) return { accountId, success: false, reason: 'farm-meter-reset-in-progress' };
+  dashboardFarmMeterResetInFlight.add(accountId);
+  try {
+    await ensurePageBridge(profile, view.webContents);
+    const result = await evaluateBridgeRequest(view.webContents.debugger, { requestId: randomUUID(), action: 'resetFarmMeter' }, 5000);
+    if (result?.success && result.state) {
+      const current = dashboardData.get(accountId);
+      if (current) {
+        const data = normalizeDashboardData({ ...current, farmMeter: result.state, sampledAt: new Date().toISOString() });
+        if (data) {
+          dashboardData.set(accountId, data);
+          send('accounts:dashboard', dashboardAccountSnapshot(profile, { data }));
+        }
+      }
+    }
+    return { accountId, ...result };
+  } catch (error) {
+    return { accountId, success: false, reason: error?.message || 'farm-meter-reset-failed' };
+  } finally {
+    dashboardFarmMeterResetInFlight.delete(accountId);
+    void pollDashboardProfile(profile);
+  }
+});
+ipcMain.handle('accounts:dashboard-farm-preset', async (event, accountId, presetId) => {
+  if (!windowRef || event.sender !== windowRef.webContents) return { success: false, reason: 'unauthorized-dashboard-command' };
+  if (typeof accountId !== 'string' || typeof presetId !== 'string') return { success: false, reason: 'invalid-farm-preset-selection' };
+  const profile = profiles.find((item) => item.id === accountId);
+  if (!profile) return { success: false, reason: 'account-unavailable' };
+  if (presetId && !sharedFarmPresets.some((item) => item.id === presetId)) return { success: false, reason: 'farm-preset-not-found' };
+  const previousPresetId = profile.dashboardFarmPresetId || '';
+  const generation = (dashboardFarmPresetSaveGenerations.get(accountId) || 0) + 1;
+  dashboardFarmPresetSaveGenerations.set(accountId, generation);
+  if (presetId) profile.dashboardFarmPresetId = presetId;
+  else delete profile.dashboardFarmPresetId;
+  try {
+    await saveProfiles();
+    send('accounts:dashboard', dashboardAccountSnapshot(profile));
+    return { success: true, dashboardFarmPresetId: presetId };
+  } catch (error) {
+    if (dashboardFarmPresetSaveGenerations.get(accountId) === generation && (profile.dashboardFarmPresetId || '') === presetId) {
+      if (previousPresetId) profile.dashboardFarmPresetId = previousPresetId;
+      else delete profile.dashboardFarmPresetId;
+    }
+    send('accounts:dashboard', dashboardAccountSnapshot(profile));
+    return { success: false, reason: 'farm-preset-selection-save-failed', message: error.message || 'Could not save farm preset selection', dashboardFarmPresetId: profile.dashboardFarmPresetId || '' };
+  }
+});
+ipcMain.handle('accounts:farm-shortcuts:get', (event) => {
+  if (event.sender !== drawerView?.webContents && event.sender !== windowRef?.webContents) return { success: false, reason: 'unauthorized-farm-shortcuts' };
+  return { success: true, bindings: { ...farmShortcutBindings } };
+});
+ipcMain.handle('accounts:farm-shortcuts:save', async (event, rawBindings) => {
+  if (event.sender !== drawerView?.webContents && event.sender !== windowRef?.webContents) return { success: false, reason: 'unauthorized-farm-shortcuts' };
+  if (!rawBindings || typeof rawBindings !== 'object' || Array.isArray(rawBindings)) return { success: false, reason: 'invalid-farm-shortcuts' };
+  const bindings = Object.fromEntries(Object.keys(FARM_SHORTCUT_DEFAULTS).map((action) => {
+    const value = rawBindings[action];
+    const valid = typeof value === 'string' && (/^(?:Ctrl\+[A-Z\[\]])$/.test(value) || (action === 'toggleGameAuto' && /^[A-Z]$/.test(value)));
+    return [action, value === '' ? '' : valid ? value : null];
+  }));
+  if (Object.values(bindings).some((value) => value === null)) return { success: false, reason: 'invalid-farm-shortcut-binding' };
+  const assigned = Object.values(bindings).filter(Boolean);
+  if (new Set(assigned).size !== assigned.length) return { success: false, reason: 'duplicate-farm-shortcut-binding' };
+  const previous = farmShortcutBindings;
+  farmShortcutBindings = bindings;
+  try {
+    await fs.writeFile(farmShortcutStorePath, JSON.stringify(bindings, null, 2));
+    publishFarmShortcutBindings();
+    return { success: true, bindings: { ...bindings } };
+  } catch (error) {
+    farmShortcutBindings = previous;
+    return { success: false, reason: error.message || 'farm-shortcuts-save-failed' };
+  }
+});
+ipcMain.on('accounts:farm-shortcut:key', (event, action) => {
+  const entry = [...gameViews.entries()].find(([, view]) => view.webContents === event.sender);
+  if (!entry || entry[0] !== visibleAccountId || rendererOverlayOpen || !event.sender.isFocused()
+    || !isAllowedGameUrl(event.sender.getURL())) return;
+  if (!['previousChannel', 'nextChannel', 'toggleDash', 'openCharacter', 'toggleCanvas', 'commandPreset', 'savePoint', 'toggleScreenSaver', 'toggleGameAuto', 'unlockSaveMode'].includes(action)) return;
+  const accountId = entry[0];
+  const profile = profiles.find((item) => item.id === accountId);
+  if (!profile) return;
+  if (action === 'unlockSaveMode') {
+    const view = entry[1];
+    if (saveModeShortcutUnlockInFlight.has(accountId)) return;
+    saveModeShortcutUnlockInFlight.add(accountId);
+    const isSelectedAndFocused = () => visibleAccountId === accountId && gameViews.get(accountId) === view
+      && !view.webContents.isDestroyed() && view.webContents.isFocused() && !rendererOverlayOpen
+      && isAllowedGameUrl(view.webContents.getURL());
+    void (async () => {
+      if (!isSelectedAndFocused() || !pageBridgeLifecycles.has(accountId) || !view.webContents.debugger.isAttached()) {
+        return { success: false, reason: 'selected-game-not-ready' };
+      }
+      const before = await evaluateBridgeRequest(view.webContents.debugger, { requestId: randomUUID(), action: 'dashboardAccessState' }, 5000);
+      if (!isSelectedAndFocused()) return { success: false, reason: 'selected-account-changed' };
+      if (!before?.success || before.state?.screenSaver !== true) return { success: false, reason: 'save-mode-not-active' };
+      const dragged = await unlockScreenSaverWithDebugger(profile, isSelectedAndFocused);
+      if (!dragged.success) return dragged;
+      const deadline = Date.now() + 5000;
+      let stableSamples = 0;
+      while (Date.now() < deadline) {
+        if (!isSelectedAndFocused()) return { success: false, reason: 'selected-account-changed' };
+        const read = await evaluateBridgeRequest(view.webContents.debugger, { requestId: randomUUID(), action: 'dashboardAccessState' }, 5000);
+        if (!isSelectedAndFocused()) return { success: false, reason: 'selected-account-changed' };
+        stableSamples = read?.success && read.state?.screenSaver === false ? stableSamples + 1 : 0;
+        if (stableSamples >= 2) return { success: true, reason: 'save-mode-unlocked-and-confirmed' };
+        await new Promise((resolve) => setTimeout(resolve, 150));
+      }
+      return { success: false, reason: 'save-mode-unlock-readback-failed' };
+    })().then((result) => {
+      recordEvent(profile, result.success ? 'info' : 'warning', `Farm shortcut: unlockSaveMode · ${result.reason || 'unlock-failed'}`);
+    }).catch((error) => {
+      recordEvent(profile, 'warning', `Farm shortcut: unlockSaveMode · ${error.message || 'unlock-failed'}`);
+    }).finally(() => saveModeShortcutUnlockInFlight.delete(accountId));
+    return;
+  }
+  const lastAt = farmShortcutLastAtByAccount.get(accountId) || 0;
+  if (Date.now() - lastAt < 500) return;
+  farmShortcutLastAtByAccount.set(accountId, Date.now());
+  if (action === 'toggleGameAuto') {
+    void applyGameAutoPreference(profile, !gameAutoDesired(profile)).then((result) => {
+      recordEvent(profile, result.success ? 'info' : 'warning', `Farm shortcut: toggleGameAuto · ${result.reason || 'auto-toggle-failed'}`);
+    }).catch((error) => {
+      recordEvent(profile, 'warning', `Farm shortcut: toggleGameAuto · ${error.message || 'auto-toggle-failed'}`);
+    });
+    return;
+  }
+  if (action === 'commandPreset' && !profile.dashboardFarmPresetId) {
+    recordEvent(profile, 'warning', 'Farm shortcut: select a dashboard Farm preset before using Ctrl+P');
+    return;
+  }
+  if (!windowRef || windowRef.webContents.isDestroyed()) return;
+  windowRef.webContents.send('accounts:farm-shortcut', { accountId, action, presetId: profile.dashboardFarmPresetId || '' });
+});
+ipcMain.handle('accounts:farm-shortcut', async (event, accountId, action) => {
+  if (event.sender !== windowRef?.webContents || accountId !== visibleAccountId) return { success: false, reason: 'farm-shortcut-account-not-visible' };
+  if (!['previousChannel', 'nextChannel', 'toggleDash', 'openCharacter', 'toggleCanvas', 'savePoint', 'toggleScreenSaver'].includes(action)) return { success: false, reason: 'unsupported-farm-shortcut' };
+  const profile = profiles.find((item) => item.id === accountId);
+  const view = gameViews.get(accountId);
+  if (!profile || !view || view.webContents.isDestroyed() || !isAllowedGameUrl(view.webContents.getURL())) return { success: false, reason: 'game-page-unavailable' };
+  if (farmShortcutActionsInFlight.has(accountId)) return { success: false, reason: 'farm-shortcut-in-progress' };
+  farmShortcutActionsInFlight.add(accountId);
+  try {
+    let result;
+    if (action === 'savePoint') {
+      if (worldBossTransactions.has(accountId) || worldBossPreparations.has(accountId)) result = { success: false, reason: 'world-boss-transaction-active' };
+      else if (!pageBridgeLifecycles.has(accountId) || !view.webContents.debugger.isAttached()) result = { success: false, reason: 'bridge-unavailable' };
+      else {
+        const generation = pageGenerations.get(accountId) || 0;
+        const read = await evaluateBridgeRequest(view.webContents.debugger, { requestId: randomUUID(), action: 'readFarmPoint' });
+        if ((pageGenerations.get(accountId) || 0) !== generation) result = { success: false, reason: 'page-changed-during-command' };
+        else if (!read.success) result = read;
+        else {
+          const point = await normalizeFarmPoint(read.point, 'game-read');
+          profile.automation = { ...(profile.automation || {}), farmPoint: point };
+          await saveProfiles();
+          await autoFarmControllers.get(accountId)?.update(point, profile.automation?.farmConfig || {});
+          sendDrawer('drawer:automation', emptyAutomationSnapshot(accountId, profile));
+          result = { success: true, reason: 'saved-observed-game-location', farmPoint: point };
+        }
+      }
+    } else if (action === 'toggleDash' || action === 'toggleCanvas') {
+      const config = { ...(profile.automation?.farmConfig || {}) };
+      const key = action === 'toggleDash' ? 'dashEnabled' : 'canvasDisabled';
+      config[key] = config[key] !== true;
+      profile.automation = { ...(profile.automation || {}), farmConfig: config };
+      await saveProfiles();
+      await ensureFarmEffectsController(profile).configure(config);
+      autoFarmControllers.get(accountId)?.updateConfig(config);
+      sendDrawer('drawer:automation', emptyAutomationSnapshot(accountId, profile));
+      result = { success: true, reason: `${key}-${config[key] ? 'enabled' : 'disabled'}`, enabled: config[key] };
+    } else {
+      if (!pageBridgeLifecycles.has(accountId) || !view.webContents.debugger.isAttached()) result = { success: false, reason: 'bridge-unavailable' };
+      else {
+        const request = action === 'previousChannel' || action === 'nextChannel'
+          ? { action: 'farmShortcutAdjacentChannel', direction: action === 'previousChannel' ? -1 : 1 }
+          : { action: 'farmToggleControl', name: action === 'openCharacter' ? 'character-selector' : 'screen-saver' };
+        result = await evaluateBridgeRequest(view.webContents.debugger, { requestId: randomUUID(), ...request }, 20000);
+      }
+    }
+    if (result?.success) recordEvent(profile, 'info', `Farm shortcut: ${action} · ${result.reason || 'completed'}`);
+    else recordEvent(profile, 'warning', `Farm shortcut: ${action} · ${result?.reason || 'action-failed'}`);
+    return { accountId, action, ...result };
+  } catch (error) {
+    recordEvent(profile, 'warning', `Farm shortcut: ${action} · ${error.message || 'action-failed'}`);
+    return { accountId, action, success: false, reason: error.message || 'farm-shortcut-failed' };
+  } finally { farmShortcutActionsInFlight.delete(accountId); }
 });
 ipcMain.on('accounts:dashboard-mode', (event, payload = {}) => {
   if (event.sender !== windowRef?.webContents) return;
   const show = payload.show === true;
   const selectedId = profiles.some((profile) => profile.id === payload.selectedAccountId) ? payload.selectedAccountId : null;
+  const previousSelected = dashboardSelectedAccountId;
   dashboardIsOpen = show;
+  dashboardSelectedAccountId = selectedId;
+  syncBackgroundCanvases();
   if (show) {
-    dashboardSelectedAccountId = selectedId;
     for (const profile of profiles) {
       dashboardManagedSavers.add(profile.id);
       dashboardMaintenanceDesiredSave.set(profile.id, true);
-      dashboardMaintenance?.request(profile.id, 'mode-sync');
     }
+    void Promise.all(profiles.filter((profile) => !pkRuntime.get(profile.id)?.safeReturnTxn)
+      .map((profile) => releasePkAccess(profile.id))).then(() => {
+      for (const profile of profiles) dashboardMaintenance?.request(profile.id, 'mode-sync');
+    });
   } else {
-    const previousSelected = dashboardSelectedAccountId;
-    dashboardSelectedAccountId = selectedId;
     for (const id of dashboardManagedSavers) {
       const desired = id !== selectedId;
       dashboardMaintenanceDesiredSave.set(id, desired);
-      dashboardMaintenance?.request(id, 'mode-sync');
+      if (id !== selectedId) dashboardMaintenance?.request(id, 'mode-sync');
     }
     if (previousSelected && previousSelected !== selectedId) {
       dashboardMaintenanceDesiredSave.set(previousSelected, true);
-      dashboardMaintenance?.request(previousSelected, 'mode-sync');
+      if (previousSelected !== selectedId) dashboardMaintenance?.request(previousSelected, 'mode-sync');
     }
     if (selectedId) {
       dashboardMaintenanceDesiredSave.set(selectedId, false);
       dashboardManagedSavers.add(selectedId);
-      dashboardMaintenance?.request(selectedId, 'mode-sync');
+      const selectedProfile = profiles.find((profile) => profile.id === selectedId);
+      const pkSafeReturnRunning = Boolean(pkRuntime.get(selectedId)?.safeReturnTxn);
+      const accessRelease = pkSafeReturnRunning ? Promise.resolve({ success: true, reason: 'pk-safe-return-continues-in-background' })
+        : releasePkAccess(selectedId);
+      void accessRelease.then(() => {
+        dashboardMaintenance?.request(selectedId, 'mode-sync');
+        return unlockSelectedAccount(selectedProfile);
+      });
     }
   }
 });
@@ -1348,6 +2486,9 @@ ipcMain.handle('accounts:diagnostics', () => ({
   infos: profiles.map((profile) => accountInfos.get(profile.id)).filter(Boolean),
   dashboard: profiles.map((profile) => ({ accountId: profile.id, data: dashboardData.get(profile.id) || null,
     deaths: dashboardDeaths.get(profile.id) || updateDeathRecord(null, null), farmPoint: profile.automation?.farmPoint || null, farmPresets: sharedFarmPresets,
+    dashboardFarmPresetId: profile.dashboardFarmPresetId || '',
+    worldBossConfig: { enabled: false, ...(profile.automation?.worldBossConfig || {}) },
+    worldBoss: worldBossControllers.get(profile.id)?.snapshot() || { enabled: profile.automation?.worldBossConfig?.enabled === true, phase: 'OFF', error: '' },
     gameAuto: { desired: gameAutoDesired(profile), ...(autoControlControllers.get(profile.id)?.snapshot() || { actual: null, phase: 'WAITING_FOR_GAME', error: '' }) },
     gameAccess: dashboardAccessStates.get(profile.id) || { phase: 'idle', error: '' },
     error: dashboardErrors.get(profile.id) || null,
@@ -1360,6 +2501,86 @@ ipcMain.handle('accounts:diagnostics', () => ({
 ipcMain.handle('drawer:get-state', (event) => {
   if (event.sender !== drawerView?.webContents) return { accountId: null, name: '', events: [] };
   return drawerSnapshot();
+});
+ipcMain.handle('pk:open-list', (event) => {
+  if (event.sender !== windowRef?.webContents) return false;
+  pkListOverlayOpen = true; drawerExpanded = true;
+  sendDrawer('drawer:state', drawerSnapshot());
+  sendDrawer('drawer:open-panel', 'pk-list');
+  updateDrawerBounds();
+  return true;
+});
+ipcMain.on('drawer:set-shared-list-open', (event, open) => {
+  if (event.sender !== drawerView?.webContents) return;
+  pkListOverlayOpen = open === true;
+  sendDrawer('drawer:state', drawerSnapshot());
+  updateDrawerBounds();
+});
+ipcMain.handle('pk:get-state', async (event, accountId) => {
+  if (event.sender !== drawerView?.webContents) return null;
+  if (!pkListOverlayOpen) assertDrawerAccountRequest(event, accountId);
+  else if (accountId !== null && accountId !== undefined && !profiles.some((item) => item.id === accountId)) return null;
+  const profile = profiles.find((item) => item.id === accountId); const view = gameViews.get(accountId);
+  let slots = []; let rawSlots = []; let liveClassName = ''; let liveScreenSaver = null; let livePkState = null; let classReadAt = null;
+  if (view && !view.webContents.isDestroyed() && !view.webContents.isLoading() && isAllowedGameUrl(view.webContents.getURL()) && view.webContents.debugger.isAttached()) {
+    try { const result = await evaluateBridgeRequest(view.webContents.debugger, { requestId: randomUUID(), action: 'pkState' }, 5000); if (result.success) { livePkState = result.state; rawSlots = result.state.rawSlots || []; slots = rawSlots.length ? rawSlots : result.state.slots; liveClassName = result.state.className || ''; liveScreenSaver = result.state.screenSaver; classReadAt = new Date().toISOString(); rememberPkJobs(accountId, result.state); } } catch {}
+  }
+  const sample = dashboardData.get(accountId) || null;
+  const storedRuntime = pkRuntime.get(accountId) || null;
+  const runtime = storedRuntime ? { ...storedRuntime,
+    safeReturnTxn: storedRuntime.safeReturnTxn ? { phase: storedRuntime.safeReturnTxn.phase,
+      startedAt: storedRuntime.safeReturnTxn.startedAt, readyAt: storedRuntime.safeReturnTxn.readyAt,
+      deadline: storedRuntime.safeReturnTxn.deadline, packetAt: storedRuntime.safeReturnTxn.packetAt,
+      screenSaverBefore: storedRuntime.safeReturnTxn.screenSaverBefore } : null } : null;
+  const storedSettings = profile?.automation?.pkWatch || {};
+  const settings = { enabled: storedSettings.enabled === true, threatClassId: storedSettings.threatClassId || '', safeClassId: storedSettings.safeClassId || '', legacyClassKeys: Boolean((storedSettings.threatKey || storedSettings.safeKey) && !(storedSettings.threatClassId || storedSettings.safeClassId)) };
+  const jobs = livePkState?.jobMenuPresent ? livePkState.jobs : cachedPkJobs(accountId, livePkState?.characterName);
+  return { settings, jobs, jobCatalogAvailable: jobs.length > 0, slots,
+    diagnostics: sample ? { screenSaver: liveScreenSaver ?? sample.screenSaver, screenSaverObservedAt: liveScreenSaver === null ? sample.sampledAt : classReadAt,
+      foePanelPresent: sample.foePanelPresent, foeListPresent: sample.foeListPresent,
+      foePanelVisible: sample.foePanelVisible, foeListVisible: sample.foeListVisible, foesAvailable: sample.foesAvailable,
+      lifeState: livePkState?.lifeState || sample.lifeState, selectorVisible: livePkState?.selectorVisible ?? sample.characterSelectorVisible,
+      pkClassControlsPresent: sample.pkClassControlsPresent, pkReady: livePkState?.ready ?? null, pkReadyReason: livePkState?.readyReason || '',
+      nearbyFoes: sample.nearbyFoes, sampledAt: sample.sampledAt, foeDomChangedAt: sample.foeDomChangedAt,
+      className: liveClassName || sample.className || '', classId: livePkState?.classId || '', classReadAt: classReadAt || sample.sampledAt,
+      classSource: liveClassName ? 'bridge-read' : 'dashboard-DOM-sample', selectedSlots: rawSlots.filter((slot) => slot.current).map((slot) => slot.key), rawSlots }
+      : { screenSaver: null, foePanelPresent: false, foeListPresent: false, foePanelVisible: false, foeListVisible: false,
+        foesAvailable: false, lifeState: livePkState?.lifeState || 'unknown', selectorVisible: livePkState?.selectorVisible ?? false,
+        pkClassControlsPresent: rawSlots.length > 0, pkReady: livePkState?.ready ?? null, pkReadyReason: livePkState?.readyReason || '',
+        nearbyFoes: [], sampledAt: null, foeDomChangedAt: null, className: liveClassName, classId: livePkState?.classId || '', selectedSlots: rawSlots.filter((slot) => slot.current).map((slot) => slot.key), rawSlots },
+    entries: pkLedger.map(({ key, name, kills, watched, manual }) => ({ key, name, kills, watched, manual })), runtime };
+});
+ipcMain.handle('pk:save-settings', async (event, accountId, raw = {}) => {
+  assertDrawerAccountRequest(event, accountId); const profile = profiles.find((item) => item.id === accountId); if (!profile) return { success: false };
+  if (raw.enabled === true && ['enabled', 'stopping'].some((key) => buffControllers.get(accountId)?.snapshot()?.[key])) return { success: false, reason: 'buff-controller-active' };
+  const allowed = new Set(['swordman', 'mage', 'archer', 'acolyte', 'merchant', 'thief', 'mamushi', 'nekobaku', 'kensei', 'ironfist', 'king', 'sinister', 'harvestknight']);
+  const existing = profile.automation?.pkWatch || {};
+  const threatClassId = String(raw.threatClassId || (raw.enabled === true ? '' : existing.threatClassId) || '');
+  const safeClassId = String(raw.safeClassId || (raw.enabled === true ? '' : existing.safeClassId) || '');
+  const hasClasses = Boolean(threatClassId && safeClassId);
+  if (raw.enabled === true && (!hasClasses || !allowed.has(threatClassId) || !allowed.has(safeClassId) || threatClassId === safeClassId)) return { success: false, reason: 'pk-classes-required' };
+  if (hasClasses && (!allowed.has(threatClassId) || !allowed.has(safeClassId) || threatClassId === safeClassId)) return { success: false, reason: 'pk-classes-required' };
+  const view = gameViews.get(accountId); let liveState = null;
+  if (hasClasses && view && !view.webContents.isDestroyed() && !view.webContents.isLoading() && isAllowedGameUrl(view.webContents.getURL()) && view.webContents.debugger.isAttached()) {
+    try { const result = await evaluateBridgeRequest(view.webContents.debugger, { requestId: randomUUID(), action: 'pkState' }, 5000); if (result.success) { liveState = result.state; rememberPkJobs(accountId, result.state); } } catch {}
+  }
+  const jobs = liveState?.jobMenuPresent ? liveState.jobs : cachedPkJobs(accountId, liveState?.characterName);
+  if (hasClasses && !jobs.length) return { success: false, reason: 'pk-job-list-unavailable' };
+  if (hasClasses && (!jobs.some((job) => job.classId === threatClassId) || !jobs.some((job) => job.classId === safeClassId))) return { success: false, reason: 'pk-class-unavailable' };
+  profile.automation = { ...(profile.automation || {}), pkWatch: { enabled: raw.enabled === true, threatClassId, safeClassId } };
+  await releasePkAccess(accountId); pkRuntime.delete(accountId); await saveProfiles(); return { success: true };
+});
+ipcMain.handle('pk:add', async (event, raw = '') => {
+  if (event.sender !== drawerView?.webContents) throw new Error('คำสั่งไม่ถูกต้อง');
+  const name = String(raw).trim().slice(0, 48); if (!name) return { success: false };
+  const key = name.toLocaleLowerCase(); let row = pkLedger.find((item) => item.key === key);
+  if (row) { row.manual = true; row.watched = true; }
+  else { row = { key, name, kills: 0, watched: true, manual: true }; pkLedger.push(row); }
+  await savePkLedger(); return { success: true };
+});
+ipcMain.handle('pk:delete', async (event, key) => {
+  if (event.sender !== drawerView?.webContents) throw new Error('คำสั่งไม่ถูกต้อง');
+  pkLedger = pkLedger.filter((item) => item.key !== key); await savePkLedger(); return { success: true };
 });
 ipcMain.handle('automation:read-current-location', async (event, accountId) => {
   assertDrawerAccountRequest(event, accountId);
@@ -1435,6 +2656,7 @@ ipcMain.handle('automation:save-current-point', async (event, accountId) => {
   if (!profile || !view || view.webContents.isDestroyed() || !isAllowedGameUrl(view.webContents.getURL())) {
     return { accountId, action: 'saveCurrentFarmPoint', phase: 'probe', success: false, reason: 'game-page-unavailable', timestamp };
   }
+  if (worldBossTransactions.has(accountId) || worldBossPreparations.has(accountId)) return { accountId, action: 'saveCurrentFarmPoint', phase: 'preflight', success: false, reason: 'world-boss-transaction-active', timestamp };
   if (!pageBridgeLifecycles.has(accountId) || !view.webContents.debugger.isAttached()) {
     return { accountId, action: 'saveCurrentFarmPoint', phase: 'probe', success: false, reason: 'bridge-unavailable', timestamp };
   }
@@ -1458,6 +2680,7 @@ ipcMain.handle('automation:save-point', async (event, accountId, rawPoint, targe
   const profile = profiles.find((item) => item.id === accountId);
   const timestamp = new Date().toISOString();
   if (!profile) return { accountId, action: 'saveFarmPoint', phase: 'validate', success: false, reason: 'account-unavailable', timestamp };
+  if (worldBossTransactions.has(accountId) || worldBossPreparations.has(accountId)) return { accountId, action: 'saveFarmPoint', phase: 'preflight', success: false, reason: 'world-boss-transaction-active', timestamp };
   try {
     const point = await normalizeFarmPoint(rawPoint, rawPoint?.source === 'game-read' ? 'game-read' : 'manual');
     const key = target === 'buff' ? 'buffPoint' : 'farmPoint';
@@ -1474,6 +2697,7 @@ ipcMain.handle('automation:settings', async (event, accountId, patch = {}) => {
     assertDrawerAccountRequest(event, accountId);
     const profile = profiles.find((item) => item.id === accountId);
     if (!profile) return { accountId, action: 'saveAutomationSettings', phase: 'validate', success: false, reason: 'account-unavailable', timestamp: new Date().toISOString() };
+    if (worldBossTransactions.has(accountId) || worldBossPreparations.has(accountId)) return { accountId, action: 'saveAutomationSettings', phase: 'preflight', success: false, reason: 'world-boss-transaction-active', timestamp: new Date().toISOString(), ...emptyAutomationSnapshot(accountId, profile) };
     if (dashboardFarmCommandInFlight.has(accountId)) return { accountId, action: 'saveAutomationSettings', phase: 'preflight', success: false, reason: 'dashboard-command-in-progress', timestamp: new Date().toISOString(), ...emptyAutomationSnapshot(accountId, profile) };
     try {
     const nextAutomation = { ...(profile.automation || {}) };
@@ -1525,17 +2749,23 @@ ipcMain.handle('automation:settings', async (event, accountId, patch = {}) => {
       return { accountId, action: 'saveAutomationSettings', phase: 'validate', success: false, reason: error.message || 'settings-invalid', timestamp: new Date().toISOString() };
     }
 });
-ipcMain.handle('accounts:dashboard-farm', async (event, accountId, presetId) => {
+ipcMain.handle('accounts:dashboard-farm', async (event, accountId, presetId, source = '') => {
   const profile = profiles.find((item) => item.id === accountId);
   if (!windowRef || event.sender !== windowRef.webContents) return { accountId, action: 'dashboardFarmCommand', success: false, reason: 'unauthorized-dashboard-command' };
   if (!profile) return { accountId, action: 'dashboardFarmCommand', success: false, reason: 'account-unavailable' };
-  if (!sharedFarmPresets.some((item) => item.id === presetId)) return { accountId, action: 'dashboardFarmCommand', success: false, reason: 'farm-preset-not-found' };
-  if (dashboardFarmPreflightInFlight.has(accountId) || dashboardFarmCommandInFlight.has(accountId)) return { accountId, action: 'dashboardFarmCommand', success: false, reason: 'dashboard-command-in-progress' };
+  const respond = (result) => {
+    if (source === 'farm-shortcut') recordEvent(profile, result.success ? 'info' : 'warning', `Farm shortcut: commandPreset · ${result.reason || (result.success ? 'command-started' : 'command-failed')}`);
+    return result;
+  };
+  if (source === 'farm-shortcut' && (accountId !== visibleAccountId || !profile.dashboardFarmPresetId || presetId !== profile.dashboardFarmPresetId)) return respond({ accountId, action: 'dashboardFarmCommand', success: false, reason: 'dashboard-farm-preset-selection-changed' });
+  if (worldBossTransactions.has(accountId) || worldBossPreparations.has(accountId)) return respond({ accountId, action: 'dashboardFarmCommand', success: false, reason: 'world-boss-transaction-active' });
+  if (!sharedFarmPresets.some((item) => item.id === presetId)) return respond({ accountId, action: 'dashboardFarmCommand', success: false, reason: 'farm-preset-not-found' });
+  if (dashboardFarmPreflightInFlight.has(accountId) || dashboardFarmCommandInFlight.has(accountId)) return respond({ accountId, action: 'dashboardFarmCommand', success: false, reason: 'dashboard-command-in-progress' });
   dashboardFarmPreflightInFlight.add(accountId);
   const access = await acquireDashboardGameAccess(profile, `dashboard-farm:${randomUUID()}`);
   if (!access.success) {
     dashboardFarmPreflightInFlight.delete(accountId);
-    return { accountId, action: 'dashboardFarmCommand', success: false, reason: access.reason || 'game-page-not-ready' };
+    return respond({ accountId, action: 'dashboardFarmCommand', success: false, reason: access.reason || 'game-page-not-ready' });
   }
   const previousDashboardLease = dashboardFarmAccessLeases.get(accountId);
   if (previousDashboardLease) await previousDashboardLease.release();
@@ -1602,13 +2832,18 @@ ipcMain.handle('accounts:dashboard-farm', async (event, accountId, presetId) => 
     if (profile.id === visibleAccountId) sendDrawer('drawer:automation', emptyAutomationSnapshot(profile.id, profile));
   }
   dashboardMaintenance?.reconcile();
-  return { accountId, action: 'dashboardFarmCommand', timestamp: new Date().toISOString(), ...result };
+  return respond({ accountId, action: 'dashboardFarmCommand', timestamp: new Date().toISOString(), ...result });
 });
 ipcMain.handle('automation:toggle', async (event, accountId, feature, enabled, rawConfig = {}) => {
   assertDrawerAccountRequest(event, accountId);
   const profile = profiles.find((item) => item.id === accountId);
   if (!profile) return { accountId, action: 'toggleAutomation', phase: 'validate', success: false, reason: 'account-unavailable', timestamp: new Date().toISOString() };
+  if ((worldBossTransactions.has(accountId) || worldBossPreparations.has(accountId)) && feature !== 'world-boss') return { accountId, action: 'toggleAutomation', phase: 'preflight', success: false, reason: 'world-boss-transaction-active', timestamp: new Date().toISOString(), ...emptyAutomationSnapshot(accountId, profile) };
   if (dashboardFarmCommandInFlight.has(accountId)) return { accountId, action: 'toggleAutomation', phase: 'preflight', success: false, reason: 'dashboard-command-in-progress', timestamp: new Date().toISOString(), ...emptyAutomationSnapshot(accountId, profile) };
+  if (feature === 'world-boss') {
+    const result = await setWorldBossEnabled(profile, enabled === true);
+    return { accountId, action: 'toggleAutomation', phase: enabled ? 'start' : 'stop', timestamp: new Date().toISOString(), ...result, ...emptyAutomationSnapshot(accountId, profile) };
+  }
   if (feature === 'auto-farm') {
     const controller = ensureAutoFarmController(profile);
     if (enabled !== true) {
@@ -1623,6 +2858,7 @@ ipcMain.handle('automation:toggle', async (event, accountId, feature, enabled, r
     return { accountId, action: 'toggleAutomation', phase: 'start', ...started, timestamp: new Date().toISOString(), ...emptyAutomationSnapshot(accountId, profile) };
   }
   if (feature !== 'buff') return { accountId, action: 'toggleAutomation', phase: 'dispatch', success: false, reason: 'unknown-feature', timestamp: new Date().toISOString() };
+  if (enabled === true && profile.automation?.pkWatch?.enabled === true) return { accountId, action: 'toggleAutomation', phase: 'preflight', success: false, reason: 'pk-controller-active', timestamp: new Date().toISOString(), ...emptyAutomationSnapshot(accountId, profile) };
   if (enabled === true) return { accountId, action: 'toggleAutomation', phase: 'preflight', success: false, reason: 'game-auto-policy-managed', timestamp: new Date().toISOString(), ...emptyAutomationSnapshot(accountId, profile) };
   if (enabled === true && dashboardMaintenance?.isRunning(accountId)) return { accountId, action: 'toggleAutomation', phase: 'preflight', success: false, reason: 'dashboard-maintenance-active', timestamp: new Date().toISOString(), ...emptyAutomationSnapshot(accountId, profile) };
   if (enabled === true && ['enabled', 'stopping'].some((key) => autoFarmControllers.get(accountId)?.snapshot()?.[key])) return { accountId, action: 'toggleAutomation', phase: 'preflight', success: false, reason: 'auto-farm-controller-active', timestamp: new Date().toISOString(), ...emptyAutomationSnapshot(accountId, profile) };
@@ -1690,6 +2926,14 @@ ipcMain.handle('accounts:remove', async (_event, accountId) => {
   if (result.response === 0) return false;
   autoControlControllers.get(profile.id)?.dispose();
   autoControlControllers.delete(profile.id);
+  worldBossControllers.get(profile.id)?.dispose();
+  worldBossControllers.delete(profile.id);
+  worldBossTransactions.delete(profile.id);
+  worldBossPreparations.delete(profile.id);
+  worldBossPersistSignatures.delete(profile.id);
+  const bossLease = worldBossAccessLeases.get(profile.id);
+  worldBossAccessLeases.delete(profile.id);
+  if (bossLease) await bossLease.release();
   await autoFarmControllers.get(profile.id)?.stop();
   autoFarmControllers.delete(profile.id);
   await farmEffectsControllers.get(profile.id)?.dispose();
@@ -1716,6 +2960,10 @@ ipcMain.handle('accounts:remove', async (_event, accountId) => {
   dashboardMaintenanceStates.delete(profile.id);
   dashboardMaintenance?.reconcile();
   pageGenerations.delete(profile.id);
+  await releasePkAccess(profile.id);
+  pkRuntime.delete(profile.id);
+  for (const key of pkLatches.keys()) if (key.startsWith(`${profile.id}:`)) pkLatches.delete(key);
+  await savePkLedger();
   if (visibleAccountId === profile.id) visibleAccountId = null;
   await saveProfiles();
   notifyAccounts();
@@ -1814,6 +3062,7 @@ ipcMain.handle('accounts:focus', (event, accountId) => {
 ipcMain.on('drawer:set-expanded', (event, expanded) => {
   if (event.sender !== drawerView?.webContents) return;
   drawerExpanded = expanded === true;
+  if (!drawerExpanded) pkListOverlayOpen = false;
   if (!drawerExpanded) { farmMinimapPreviewAccountId = null; farmMinimapFrames.clear(); }
   updateDrawerBounds();
 });
@@ -1828,10 +3077,22 @@ app.on('activate', () => {
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();
 });
-app.on('before-quit', () => {
+let waitingForPkLeasesBeforeQuit = false;
+app.on('before-quit', (event) => {
+  if (!waitingForPkLeasesBeforeQuit && (pkAccessReleases.size || worldBossAccessLeases.size)) {
+    event.preventDefault();
+    waitingForPkLeasesBeforeQuit = true;
+    void Promise.all([
+      ...[...pkAccessReleases.keys()].map((accountId) => releasePkAccess(accountId)),
+      ...[...worldBossAccessLeases.entries()].map(async ([accountId, lease]) => { worldBossAccessLeases.delete(accountId); await lease.release(); }),
+    ]).finally(() => app.quit());
+    return;
+  }
   dashboardMaintenance?.stop();
   for (const controller of autoFarmControllers.values()) controller.stop();
   autoFarmControllers.clear();
+  for (const controller of worldBossControllers.values()) controller.dispose();
+  worldBossControllers.clear();
   for (const controller of autoControlControllers.values()) controller.dispose();
   autoControlControllers.clear();
   for (const controller of farmEffectsControllers.values()) void controller.dispose();

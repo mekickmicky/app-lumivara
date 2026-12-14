@@ -4,6 +4,10 @@ const classIcons = {
   ironfist: '🥊', wickednecromancer: '💀', theking: '👑',
 };
 
+export function classIconFor(className) {
+  return classIcons[className?.toLowerCase().replace(/\s+/g, '')] || '◈';
+}
+
 function makeVitalMeter(label, field) {
   const meter = document.createElement('span');
   meter.className = 'tab-meter';
@@ -21,15 +25,15 @@ function makeVitalMeter(label, field) {
   track.setAttribute('aria-hidden', 'true');
   const fill = document.createElement('span');
   fill.className = 'tab-meter-fill';
-  track.append(fill);
   const value = document.createElement('span');
   value.className = 'tab-meter-value';
-  value.hidden = field !== 'hp';
-  meter.append(caption, value, track);
+  value.setAttribute('aria-hidden', 'true');
+  track.append(fill, value);
+  meter.append(caption, track);
   return meter;
 }
 
-export function createAccountTabs(tabs, onSelect, onRemove) {
+export function createAccountTabs(tabs, onSelect, onRemove, onToggleAuto) {
   const rows = new Map();
   let profiles = [];
 
@@ -45,14 +49,19 @@ export function createAccountTabs(tabs, onSelect, onRemove) {
       const meter = row.querySelector(`[data-field="${field}"]`);
       const known = Number.isFinite(value);
       meter.dataset.known = String(known);
-      const fillValue = field === 'hp' && Number.isFinite(info.hpFillPercent) ? info.hpFillPercent : value;
-      meter.querySelector('.tab-meter-fill').style.width = `${known ? fillValue : 0}%`;
+      meter.querySelector('.tab-meter-fill').style.width = `${known ? value : 0}%`;
       if (known) meter.setAttribute('aria-valuenow', String(Math.round(value)));
       else meter.removeAttribute('aria-valuenow');
     }
+    for (const [field, display] of [['hp', info.hpDisplay], ['sp', info.spDisplay]]) {
+      const meter = row.querySelector(`[data-field="${field}"]`);
+      meter.querySelector('.tab-meter-value').textContent = display || '';
+      meter.querySelector('.tab-meter-value').title = display || '';
+      meter.setAttribute('aria-label', display ? `${field.toUpperCase()} ${display}` : field.toUpperCase());
+      if (display) meter.setAttribute('aria-valuetext', display);
+      else meter.removeAttribute('aria-valuetext');
+    }
     const hpMeter = row.querySelector('[data-field="hp"]');
-    hpMeter.querySelector('.tab-meter-value').textContent = info.hpDisplay || '';
-    hpMeter.setAttribute('aria-label', info.hpDisplay ? `HP ${info.hpDisplay}` : 'HP');
     const shield = hpMeter.querySelector('.tab-meter-shield');
     const track = hpMeter.querySelector('.tab-meter-track');
     if (shield) shield.remove();
@@ -60,13 +69,32 @@ export function createAccountTabs(tabs, onSelect, onRemove) {
       const segment = document.createElement('span');
       segment.className = 'tab-meter-shield';
       segment.setAttribute('aria-hidden', 'true');
-      const hpFillPercent = Number.isFinite(info.hpFillPercent) ? info.hpFillPercent : info.hpPercent;
-      segment.style.left = `${Math.max(0, Math.min(100, hpFillPercent))}%`;
-      segment.style.width = `${Math.max(0, Math.min(100 - hpFillPercent, info.hpShieldPercent))}%`;
+      const hpPercent = Math.max(0, Math.min(100, info.hpPercent));
+      segment.style.right = `${100 - hpPercent}%`;
+      segment.style.width = `${Math.max(0, Math.min(hpPercent, info.hpShieldPercent))}%`;
       track.append(segment);
     }
     const button = row.querySelector('.account-tab');
     button.dataset.baseLabel = `เลือกบัญชี ${profile.characterName || profile.name}${profile.className ? ` อาชีพ ${profile.className}` : ''}, ${info.level || 'ไม่ทราบเลเวล'}, Silver ${info.silverFull || info.silver || 'ไม่ทราบ'}`;
+  }
+
+  function updateGameAuto(accountId, state = {}) {
+    const button = rows.get(accountId)?.querySelector('.account-auto-toggle');
+    const profile = profiles.find((item) => item.id === accountId);
+    if (!button || !profile) return;
+    const name = profile.characterName || profile.name;
+    const desired = state.desired === true;
+    const pending = state.pending === true;
+    const error = state.error || '';
+    button.dataset.active = String(desired);
+    button.dataset.pending = String(pending);
+    button.dataset.error = String(Boolean(error));
+    button.setAttribute('aria-pressed', String(desired));
+    button.setAttribute('aria-busy', String(pending));
+    button.setAttribute('aria-label', `${desired ? 'ปิด' : 'เปิด'} Auto เกมของ ${name}`);
+    button.title = error ? `Auto เกม ${desired ? 'เปิด' : 'ปิด'} · ${error}`
+      : pending ? `กำลัง${desired ? 'เปิด' : 'ปิด'} Auto เกม`
+        : `คลิกเพื่อ${desired ? 'ปิด' : 'เปิด'} Auto เกม`;
   }
 
   function render(nextProfiles, activeAccountId, stateFor, infos) {
@@ -97,7 +125,7 @@ export function createAccountTabs(tabs, onSelect, onRemove) {
       const icon = document.createElement('span');
       icon.className = 'tab-class-icon';
       icon.setAttribute('aria-hidden', 'true');
-      icon.textContent = classIcons[profile.className?.toLowerCase().replace(/\s+/g, '')] || '◈';
+      icon.textContent = classIconFor(profile.className);
       if (profile.className) icon.title = profile.className;
       const dot = document.createElement('span');
       dot.className = 'state-dot';
@@ -124,6 +152,16 @@ export function createAccountTabs(tabs, onSelect, onRemove) {
       button.append(portrait, text);
       button.addEventListener('click', () => onSelect(profile.id));
 
+      const autoButton = document.createElement('button');
+      autoButton.type = 'button';
+      autoButton.className = 'account-auto-toggle';
+      autoButton.textContent = '⚔';
+      autoButton.setAttribute('aria-pressed', 'false');
+      autoButton.addEventListener('click', (event) => {
+        event.stopPropagation();
+        onToggleAuto?.(profile.id);
+      });
+
       const removeButton = document.createElement('button');
       removeButton.type = 'button';
       removeButton.className = 'remove-account';
@@ -131,11 +169,11 @@ export function createAccountTabs(tabs, onSelect, onRemove) {
       removeButton.setAttribute('aria-label', `ลบบัญชี ${displayName}`);
       removeButton.title = `ลบบัญชี ${displayName}`;
       removeButton.addEventListener('click', () => onRemove(profile.id));
-      row.append(button, removeButton);
+      row.append(button, autoButton, removeButton);
       tabs.append(row);
       updateInfo(profile.id, infos.get(profile.id));
     }
   }
 
-  return { render, updateInfo, updateBuffOverlay: () => {}, tickBuffOverlays: () => {} };
+  return { render, updateInfo, updateGameAuto, updateBuffOverlay: () => {}, tickBuffOverlays: () => {} };
 }

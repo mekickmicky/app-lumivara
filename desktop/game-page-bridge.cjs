@@ -31,9 +31,13 @@ function pageBridgeSource() {
     let farmCanvasStartPosition = null;
     let farmCanvasRetryCount = 0;
     let autoPolicyEnabled = false;
+    let townReviveRequestSent = false;
+    const sceneMovementTracker = { scene: null, player: null, mapKey: '', position: null, startedAt: 0, progressAt: 0, active: false };
     let buffActionEpoch = 0;
     let farmCanvasObserver = null;
     const removedFarmCanvases = new Map();
+    let farmCanvasBackgroundObserver = null;
+    const backgroundedFarmCanvases = new Map();
     if (window[bridgeKey]) return;
     const NativeWebSocket = window.WebSocket;
     if (typeof NativeWebSocket !== 'function') return;
@@ -109,6 +113,15 @@ function pageBridgeSource() {
         starfall: [3072, 3072], abyss: [3072, 3072], lunar: [3072, 3072], castle: [4608, 4608],
       }[resolvedKey];
       return dimensions ? { width: dimensions[0], height: dimensions[1] } : null;
+    };
+    const canonicalFarmMapIdentity = (value) => {
+      const aliases = { 'aurelia forum': 'rome', 'aurelia arena': 'arena', 'training grounds': 'training', 'verdant forest': 'field', 'honeybloom meadow': 'meadow',
+        'frostveil pass': 'snow', 'sunscar desert': 'desert', 'mirewillow marsh': 'swamp', 'elderwood forest': 'wildwood', 'sakuramori shrine': 'shrine',
+        'crimson dunes': 'dunes', 'frostfang glacier': 'glacier', 'emberfall caldera': 'caldera', 'gloomveil moor': 'moor', 'amethyst hollows': 'crystal',
+        'stormcrest peaks': 'tempest', 'sunfallen citadel': 'citadel', 'iron graveyard': 'colony', 'frostbell toyworks': 'toyworks',
+        'frostbell chocolate works': 'chocolate', 'starfall ruins': 'starfall', 'drowned sanctum': 'abyss', 'shattered moon': 'lunar', 'crownhold castle': 'castle' };
+      const normalized = String(value || '').trim().toLocaleLowerCase().replace(/\\s+pk$/, '');
+      return aliases[normalized] || normalized;
     };
     const farmLocationMatches = (location, mapKey, mapName = '') => [location.mapKey, location.mapName, location.mapTip].map((value) => String(value || '').trim().toLocaleLowerCase())
       .some((value) => value && [mapKey, mapName].map((target) => String(target || '').trim().toLocaleLowerCase()).some((target) => target && (value === target || value.includes(target) || target.includes(value))));
@@ -232,6 +245,27 @@ function pageBridgeSource() {
       try { const style = window.getComputedStyle(element); return style.display !== 'none' && style.visibility !== 'hidden'; } catch { return true; }
     };
     const isScreenSaverActive = () => isVisible(document.getElementById('battery-saver'));
+    const readCharacterLifeState = () => {
+      const scene = window[Symbol.for('lumivara.controller.visualLabGame')]?.()?.scene?.getScenes?.(true)?.find((row) => row.player) || null;
+      const hpText = document.getElementById('mm-val-hp')?.textContent?.trim() || '';
+      const hpMatch = hpText.match(/^([\\d,]+(?:\\.\\d+)?)\\s*\\//);
+      const hp = hpMatch ? Number(hpMatch[1].replace(/,/g, '')) : null;
+      const reviveButton = document.getElementById('revive-button');
+      const reviveRect = reviveButton?.getBoundingClientRect?.();
+      const reviveButtonVisible = Boolean(reviveButton && isVisible(reviveButton) && reviveRect?.width > 0 && reviveRect?.height > 0);
+      const reviveHere = document.getElementById('revive-here-button');
+      const reviveHereRect = reviveHere?.getBoundingClientRect?.();
+      const reviveHereVisible = Boolean(reviveHere && isVisible(reviveHere) && reviveHereRect?.width > 0 && reviveHereRect?.height > 0);
+      const sceneDead = Boolean(scene?.deadUntil);
+      const deathControlVisible = reviveButtonVisible || reviveHereVisible;
+      const lifeState = sceneDead || deathControlVisible || (hp === 0 && reviveButtonVisible) ? 'dead'
+        : Number.isFinite(hp) && hp > 0 && !deathControlVisible && !sceneDead ? 'alive' : 'unknown';
+      const lifeStateReason = sceneDead ? 'scene-dead-flag' : deathControlVisible ? 'death-control-visible'
+        : Number.isFinite(hp) && hp > 0 ? 'positive-hp' : Number.isFinite(hp) ? 'zero-hp-without-town-revive-control' : 'hp-unavailable';
+      if (lifeState === 'alive') townReviveRequestSent = false;
+      return { lifeState, lifeStateReason, hp, hpAvailable: Number.isFinite(hp), sceneDead, reviveButtonVisible, reviveHereVisible,
+        reviveButtonEnabled: reviveButtonVisible && !reviveButton.disabled };
+    };
     const screenSaverUnlockGeometry = () => {
       if (!isScreenSaverActive()) return { success: true, active: false };
       const slider = document.querySelector('.bs-unlock');
@@ -294,7 +328,10 @@ function pageBridgeSource() {
     const packetSenderKey = Symbol.for('lumivara.controller.sendPacket');
     const allowedPackets = new Set([
       'skill:holyguard', 'skill:blessing', 'skill:overthrust',
-      'changeClass:acolyte', 'changeClass:merchant', 'sit:true', 'sit:false',
+      'changeClass:acolyte', 'changeClass:merchant', 'changeClass:swordman', 'changeClass:mage',
+      'changeClass:archer', 'changeClass:thief', 'changeClass:mamushi', 'changeClass:nekobaku',
+      'changeClass:kensei', 'changeClass:ironfist', 'changeClass:king', 'changeClass:sinister',
+      'changeClass:harvestknight', 'sit:true', 'sit:false',
       'channel:13:sea',
     ]);
     const sendAllowedPacket = (payload) => {
@@ -356,6 +393,66 @@ function pageBridgeSource() {
           mapName: partyMapName, channel: partyChannel, channelType: /\\bPK\\b/i.test(partyChannelMatch[0]) ? 'pk' : 'normal',
         } : null,
       };
+    };
+    const classLabelFor = (row) => {
+      const clone = row.cloneNode(true);
+      clone.querySelectorAll('kbd, svg, [aria-hidden="true"]').forEach((node) => node.remove());
+      const label = (clone.textContent || '').replace(/(?:เปลี่ยนอาชีพ|เปลี่ยนคลาส|เลือกอาชีพ|change\\s+class|select\\s+class)/giu, '')
+        .replace(/\\bF[6-9]\\b/giu, '').replace(/\\s+/g, ' ').trim();
+      return label && !/^(?:class|profession|อาชีพ|คลาส)$/iu.test(label) ? label : null;
+    };
+    const classIdFor = (row) => {
+      const classes = new Map([
+        ['swordsman', 'swordman'], ['swordman', 'swordman'], ['mage', 'mage'], ['archer', 'archer'],
+        ['merchant', 'merchant'], ['thief', 'thief'], ['mamushi', 'mamushi'], ['nekobaku', 'nekobaku'],
+        ['kensei', 'kensei'], ['ironfist', 'ironfist'], ['king', 'king'], ['sinister', 'sinister'],
+        ['harvestknight', 'harvestknight'], ['priest', 'acolyte'], ['cleric', 'acolyte'], ['acolyte', 'acolyte'],
+      ]);
+      const candidates = [classLabelFor(row), row.getAttribute('aria-label'), row.getAttribute('title'), row.getAttribute('data-class'), row.getAttribute('data-class-id')];
+      const ids = [...new Set(candidates.map((value) => String(value || '').replace(/\\bF[6-9]\\b/gi, '')
+        .replace(/\\s+/g, ' ').trim().toLocaleLowerCase()).filter((value) => classes.has(value)).map((value) => classes.get(value)))];
+      return { classId: ids.length === 1 ? ids[0] : null, classIdAmbiguous: ids.length > 1 };
+    };
+    const pkState = () => {
+      const pkPacketClasses = new Set(['swordman', 'mage', 'archer', 'acolyte', 'merchant', 'thief', 'mamushi', 'nekobaku', 'kensei', 'ironfist', 'king', 'sinister', 'harvestknight']);
+      const jobs = [...document.querySelectorAll('#job-menu .job-opt[role="option"][data-id]')].map((row) => ({
+        classId: row.getAttribute('data-id') || '', label: row.getAttribute('aria-label') || row.getAttribute('data-tip') || row.textContent?.trim() || '',
+        current: row.classList.contains('is-current'), locked: row.classList.contains('is-locked') || row.classList.contains('is-unpaid') || row.classList.contains('is-soon'),
+        disabled: row.disabled === true, soon: row.classList.contains('is-soon'),
+      })).filter((row) => row.classId && pkPacketClasses.has(row.classId) && !row.locked && !row.soon && (!row.disabled || row.current));
+      const foes = [...document.querySelectorAll('#foe-panel .foe-list .foe-row')].slice(0, 100).map((row) => ({
+        id: row.getAttribute('data-id') || '', name: row.querySelector('.foe-who b')?.textContent?.trim() || ''
+      })).filter((row) => row.id && row.name);
+      const rawSlots = [...document.querySelectorAll('button.qc-slot')].map((row) => ({
+        key: row.querySelector('kbd')?.textContent?.trim() || '',
+        label: row.getAttribute('aria-label') || row.getAttribute('title') || row.textContent?.replace(/F[6-9]/g, '').trim() || '',
+        classLabel: classLabelFor(row), ...classIdFor(row),
+        current: row.classList.contains('is-current'), visible: isVisible(row)
+      })).filter((row) => /^F[6-9]$/.test(row.key));
+      const slots = [...document.querySelectorAll('button.qc-slot')].filter(isVisible).map((row) => ({
+        key: row.querySelector('kbd')?.textContent?.trim() || '', label: row.getAttribute('aria-label') || row.getAttribute('title') || row.textContent?.replace(/F[6-9]/g, '').trim() || '',
+        current: row.classList.contains('is-current')
+      })).filter((row) => /^F[6-9]$/.test(row.key));
+      const life = readCharacterLifeState();
+      const shownThroughAncestors = (element) => {
+        if (!element) return false;
+        for (let node = element; node && node.nodeType === 1; node = node.parentElement) {
+          const style = getComputedStyle(node);
+          if (node.hidden || node.getAttribute('aria-hidden') === 'true' || style.display === 'none' || style.visibility === 'hidden') return false;
+        }
+        return true;
+      };
+      const selector = document.querySelector('.char-slots[role="listbox"]');
+      const selectorVisible = shownThroughAncestors(selector)
+        && [...selector.querySelectorAll('button.char-slot[role="option"]')].some(shownThroughAncestors);
+      const characterName = document.getElementById('mm-player-name')?.textContent?.trim() || '';
+      const currentClassName = document.getElementById('mm-player-class')?.textContent?.trim() || '';
+      const readyReason = life.lifeState === 'dead' ? 'character-dead'
+        : selectorVisible ? 'character-selector-visible'
+          : !characterName && !currentClassName && !jobs.length ? 'game-context-unavailable' : '';
+      return { foes, slots, rawSlots, jobs, jobMenuPresent: Boolean(document.querySelector('#job-menu')), characterName, classId: document.querySelector('#job-menu .job-opt.is-current[data-id]')?.getAttribute('data-id') || '', className: currentClassName,
+        ready: !readyReason, readyReason, lifeState: life.lifeState, lifeStateReason: life.lifeStateReason,
+        selectorVisible, screenSaver: isScreenSaverActive() };
     };
     const clickBuffControl = (name, index = 0, policyAuthorized = false) => {
       if (name === 'auto-play' && !policyAuthorized) return false;
@@ -610,26 +707,264 @@ function pageBridgeSource() {
       }
       return { success: true, arrived: false, reason: 'walking-to-farm-anchor' };
     };
+    const sceneMovementState = (scene) => {
+      const path = scene?.paths?.get?.(scene.player);
+      const pathActive = Array.isArray(path) ? path.length > 0 : Number.isFinite(path?.size) ? path.size > 0 : false;
+      const active = Boolean(scene && (scene.destination || pathActive));
+      const mapKey = String(scene?.area || '');
+      const x = scene?.player?.x; const y = scene?.player?.y;
+      const hasPosition = Number.isFinite(x) && Number.isFinite(y);
+      const sameOwner = sceneMovementTracker.scene === scene && sceneMovementTracker.player === scene?.player && sceneMovementTracker.mapKey === mapKey;
+      if (!active) {
+        Object.assign(sceneMovementTracker, { scene, player: scene?.player || null, mapKey, position: hasPosition ? { x, y } : null, startedAt: 0, progressAt: 0, active: false });
+        return { active: false, stalled: false };
+      }
+      const now = Date.now();
+      if (!sameOwner || !sceneMovementTracker.active) {
+        Object.assign(sceneMovementTracker, { scene, player: scene.player, mapKey, position: hasPosition ? { x, y } : null, startedAt: now, progressAt: now, active: true });
+      } else if (hasPosition && (!sceneMovementTracker.position || Math.hypot(x - sceneMovementTracker.position.x, y - sceneMovementTracker.position.y) >= 1)) {
+        sceneMovementTracker.position = { x, y };
+        sceneMovementTracker.progressAt = now;
+      }
+      return { active: true, stalled: hasPosition && Boolean(sceneMovementTracker.position)
+        && now - (sceneMovementTracker.progressAt || sceneMovementTracker.startedAt) >= 10_000 };
+    };
     const farmState = () => {
       const game = window[Symbol.for('lumivara.controller.visualLabGame')]?.();
       const scene = game?.scene?.getScenes?.(true)?.find((row) => row.player) || null;
       const location = readLocation();
       const minimap = readMinimapGeometry();
-      const hpText = document.getElementById('mm-val-hp')?.textContent?.trim() || '';
-      const hp = Number(hpText.match(/^(\\d+(?:\\.\\d+)?)\\s*\\//)?.[1]);
+      const life = readCharacterLifeState();
       const reviveButton = document.getElementById('revive-button');
+      const movement = sceneMovementState(scene);
+      const sceneUiMapMatches = !scene || !scene.area || [location.mapKey, location.mapName, location.mapTip]
+        .some((value) => canonicalFarmMapIdentity(value) && canonicalFarmMapIdentity(value) === canonicalFarmMapIdentity(scene.area));
       return { sceneAvailable: Boolean(scene), sceneMapKey: scene?.area || null, uiMapKey: location.mapKey || null, mapKey: scene?.area || location.mapKey || null,
+        uiMapName: location.mapName || null, uiMapTip: location.mapTip || null, sceneUiMapMatches,
         x: location.x, y: location.y, channel: location.channel, channelType: location.channelType,
         walkKeysHeld: farmWalkKeys.size > 0,
+        sceneMovementActive: movement.active, sceneMovementStalled: movement.stalled,
+        sceneX: Number.isFinite(scene?.player?.x) ? scene.player.x : null, sceneY: Number.isFinite(scene?.player?.y) ? scene.player.y : null,
+        appMovementActive: Boolean(farmDestinationKey || farmCanvasDestinationKey || farmWalkKeys.size),
         minimapDirectReturn: Boolean(minimap.success && minimap.zoomIndex === 0 && minimap.mapWidth > 0 && minimap.mapHeight > 0 && typeof minimap.canvas.onclick === 'function'),
         screenSaver: isScreenSaverActive(),
         auto: typeof scene?.autoPlay === 'boolean' ? String(scene.autoPlay) : document.getElementById('auto-play')?.getAttribute('aria-pressed') || null,
         lock: document.getElementById('auto-lock')?.getAttribute('aria-pressed') || null,
-        dead: Boolean(scene?.deadUntil) || (Number.isFinite(hp) && hp <= 0),
-        reviveAvailable: Boolean(reviveButton && isVisible(reviveButton) && !reviveButton.disabled),
+        dead: life.lifeState === 'dead', lifeState: life.lifeState, lifeStateReason: life.lifeStateReason, hp: life.hp,
+        deathEvidence: { sceneDead: life.sceneDead, reviveButtonVisible: life.reviveButtonVisible, reviveHereVisible: life.reviveHereVisible, hpAvailable: life.hpAvailable },
+        reviveAvailable: life.reviveButtonEnabled,
         travelCapabilities: { navigation: typeof window[Symbol.for('lumivara.controller.navigation')]?.run === 'function',
           townTrip: typeof scene?.townTrip?.comeBack === 'function' && typeof scene?.tripHost === 'function' && Number.isFinite(scene?.time?.now),
           reviveAtTown: typeof scene?.reviveAtTown === 'function' } };
+    };
+    const readFarmMeter = (section) => {
+      const value = (key) => section.querySelector('[data-k="' + key + '"]')?.textContent?.trim() || null;
+      return { running: section.classList.contains('running'), time: value('time'), silverTotal: value('silverTotal'),
+        silverRate: value('silverRate'), expLabel: value('expLabel'), expTotal: value('expTotal'), expShare: value('expShare'),
+        expRate: value('expRate'), dpsTotal: value('dpsTotal'), dpsRate: value('dpsRate'), killsTotal: value('killsTotal'),
+        killsRate: value('killsRate'), job: value('job'), eta: value('eta'), recent: value('recent'), best: value('best'), crit: value('crit') };
+    };
+    const resetFarmMeter = async () => {
+      let section = document.getElementById('farm-meter');
+      let openedForReset = false;
+      const showSetting = document.getElementById('show-farm-meter');
+      let showPreference = typeof showSetting?.checked === 'boolean' ? showSetting.checked : null;
+      if (showPreference === null) {
+        try { showPreference = window.localStorage?.getItem('pixelrpg.farm-meter') !== '0'; } catch { showPreference = null; }
+      }
+      if (!section) {
+        const toggle = document.getElementById('farm-meter-toggle');
+        if (!toggle || showPreference !== false) return { success: false, reason: 'farm-meter-unavailable' };
+        toggle.click();
+        openedForReset = true;
+        section = document.getElementById('farm-meter');
+      }
+      const resetButton = section?.querySelector('.farm-meter-reset');
+      if (!resetButton || typeof resetButton.click !== 'function') {
+        if (openedForReset) document.getElementById('farm-meter-toggle')?.click();
+        return { success: false, reason: 'farm-meter-reset-unavailable' };
+      }
+      let state = null;
+      let confirmed = false;
+      try {
+        resetButton.click();
+        await new Promise((resolve) => setTimeout(resolve, 1100));
+        section = document.getElementById('farm-meter');
+        state = section ? readFarmMeter(section) : null;
+        const digits = String(state?.time || '').match(/[0-9]+/g) || [];
+        const elapsedSeconds = digits.reduce((seconds, digit) => seconds * 60 + Number(digit), 0);
+        confirmed = digits.length > 0 && elapsedSeconds <= 2;
+      } finally {
+        if (openedForReset) document.getElementById('farm-meter-toggle')?.click();
+      }
+      return { success: confirmed, reason: confirmed ? 'farm-meter-reset-confirmed' : 'farm-meter-reset-readback-failed', state };
+    };
+    const worldBossState = async () => {
+      const [statusResult, mineResult] = await Promise.all([
+        fetch('/api/world-boss', { credentials: 'same-origin', cache: 'no-store' }).then(async (response) => response.ok ? await response.json() : null).catch(() => null),
+        fetch('/api/world-boss/mine', { credentials: 'same-origin', cache: 'no-store' }).then(async (response) => response.ok ? await response.json() : null).catch(() => null),
+      ]);
+      const scene = window[Symbol.for('lumivara.controller.visualLabGame')]?.()?.scene?.getScenes?.(true)?.find((row) => row.player) || null;
+      const target = document.querySelector('#target-frame .tf-part.met');
+      const percentText = document.querySelector('#target-frame .tf-part b')?.textContent || '';
+      const percent = Number.parseFloat(percentText.replace(',', '.'));
+      return { success: true, status: statusResult, mine: mineResult, statusAvailable: Boolean(statusResult), quotaAvailable: Boolean(mineResult),
+        sceneReady: Boolean(scene?.player && !scene.mapLoading && typeof scene.area === 'string' && scene.area), localReadAvailable: Boolean(scene?.player), room: scene?.area === 'breach',
+        rewardEligible: Boolean(target?.textContent?.includes('✓ ได้รับรางวัล')),
+        contributionPercent: Number.isFinite(percent) ? percent : null,
+        lifeState: readCharacterLifeState().lifeState, exitCapability: true, rangeEnabled: document.getElementById('bot-range-enabled')?.checked === true,
+        rangeRadius: Number(document.getElementById('bot-range-radius')?.value) || null };
+    };
+    const worldBossEnter = async () => {
+      const bossState = await worldBossState();
+      if (!bossState.statusAvailable || !bossState.quotaAvailable || !bossState.status || !bossState.mine) return { success: false, reason: 'world-boss-data-unavailable' };
+      const event = bossState.status.current;
+      if (bossState.status.on !== true || !event || event.area !== 'breach' || event.fell === true || event.outcome) return { success: false, reason: 'world-boss-event-inactive' };
+      const count = bossState.mine.count;
+      const limit = bossState.mine.limit;
+      if (!Number.isInteger(count) || count < 0 || !Number.isInteger(limit) || limit < 0) return { success: false, reason: 'world-boss-quota-unavailable' };
+      if (limit - Math.min(count, limit) <= 0) return { success: false, reason: 'world-boss-quota-exhausted' };
+      if (bossState.sceneReady !== true || bossState.room === true) return { success: false, reason: 'world-boss-scene-unavailable' };
+      const opener = document.querySelector('#world-boss-button');
+      if (!opener || !isVisible(opener) || opener.disabled) return { success: false, reason: 'world-boss-button-unavailable' };
+      const window = document.querySelector('#world-boss-window');
+      if (!window || !isVisible(window)) opener.click();
+      const deadline = Date.now() + 3000;
+      let enter = null;
+      while (Date.now() < deadline) {
+        enter = document.querySelector('#world-boss-window button[data-wbw-go="enter"]');
+        if (enter && isVisible(enter) && !enter.disabled) break;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      if (!enter || !isVisible(enter) || enter.disabled) return { success: false, reason: 'world-boss-enter-unavailable' };
+      enter.click();
+      return { success: true, reason: 'world-boss-enter-clicked' };
+    };
+    const worldBossEnsureAuto = async () => {
+      const scene = window[Symbol.for('lumivara.controller.visualLabGame')]?.()?.scene?.getScenes?.(true)?.find((row) => row.player) || null;
+      const button = document.getElementById('auto-play');
+      if (scene && typeof scene.setAuto === 'function') scene.setAuto(true);
+      else if (button?.getAttribute('aria-pressed') !== 'true' && button && isVisible(button)) button.click();
+      const deadline = Date.now() + 3000;
+      while (Date.now() < deadline) {
+        const value = typeof scene?.autoPlay === 'boolean' ? String(scene.autoPlay) : button?.getAttribute('aria-pressed');
+        if (value === 'true') return { success: true, reason: 'auto-enabled' };
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      return { success: false, reason: 'world-boss-auto-unconfirmed' };
+    };
+    const worldBossPrepareReturn = async () => {
+      const scene = window[Symbol.for('lumivara.controller.visualLabGame')]?.()?.scene?.getScenes?.(true)?.find((row) => row.player) || null;
+      if (!scene || scene.mapLoading || typeof scene.area !== 'string' || !scene.area || scene.area === 'breach') {
+        return { success: false, reason: 'world-boss-return-scene-unavailable' };
+      }
+      releaseWalkKeys();
+      releaseFarmWalkKeys();
+      pendingMapKey = '';
+      walkProgressPosition = null;
+      walkProgressCheckedAt = 0;
+      farmDestinationKey = '';
+      farmDestinationSentAt = 0;
+      farmDestinationProgressAt = 0;
+      farmDestinationLastPosition = null;
+      farmDestinationRetryCount = 0;
+      farmCanvasDestinationKey = '';
+      farmCanvasProgressAt = 0;
+      farmCanvasStartPosition = null;
+      farmCanvasRetryCount = 0;
+      farmTravelReadyMapKey = '';
+      scene.destination = null;
+      scene.paths?.delete?.(scene.player);
+      if (scene.autoPlay === true) {
+        if (typeof scene.setAuto === 'function') scene.setAuto(false);
+        else {
+          const auto = document.getElementById('auto-play');
+          if (!auto || !isVisible(auto)) return { success: false, reason: 'world-boss-auto-control-unavailable' };
+          auto.click();
+        }
+      }
+      const deadline = Date.now() + 3000;
+      while (Date.now() < deadline) {
+        const actual = typeof scene.autoPlay === 'boolean' ? scene.autoPlay : document.getElementById('auto-play')?.getAttribute('aria-pressed') === 'true';
+        if (actual === false) return { success: true, reason: 'world-boss-return-prepared' };
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      return { success: false, reason: 'world-boss-auto-disable-unconfirmed' };
+    };
+    const worldBossRevive = async () => {
+      const revive = document.querySelector('#revive-here-button');
+      if (!revive || !isVisible(revive) || revive.disabled) return { success: false, reason: 'world-boss-revive-unavailable' };
+      revive.click();
+      const deadline = Date.now() + 15_000;
+      while (Date.now() < deadline) {
+        if (readCharacterLifeState().lifeState === 'alive') return { success: true, reason: 'world-boss-revived' };
+        await new Promise((resolve) => setTimeout(resolve, 250));
+      }
+      return { success: false, reason: 'world-boss-revive-unconfirmed' };
+    };
+    const worldBossExit = async () => {
+      const currentScene = () => window[Symbol.for('lumivara.controller.visualLabGame')]?.()?.scene?.getScenes?.(true)?.find((row) => row.player) || null;
+      const initialScene = currentScene();
+      if (!initialScene) return { success: false, reason: 'world-boss-exit-window-unavailable' };
+      if (initialScene.area !== 'breach') {
+        const alreadyExited = !initialScene.mapLoading && typeof initialScene.area === 'string' && Boolean(initialScene.area);
+        return alreadyExited ? { success: true, exited: true, room: false, reason: 'world-boss-already-exited' }
+          : { success: false, reason: 'world-boss-exit-unconfirmed' };
+      }
+      const opener = document.querySelector('#world-boss-button');
+      let windowElement = document.querySelector('#world-boss-window');
+      if (!windowElement || !isVisible(windowElement)) {
+        if (!opener || !isVisible(opener) || opener.disabled) return { success: false, reason: 'world-boss-exit-window-unavailable' };
+        opener.click();
+      }
+      const controlDeadline = Date.now() + 3000;
+      let button = null;
+      while (Date.now() < controlDeadline) {
+        windowElement = document.querySelector('#world-boss-window');
+        button = windowElement?.querySelector('button[data-wbw-go="leave"]') || null;
+        if (windowElement && isVisible(windowElement) && button && isVisible(button) && !button.disabled) break;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      if (!windowElement || !isVisible(windowElement) || !button || !isVisible(button) || button.disabled) {
+        return { success: false, reason: 'world-boss-exit-control-unavailable' };
+      }
+      button.click();
+      const deadline = Date.now() + 20_000;
+      while (Date.now() < deadline) {
+        const next = currentScene();
+        if (next && !next.mapLoading && typeof next.area === 'string' && next.area && next.area !== 'breach') return { success: true, exited: true, room: false, reason: 'world-boss-room-exited' };
+        await new Promise((resolve) => setTimeout(resolve, 250));
+      }
+      return { success: false, reason: 'world-boss-exit-unconfirmed' };
+    };
+    const worldBossApproach = () => {
+      const scene = window[Symbol.for('lumivara.controller.visualLabGame')]?.()?.scene?.getScenes?.(true)?.find((row) => row.player) || null;
+      if (!scene?.player) return { success: false, reason: 'game-scene-unavailable' };
+      const boss = Object.values(scene.mobs || {}).find((mob) => !(typeof mob?.hp === 'number' && mob.hp <= 0)
+        && mob?.body?.getData?.('worldBoss') === true && Number.isFinite(mob.x) && Number.isFinite(mob.y));
+      if (!boss) return { success: true, found: false, ready: false, reason: 'world-boss-target-unavailable' };
+      const distance = Math.hypot(scene.player.x - boss.x, scene.player.y - boss.y);
+      if (distance <= 200) {
+        scene.destination = null; scene.paths?.delete?.(scene.player); scene.setAuto?.(true);
+        return { success: true, found: true, ready: true, distance, reason: 'world-boss-in-range' };
+      }
+      const navigation = window[Symbol.for('lumivara.controller.navigation')];
+      if (typeof navigation?.run !== 'function' || !(scene.areaInfo?.width > 0) || !(scene.areaInfo?.height > 0)) return { success: false, reason: 'navigation-unavailable' };
+      const dx = scene.player.x - boss.x; const dy = scene.player.y - boss.y;
+      navigation.run('move', { x: (boss.x + dx * 190 / distance) / scene.areaInfo.width,
+        y: (boss.y + dy * 190 / distance) / scene.areaInfo.height, resumeAuto: false });
+      return { success: true, found: true, ready: false, distance, reason: 'world-boss-approach-requested' };
+    };
+    const applyAutoPolicy = () => {
+      const current = farmState().auto;
+      if (current !== 'true' && current !== 'false') return { success: false, changed: false, reason: 'auto-state-unavailable' };
+      if (current === String(autoPolicyEnabled)) return { success: true, changed: false, reason: 'auto-policy-already-matches' };
+      const game = window[Symbol.for('lumivara.controller.visualLabGame')]?.();
+      const scene = game?.scene?.getScenes?.(true)?.find((row) => row.player) || null;
+      if (typeof scene?.setAuto === 'function') scene.setAuto(autoPolicyEnabled);
+      else if (!clickBuffControl('auto-play', 0, true)) return { success: false, changed: false, reason: 'scene-auto-unavailable' };
+      if (typeof scene?.autoPlay === 'boolean' && scene.autoPlay !== autoPolicyEnabled) return { success: false, changed: true, reason: 'auto-policy-readback-pending' };
+      return { success: true, changed: true, reason: 'scene-auto-requested' };
     };
     const dashboardAccessState = () => {
       const saver = document.getElementById('battery-saver');
@@ -647,15 +982,20 @@ function pageBridgeSource() {
         && (locationReady || characterVisible);
       const game = window[Symbol.for('lumivara.controller.visualLabGame')]?.();
       const scene = game?.scene?.getScenes?.(true)?.find((row) => row.player) || null;
-      const sceneReady = Boolean(scene && scene.player && locationReady && typeof scene.area === 'string' && scene.area);
+      const sceneReady = Boolean(scene && scene.player && Number.isFinite(scene.player.x) && Number.isFinite(scene.player.y)
+        && typeof scene.area === 'string' && scene.area);
       const hudReady = characterVisible && locationReady;
-      const gameReady = entry.selectorVisible !== true && Boolean(hudReady || autoReady || sceneReady);
+      const life = readCharacterLifeState();
+      const deadReady = life.lifeState === 'dead';
+      const screenSaver = isScreenSaverActive();
+      const gameReady = screenSaver === false && entry.selectorVisible !== true && Boolean(hudReady || autoReady || sceneReady || deadReady);
       const socket = window[socketKey];
       return {
         success: true, gameReady,
         state: {
-          screenSaver: isScreenSaverActive(), sceneAvailable: gameReady,
+          screenSaver, sceneAvailable: Boolean(scene),
           diagnostics: {
+            screenSaver,
             saverElementPresent: Boolean(saver), saverHiddenAttribute: saver?.hasAttribute('hidden') === true,
             saverAriaHidden: saver?.getAttribute('aria-hidden') === 'true', saverDisplay: saverStyle?.display || null,
             saverVisibility: saverStyle?.visibility || null, saverOpacity: saverStyle?.opacity || null,
@@ -665,7 +1005,9 @@ function pageBridgeSource() {
             autoControlVisible: isVisible(autoButton), autoPressed: autoPressed || null,
             liveSceneAvailable: Boolean(scene), sceneMapKey: scene?.area || null,
             socketCreated: Boolean(socket), socketReadyState: socket ? socket.readyState : null,
-            readinessSource: hudReady ? 'hud-location' : autoReady ? 'auto-control' : sceneReady ? 'active-player-scene' : 'unconfirmed',
+            lifeState: life.lifeState, lifeStateReason: life.lifeStateReason,
+            deathEvidence: { hpAvailable: life.hpAvailable, sceneDead: life.sceneDead, reviveButtonVisible: life.reviveButtonVisible, reviveHereVisible: life.reviveHereVisible },
+            readinessSource: screenSaver ? 'save-mode-active' : entry.selectorVisible ? 'character-selector' : hudReady ? 'hud-location' : autoReady ? 'auto-control' : sceneReady ? 'active-player-scene' : 'unconfirmed',
           },
         },
       };
@@ -674,6 +1016,12 @@ function pageBridgeSource() {
       const game = window[Symbol.for('lumivara.controller.visualLabGame')]?.();
       const scene = game?.scene?.getScenes?.(true)?.find((row) => row.player) || null;
       if (!anchor || typeof anchor.mapKey !== 'string' || !anchor.mapKey) return { success: false, reason: 'farm-anchor-unavailable' };
+      const gameAutoActive = scene?.autoPlay === true || (typeof scene?.autoPlay !== 'boolean' && document.getElementById('auto-play')?.getAttribute('aria-pressed') === 'true');
+      const movement = sceneMovementState(scene);
+      if (scene && gameAutoActive && !farmDestinationKey && !farmCanvasDestinationKey && !farmWalkKeys.size
+        && movement.active && !movement.stalled) {
+        return { success: true, arrived: false, reason: 'waiting-for-existing-game-movement' };
+      }
       const x = Number(anchor.x); const y = Number(anchor.y); const tolerance = Number(anchor.tolerance ?? 3);
       if (![x, y, tolerance].every(Number.isFinite) || x < 0 || x > 100 || y < 0 || y > 100 || tolerance < 0 || tolerance > 20) return { success: false, reason: 'invalid-farm-anchor' };
       const location = readLocation();
@@ -750,7 +1098,33 @@ function pageBridgeSource() {
       const result = controller.setSelfRevive('town');
       return { success: result?.ok === true, reason: result?.ok === true ? 'town-revive-configured' : 'town-revive-mode-rejected' };
     };
-    const setFarmRange = async (rangeEnabled, rangeRadius) => {
+    const farmReviveAtTown = () => {
+      const life = readCharacterLifeState();
+      if (life.lifeState !== 'dead') return { success: false, reason: 'character-not-confirmed-dead' };
+      if (townReviveRequestSent) return { success: true, reason: 'town-revive-already-requested' };
+      const game = window[Symbol.for('lumivara.controller.visualLabGame')]?.();
+      const scene = game?.scene?.getScenes?.(true)?.find((row) => row.player) || null;
+      if (typeof scene?.reviveAtTown === 'function') {
+        try { scene.reviveAtTown(); townReviveRequestSent = true; return { success: true, reason: 'town-revive-requested-by-scene' }; }
+        catch (error) { return { success: false, reason: error instanceof Error ? error.message : String(error) }; }
+      }
+      const button = document.getElementById('revive-button');
+      const rect = button?.getBoundingClientRect?.();
+      if (!button || !isVisible(button) || button.disabled || !rect || rect.width <= 0 || rect.height <= 0) {
+        return { success: false, reason: 'town-revive-control-unavailable' };
+      }
+      const label = [button.textContent, button.getAttribute('aria-label'), button.getAttribute('title'), button.getAttribute('data-revive-mode')]
+        .map((value) => String(value || '')).join(' ').trim();
+      const explicitlyTown = /(?:กลับ(?:ไป(?:ยัง)?)?เมือง|คืนชีพ(?:ที่|ใน)เมือง|เกิดใหม่(?:ที่|ใน)เมือง|ฟื้นคืนชีพ(?:ที่|ใน)เมือง|(?:return|revive)\\s+(?:to|at|in)\\s+(?:the\\s+)?(?:town|city)|(?:town|city)\\s+revive)/i.test(label);
+      if (!explicitlyTown) {
+        const configured = farmSetReviveMode();
+        if (!configured.success) return { success: false, reason: 'town-revive-unavailable' };
+      }
+      button.click();
+      townReviveRequestSent = true;
+      return { success: true, reason: explicitlyTown ? 'town-revive-requested-by-button' : 'town-revive-requested-after-mode-confirmation' };
+    };
+    const setFarmRange = async (rangeEnabled, rangeRadius, allowBossRoom = false) => {
       if (typeof rangeEnabled !== 'boolean') return { success: false, reason: 'farm-range-enabled-invalid' };
       const radius = Number(rangeRadius);
       if (!Number.isSafeInteger(radius) || radius < 50 || radius > 2000 || (radius - 50) % 10 !== 0) return { success: false, reason: 'farm-range-radius-invalid' };
@@ -758,7 +1132,7 @@ function pageBridgeSource() {
       const scene = game?.scene?.getScenes?.(true)?.find((row) => row.player) || null;
       // The extension worldBossEntered gate corresponds to its breach area.
       // A nearby boss mob alone does not prove the player entered the boss flow.
-      if (scene?.area === 'breach') return { success: false, deferred: true, reason: 'world-boss-room-active' };
+      if (!allowBossRoom && scene?.area === 'breach') return { success: false, deferred: true, reason: 'world-boss-room-active' };
       const enabledInput = document.getElementById('bot-range-enabled');
       const radiusInput = document.getElementById('bot-range-radius');
       if (!enabledInput || typeof enabledInput.checked !== 'boolean' || !radiusInput || radiusInput.tagName !== 'INPUT' || radiusInput.type !== 'number') {
@@ -779,16 +1153,26 @@ function pageBridgeSource() {
     };
     const restoreFarmCanvas = () => {
       farmCanvasObserver?.disconnect(); farmCanvasObserver = null;
-      for (const [canvas, placeholder] of removedFarmCanvases) if (placeholder.parentNode) placeholder.replaceWith(canvas);
-      removedFarmCanvases.clear();
-      return true;
+      let restored = 0;
+      for (const [canvas, entry] of removedFarmCanvases) {
+        const { placeholder, parent, nextSibling } = entry;
+        if (placeholder.parentNode) placeholder.replaceWith(canvas);
+        else if (parent?.isConnected) {
+          if (nextSibling?.parentNode === parent) parent.insertBefore(canvas, nextSibling);
+          else parent.appendChild(canvas);
+        } else continue;
+        if (canvas.isConnected) { removedFarmCanvases.delete(canvas); restored += 1; }
+      }
+      return { success: removedFarmCanvases.size === 0, restored, remaining: removedFarmCanvases.size };
     };
     const applyFarmCanvasReduction = () => {
       const apply = () => document.querySelectorAll('canvas').forEach((canvas) => {
         if (canvas.id === 'minimap') return;
         if (removedFarmCanvases.has(canvas)) return;
         const placeholder = document.createComment('lumivara-canvas-disabled');
-        canvas.replaceWith(placeholder); removedFarmCanvases.set(canvas, placeholder);
+        const parent = canvas.parentNode;
+        const nextSibling = canvas.nextSibling;
+        canvas.replaceWith(placeholder); removedFarmCanvases.set(canvas, { placeholder, parent, nextSibling });
       });
       apply();
       if (!farmCanvasObserver && document.documentElement && typeof MutationObserver === 'function') {
@@ -796,6 +1180,31 @@ function pageBridgeSource() {
         farmCanvasObserver.observe(document.documentElement, { childList: true, subtree: true });
       }
       return removedFarmCanvases.size;
+    };
+    const setFarmCanvasBackgrounded = (enabled) => {
+      if (enabled) {
+        const apply = () => document.querySelectorAll('canvas').forEach((canvas) => {
+          if (canvas.id === 'minimap') return;
+          if (!backgroundedFarmCanvases.has(canvas)) backgroundedFarmCanvases.set(canvas, {
+            visibility: canvas.style.getPropertyValue('visibility'),
+            priority: canvas.style.getPropertyPriority('visibility'),
+          });
+          canvas.style.setProperty('visibility', 'hidden', 'important');
+        });
+        apply();
+        if (!farmCanvasBackgroundObserver && document.documentElement && typeof MutationObserver === 'function') {
+          farmCanvasBackgroundObserver = new MutationObserver(apply);
+          farmCanvasBackgroundObserver.observe(document.documentElement, { childList: true, subtree: true });
+        }
+        return { success: true, reason: 'background-canvases-hidden-without-detaching', canvasCount: backgroundedFarmCanvases.size };
+      }
+      farmCanvasBackgroundObserver?.disconnect(); farmCanvasBackgroundObserver = null;
+      for (const [canvas, style] of backgroundedFarmCanvases) {
+        if (style.visibility) canvas.style.setProperty('visibility', style.visibility, style.priority);
+        else canvas.style.removeProperty('visibility');
+        backgroundedFarmCanvases.delete(canvas);
+      }
+      return { success: true, reason: 'background-canvas-visibility-restored', canvasCount: document.querySelectorAll('canvas').length };
     };
     const bridge = Object.freeze({
       version: 1,
@@ -854,14 +1263,38 @@ function pageBridgeSource() {
             ? { success: false, requestId: request.requestId, action: 'readFarmPoint', phase: 'read-location', reason: point.error, timestamp: new Date().toISOString() }
             : { success: true, requestId: request.requestId, action: 'readFarmPoint', phase: 'read-location', reason: 'location-read', timestamp: new Date().toISOString(), point };
         }
+        if (request.action === 'resetFarmMeter') return resetFarmMeter().then((result) => ({ ...result, requestId: request.requestId, action: request.action, phase: 'farm-meter-reset', timestamp: new Date().toISOString() }));
         if (request.action === 'buffState') return { success: true, requestId: request.requestId, action: request.action, phase: 'read-state', state: buffState(), timestamp: new Date().toISOString() };
+        if (request.action === 'pkState') return { success: true, requestId: request.requestId, action: request.action, phase: 'pk-read-state', state: pkState(), timestamp: new Date().toISOString() };
+        if (request.action === 'pkSelectClass') {
+          if (typeof request.classId !== 'string' || !/^[a-z0-9]+$/.test(request.classId)) return { success: false, requestId: request.requestId, action: request.action, phase: 'pk-class-select', reason: 'invalid-class-id', timestamp: new Date().toISOString() };
+          const state = pkState();
+          if (!state.ready) return { success: false, requestId: request.requestId, action: request.action, phase: 'pk-class-select', reason: state.readyReason || 'class-switch-not-ready', timestamp: new Date().toISOString() };
+          if (!new Set(['swordman', 'mage', 'archer', 'acolyte', 'merchant', 'thief', 'mamushi', 'nekobaku', 'kensei', 'ironfist', 'king', 'sinister', 'harvestknight']).has(request.classId)) return { success: false, requestId: request.requestId, action: request.action, phase: 'pk-class-select', reason: 'class-id-unsupported', method: 'packet', classId: request.classId, timestamp: new Date().toISOString() };
+          const sent = sendAllowedPacket({ type: 'changeClass', classId: request.classId });
+          if (!sent) return { success: false, requestId: request.requestId, action: request.action, phase: 'pk-class-select', reason: 'class-packet-unavailable', method: 'packet', classId: request.classId, timestamp: new Date().toISOString() };
+          return { success: true, requestId: request.requestId, action: request.action, phase: 'pk-class-select', reason: 'class-packet-sent', method: 'packet', classId: request.classId, timestamp: new Date().toISOString() };
+        }
         if (request.action === 'farmState') return { success: true, requestId: request.requestId, action: request.action, phase: 'read-farm-state', state: farmState(), timestamp: new Date().toISOString() };
+        if (request.action === 'worldBossState') return worldBossState().then((state) => ({ ...state, requestId: request.requestId, action: request.action, phase: 'world-boss-read-state', timestamp: new Date().toISOString() }));
+        if (request.action === 'worldBossEnter') return worldBossEnter().then((result) => ({ ...result, requestId: request.requestId, action: request.action, phase: 'world-boss-enter', timestamp: new Date().toISOString() }));
+        if (request.action === 'worldBossEnsureAuto') return worldBossEnsureAuto().then((result) => ({ ...result, requestId: request.requestId, action: request.action, phase: 'world-boss-auto', timestamp: new Date().toISOString() }));
+        if (request.action === 'worldBossPrepareReturn') return worldBossPrepareReturn().then((result) => ({ ...result, requestId: request.requestId, action: request.action, phase: 'world-boss-return-preparation', timestamp: new Date().toISOString() }));
+        if (request.action === 'worldBossApproach') return { ...worldBossApproach(), requestId: request.requestId, action: request.action, phase: 'world-boss-approach', timestamp: new Date().toISOString() };
+        if (request.action === 'worldBossRevive') return worldBossRevive().then((result) => ({ ...result, requestId: request.requestId, action: request.action, phase: 'world-boss-revive', timestamp: new Date().toISOString() }));
+        if (request.action === 'worldBossExit') return worldBossExit().then((result) => ({ ...result, requestId: request.requestId, action: request.action, phase: 'world-boss-exit', timestamp: new Date().toISOString() }));
+        if (request.action === 'worldBossSetRange') return setFarmRange(request.rangeEnabled, request.rangeRadius, true).then((result) => ({ ...result, requestId: request.requestId, action: request.action, phase: 'world-boss-range', timestamp: new Date().toISOString() }));
         if (request.action === 'dashboardAccessState') return { ...dashboardAccessState(), requestId: request.requestId, action: request.action, phase: 'dashboard-game-access-state', timestamp: new Date().toISOString() };
         if (request.action === 'farmScreenSaverUnlockGeometry') return { ...screenSaverUnlockGeometry(), requestId: request.requestId, action: request.action, phase: 'read-save-mode-unlock-geometry', timestamp: new Date().toISOString() };
         if (request.action === 'farmMinimapFrame') return { ...readMinimapFrame(), requestId: request.requestId, action: request.action, phase: 'minimap-frame', timestamp: new Date().toISOString() };
         if (request.action === 'farmMinimapClick') return { ...farmMinimapClick(request.frame, request.xFraction, request.yFraction), requestId: request.requestId, action: request.action, phase: 'minimap-click', timestamp: new Date().toISOString() };
         if (request.action === 'farmTravelStep') return farmTravelStep(request.anchor).then((result) => ({ ...result, requestId: request.requestId, action: request.action, phase: 'farm-travel-step', timestamp: new Date().toISOString() }));
         if (request.action === 'farmReleaseWalkKeys') { releaseFarmWalkKeys(); return { success: true, requestId: request.requestId, action: request.action, phase: 'farm-movement-cleanup', reason: 'farm-walk-keys-released', timestamp: new Date().toISOString() }; }
+        if (request.action === 'farmForgetMovementOwnership') {
+          releaseFarmWalkKeys(); farmDestinationKey = ''; farmDestinationSentAt = 0; farmDestinationProgressAt = 0; farmDestinationLastPosition = null; farmDestinationRetryCount = 0;
+          farmCanvasDestinationKey = ''; farmCanvasProgressAt = 0; farmCanvasStartPosition = null; farmCanvasRetryCount = 0;
+          return { success: true, requestId: request.requestId, action: request.action, phase: 'farm-movement-cleanup', reason: 'app-movement-ownership-reset', timestamp: new Date().toISOString() };
+        }
         if (request.action === 'farmUnlockScreenSaver') return unlockScreenSaver().then((success) => ({ success, requestId: request.requestId, action: request.action, phase: 'unlock-screen-saver', reason: success ? 'unlock-dragged' : 'unlock-control-unavailable', timestamp: new Date().toISOString() }));
         if (request.action === 'farmSetReviveMode') return { ...farmSetReviveMode(), requestId: request.requestId, action: request.action, phase: 'configure-revive', timestamp: new Date().toISOString() };
         if (request.action === 'farmDash') {
@@ -872,39 +1305,113 @@ function pageBridgeSource() {
           catch (error) { return { success: false, requestId: request.requestId, action: request.action, phase: 'dash', reason: error instanceof Error ? error.message : String(error), timestamp: new Date().toISOString() }; }
         }
         if (request.action === 'farmSetCanvas') {
-          if (request.enabled === true) { restoreFarmCanvas(); const count = applyFarmCanvasReduction(); return { success: true, requestId: request.requestId, action: request.action, phase: 'canvas', reason: 'canvases-replaced-with-placeholders', canvasCount: count, timestamp: new Date().toISOString() }; }
-          restoreFarmCanvas();
-          return { success: true, requestId: request.requestId, action: request.action, phase: 'canvas', reason: 'original-canvases-restored', canvasCount: document.querySelectorAll('canvas').length, timestamp: new Date().toISOString() };
+          if (request.enabled === true) {
+            const life = readCharacterLifeState();
+            if (!document.getElementById('mm-player-name') || life.lifeState !== 'alive' || !document.querySelector('canvas:not(#minimap)')) return { success: false, requestId: request.requestId, action: request.action, phase: 'canvas', reason: 'game-not-ready', timestamp: new Date().toISOString() };
+            restoreFarmCanvas(); const count = applyFarmCanvasReduction(); return { success: true, requestId: request.requestId, action: request.action, phase: 'canvas', reason: 'canvases-replaced-with-placeholders', canvasCount: count, timestamp: new Date().toISOString() };
+          }
+          const restored = restoreFarmCanvas();
+          const canvasCount = document.querySelectorAll('canvas').length;
+          return { success: restored.success, requestId: request.requestId, action: request.action, phase: 'canvas', reason: restored.success ? 'original-canvases-restored' : 'original-canvas-parent-unavailable', canvasCount, restoredCount: restored.restored, remainingCount: restored.remaining, timestamp: new Date().toISOString() };
+        }
+        if (request.action === 'farmSetCanvasBackgrounded') {
+          const result = setFarmCanvasBackgrounded(request.enabled === true);
+          return { ...result, requestId: request.requestId, action: request.action, phase: 'canvas-background', timestamp: new Date().toISOString() };
         }
         if (request.action === 'farmSetRange') return setFarmRange(request.rangeEnabled, request.rangeRadius).then((result) => ({ ...result, requestId: request.requestId, action: request.action, phase: result.deferred ? 'range-deferred' : 'range-readback', timestamp: new Date().toISOString() }));
         if (request.action === 'farmRevive') {
-          const game = window[Symbol.for('lumivara.controller.visualLabGame')]?.();
-          const scene = game?.scene?.getScenes?.(true)?.find((row) => row.player) || null;
-          if (!scene || typeof scene.reviveAtTown !== 'function') return { success: false, requestId: request.requestId, action: request.action, phase: 'revive', reason: 'revive-api-unavailable', timestamp: new Date().toISOString() };
-          scene.reviveAtTown();
-          return { success: true, requestId: request.requestId, action: request.action, phase: 'revive', reason: 'revive-requested', timestamp: new Date().toISOString() };
+          return { ...farmReviveAtTown(), requestId: request.requestId, action: request.action, phase: 'revive', timestamp: new Date().toISOString() };
         }
         if (request.action === 'farmToggleControl') {
+          if (request.name === 'screen-saver') return (async () => {
+            const before = isScreenSaverActive();
+            if (!clickBuffControl('screen-saver')) return { success: false, requestId: request.requestId, action: request.action, phase: 'screen-saver-click', reason: 'control-unavailable', timestamp: new Date().toISOString() };
+            const deadline = Date.now() + 3000;
+            while (Date.now() < deadline) {
+              const active = isScreenSaverActive();
+              if (active !== before) return { success: true, requestId: request.requestId, action: request.action, phase: 'screen-saver-readback', reason: active ? 'screen-saver-enabled' : 'screen-saver-disabled', active, timestamp: new Date().toISOString() };
+              await new Promise((resolve) => setTimeout(resolve, 50));
+            }
+            return { success: false, requestId: request.requestId, action: request.action, phase: 'screen-saver-readback', reason: 'screen-saver-state-unchanged', active: isScreenSaverActive(), timestamp: new Date().toISOString() };
+          })();
           const ok = request.name === 'auto-play' ? false : clickBuffControl(request.name);
-          return { success: ok, requestId: request.requestId, action: request.action, phase: 'farm-control', reason: request.name === 'auto-play' ? 'auto-controlled-by-dashboard-policy' : ok ? 'control-toggle-sent' : 'control-unavailable', timestamp: new Date().toISOString() };
+          return { success: ok, requestId: request.requestId, action: request.action, phase: 'farm-control', reason: request.name === 'auto-play' ? 'auto-controlled-by-dashboard-policy' : ok ? 'control-clicked' : 'control-unavailable', timestamp: new Date().toISOString() };
         }
-        if (request.action === 'farmSetAuto') {
-          const game = window[Symbol.for('lumivara.controller.visualLabGame')]?.();
-          const scene = game?.scene?.getScenes?.(true)?.find((row) => row.player) || null;
-          if (typeof scene?.setAuto === 'function') scene.setAuto(autoPolicyEnabled);
-          else if (farmState().auto !== String(autoPolicyEnabled)) {
-            if (!clickBuffControl('auto-play', 0, true)) return { success: false, requestId: request.requestId, action: request.action, phase: 'farm-control', reason: 'scene-auto-unavailable', timestamp: new Date().toISOString() };
+        if (request.action === 'farmShortcutAdjacentChannel') return (async () => {
+          const direction = request.direction === -1 ? -1 : request.direction === 1 ? 1 : 0;
+          const readChannel = () => {
+            for (const selector of ['#minimap-channel .channel-badge', '#minimap-channel .ch-channel', '.ch-channel', '#minimap-channel']) {
+              for (const element of document.querySelectorAll(selector)) {
+                if (element.hidden || element.getAttribute('aria-hidden') === 'true') continue;
+                for (const text of [element.textContent, element.getAttribute('aria-label'), element.getAttribute('title')]) {
+                  const value = String(text || '');
+                  const match = value.match(/(?:\\bPK(?:\\s*[·.-]?\\s*CH)?|\\b(?:CH|Channel)|ช่องที่|แชแนล)\\s*[:#-]?\\s*(\\d+)/i);
+                  if (!match) continue;
+                  const channel = Number(match[1]);
+                  if (!Number.isSafeInteger(channel) || channel <= 0) continue;
+                  const contextText = element.closest('#minimap-channel')?.textContent || '';
+                  const isPk = /\\bPK\\b/i.test(value) || /\\bPK\\b/i.test(contextText)
+                    || element.classList.contains('channel-pk') || Boolean(element.closest('.channel-pk'));
+                  return { channel, channelType: isPk ? 'pk' : 'normal' };
+                }
+              }
+            }
+            return null;
+          };
+          const current = readChannel();
+          if (!direction) return { success: false, requestId: request.requestId, action: request.action, phase: 'channel-validate', reason: 'invalid-direction', timestamp: new Date().toISOString() };
+          if (!Number.isSafeInteger(current?.channel) || !current?.channelType) return { success: false, requestId: request.requestId, action: request.action, phase: 'channel-read', reason: 'current-channel-unavailable', timestamp: new Date().toISOString() };
+          const opener = document.querySelector('#minimap-channel .channel-badge');
+          if (!opener) return { success: false, requestId: request.requestId, action: request.action, phase: 'channel-open', reason: 'channel-selector-unavailable', timestamp: new Date().toISOString() };
+          const visible = (element) => {
+            for (let node = element; node && node.nodeType === 1; node = node.parentElement) {
+              const style = getComputedStyle(node);
+              if (node.hidden || node.getAttribute('aria-hidden') === 'true' || style.display === 'none' || style.visibility === 'hidden') return false;
+            }
+            return Boolean(element);
+          };
+          const visibleChoices = () => [...document.querySelectorAll('.channel-grid .channel-cell')].filter(visible);
+          if (!visibleChoices().length) opener.click();
+          const deadline = Date.now() + 15000;
+          let target = null;
+          let choices = visibleChoices();
+          while (Date.now() < deadline && !choices.length) {
+            await new Promise((resolve) => setTimeout(resolve, 100));
+            choices = visibleChoices();
           }
-          if (typeof scene?.autoPlay === 'boolean' && scene.autoPlay !== autoPolicyEnabled) return { success: false, requestId: request.requestId, action: request.action, phase: 'farm-control', reason: 'auto-policy-readback-pending', timestamp: new Date().toISOString() };
-          return { success: true, requestId: request.requestId, action: request.action, phase: 'farm-control', reason: 'scene-auto-requested', timestamp: new Date().toISOString() };
+          if (!choices.length) return { success: false, requestId: request.requestId, action: request.action, phase: 'channel-select', reason: 'channel-list-unavailable', timestamp: new Date().toISOString() };
+          const candidates = choices.filter((button) => {
+              const number = Number(button.querySelector('.channel-num')?.textContent?.trim());
+              return Number.isSafeInteger(number) && number > 0 && !button.disabled
+                && button.classList.contains('channel-pk') === (current.channelType === 'pk')
+                && (number - current.channel) * direction > 0;
+            }).sort((a, b) => direction * (Number(a.querySelector('.channel-num')?.textContent) - Number(b.querySelector('.channel-num')?.textContent)));
+          target = candidates[0] || null;
+          if (!target) return { success: false, requestId: request.requestId, action: request.action, phase: 'channel-select', reason: 'adjacent-channel-unavailable', timestamp: new Date().toISOString() };
+          const number = Number(target.querySelector('.channel-num')?.textContent?.trim());
+          const latestBeforeClick = readChannel();
+          if (latestBeforeClick?.channel !== current.channel || latestBeforeClick?.channelType !== current.channelType) return { success: false, requestId: request.requestId, action: request.action, phase: 'channel-select', reason: 'channel-changed-before-selection', timestamp: new Date().toISOString() };
+          target.click();
+          const verifyBy = Date.now() + 15000;
+          let stableSamples = 0;
+          while (Date.now() < verifyBy) {
+            const latest = readChannel();
+            stableSamples = latest?.channel === number && latest?.channelType === current.channelType ? stableSamples + 1 : 0;
+            if (stableSamples >= 3) return { success: true, requestId: request.requestId, action: request.action, phase: 'channel-readback', reason: 'adjacent-channel-confirmed', channel: number, channelType: current.channelType, timestamp: new Date().toISOString() };
+            await new Promise((resolve) => setTimeout(resolve, 200));
+          }
+          return { success: false, requestId: request.requestId, action: request.action, phase: 'channel-readback', reason: 'channel-readback-failed', channel: number, timestamp: new Date().toISOString() };
+        })();
+        if (request.action === 'farmSetAuto') {
+          const result = applyAutoPolicy();
+          return { success: result.success, requestId: request.requestId, action: request.action, phase: 'farm-control', reason: result.reason, timestamp: new Date().toISOString() };
         }
         if (request.action === 'farmStop') return (async () => {
           buffActionEpoch += 1; releaseWalkKeys(); releaseFarmWalkKeys(); pendingMapKey = ''; walkProgressPosition = null; walkProgressCheckedAt = 0; farmDestinationKey = ''; farmDestinationSentAt = 0; farmCanvasDestinationKey = ''; farmCanvasProgressAt = 0; farmCanvasStartPosition = null;
           const game = window[Symbol.for('lumivara.controller.visualLabGame')]?.();
           const scene = game?.scene?.getScenes?.(true)?.find((row) => row.player) || null;
           if (scene) { scene.destination = null; scene.paths?.delete?.(scene.player); }
-          if (typeof scene?.setAuto === 'function') scene.setAuto(autoPolicyEnabled);
-          else if (farmState().auto !== String(autoPolicyEnabled)) clickBuffControl('auto-play', 0, true);
+          applyAutoPolicy();
           const lock = document.getElementById('auto-lock');
           if (lock?.getAttribute('aria-pressed') === 'true') {
             clickBuffControl('auto-lock');

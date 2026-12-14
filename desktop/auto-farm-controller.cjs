@@ -2,9 +2,10 @@ const { randomUUID } = require('node:crypto');
 
 function createAutoFarmController({ request, report = () => {}, onTraveling = async () => {}, now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout }) {
   let generation = 0; let enabled = false; let stopping = false; let phase = 'OFF'; let error = ''; let timer = null; let running = false;
-  let point = null; let config = {}; let deadHandled = false; let retries = 0; let mapTravelRequested = ''; let mapTravelStartedAt = 0; let travelAttempts = 0; let lastProgress = null; let missingLocationSince = 0; let nextPollDelay = 1000;
+  let point = null; let config = {}; let deadHandled = false; let reviveWaitSince = 0; let lifeUnknownSince = 0; let retries = 0; let mapTravelRequested = ''; let mapTravelStartedAt = 0; let travelAttempts = 0; let lastProgress = null; let missingLocationSince = 0; let nextPollDelay = 1000;
   let exactFarmCellArrival = false;
   let readyMapKey = '';
+  let nativeReviveManaged = false; let nativeMovementSince = null; let nativeMovementProgressAt = null; let nativeMovementLast = null; let nativeObserveUntil = 0;
   const mapMatchesPoint = (value) => {
     const normalized = String(value || '').trim().toLocaleLowerCase();
     return Boolean(normalized && [point?.mapKey, point?.mapName].some((target) => {
@@ -56,16 +57,25 @@ function createAutoFarmController({ request, report = () => {}, onTraveling = as
     throw new Error(`${name}-readback-failed`);
   };
   const handleDeath = async (token) => {
-    if (deadHandled) { emit('REVIVING'); return; }
+    const current = await state(token);
+    if (current.auto === 'true') {
+      await setTraveling(false, token);
+      if (deadHandled) { emit('WAITING_FOR_GAME_RETURN', 'game-auto-handling-death-and-return'); return; }
+      await call('farmForgetMovementOwnership', {}, token);
+      deadHandled = true; nativeReviveManaged = true; reviveWaitSince = now();
+      emit('WAITING_FOR_GAME_RETURN', 'game-auto-handling-death-and-return');
+      return;
+    }
+    if (deadHandled && nativeReviveManaged) { deadHandled = false; nativeReviveManaged = false; reviveWaitSince = 0; }
+    if (deadHandled) { emit('WAITING_FOR_TOWN_REVIVE'); return; }
     emit('DEATH_DETECTED');
-    await setControl('lock', false, token);
-    const mode = await call('farmSetReviveMode', {}, token);
-    if (!mode.success) throw new Error(mode.reason || 'town-revive-mode-unavailable');
+    if (current.lock === 'true') await setControl('lock', false, token);
     const revive = await call('farmRevive', {}, token);
     if (!revive.success) throw new Error(revive.reason || 'revive-unavailable');
     deadHandled = true;
+    reviveWaitSince = now();
     retries = 0;
-    emit('REVIVE_REQUESTED');
+    emit('RETURNING_TO_TOWN', revive.reason || 'town-revive-requested');
   };
   const tick = async (token) => {
     if (!active(token) || running) return;
@@ -73,14 +83,121 @@ function createAutoFarmController({ request, report = () => {}, onTraveling = as
     try {
       let current = await state(token);
       nextPollDelay = 1000;
-      if (current.dead) { await releaseMovement(token, current.walkKeysHeld); await setTraveling(true, token); if (!active(token)) return; await handleDeath(token); return; }
-      if (deadHandled) { deadHandled = false; mapTravelRequested = ''; }
-      const mapMatches = [current.mapKey, current.location?.mapKey, current.location?.mapName].some(mapMatchesPoint);
-      const sceneUiReady = current.sceneAvailable !== true || Boolean(current.uiMapKey)
-        && mapMatchesPoint(current.uiMapKey) && mapMatchesPoint(current.sceneMapKey || current.mapKey);
+      const lifeState = current.lifeState || (current.dead === true ? 'dead' : 'unknown');
       const coordsValid = current.x !== null && current.x !== undefined && current.x !== ''
         && current.y !== null && current.y !== undefined && current.y !== ''
         && Number.isFinite(Number(current.x)) && Number.isFinite(Number(current.y));
+      const mapReadbackReady = coordsValid && typeof current.mapKey === 'string' && Boolean(current.mapKey)
+        && (current.sceneAvailable !== true || current.sceneUiMapMatches === true);
+      if (lifeState === 'unknown' && current.screenSaver === true) {
+        await setTraveling(true, token);
+        if (!active(token)) return;
+        const fresh = await state(token);
+        current = fresh;
+        if (fresh.screenSaver === true) {
+          const unlocked = await call('farmUnlockScreenSaver', {}, token);
+          if (!unlocked.success) throw new Error(unlocked.reason || 'save-mode-unlock-unavailable');
+          const deadline = now() + 3000;
+          let verified = false;
+          while (active(token) && now() < deadline) {
+            current = await state(token);
+            if (current.screenSaver === false) { verified = true; break; }
+            await new Promise((resolve) => setTimer(resolve, 100));
+          }
+          if (!active(token)) return;
+          if (!verified) throw new Error('save-mode-unlock-unconfirmed');
+        }
+        nextPollDelay = 200;
+        emit('WAITING_FOR_LIFE_STATE', 'save-mode-unlocked-reading-life-state');
+        return;
+      }
+      if (lifeState === 'dead') {
+        lifeUnknownSince = 0;
+        await releaseMovement(token, current.walkKeysHeld);
+        if (current.auto !== 'true') await setTraveling(true, token);
+        if (!active(token)) return;
+        if (!nativeReviveManaged && deadHandled && reviveWaitSince && now() - reviveWaitSince >= 90_000) {
+          enabled = false; emit('ERROR', 'town-revive-readback-timeout');
+          await request({ requestId: randomUUID(), action: 'farmStop' }).catch(() => {});
+          await setTraveling(false, token);
+          return;
+        }
+        await handleDeath(token);
+        nextPollDelay = 1000;
+        return;
+      }
+      const nativeMovement = current.auto === 'true' && current.sceneMovementActive === true
+        && current.sceneMovementStalled !== true && current.appMovementActive !== true;
+      if (nativeMovement) {
+        const position = { map: current.sceneMapKey || current.mapKey || '', x: current.sceneX, y: current.sceneY };
+        if (nativeMovementSince === null) { nativeMovementSince = now(); nativeMovementProgressAt = now(); nativeMovementLast = position; }
+        else if (position.map !== nativeMovementLast?.map || Number.isFinite(position.x) && Number.isFinite(position.y)
+          && Number.isFinite(nativeMovementLast?.x) && Number.isFinite(nativeMovementLast?.y)
+          && Math.hypot(position.x - nativeMovementLast.x, position.y - nativeMovementLast.y) >= 1) {
+          nativeMovementLast = position; nativeMovementProgressAt = now();
+        }
+        nextPollDelay = 350;
+        await setTraveling(false, token);
+        if (!active(token)) return;
+        lastProgress = null; travelAttempts = 0;
+        emit('WAITING_FOR_GAME_RETURN', 'game-auto-movement-in-progress');
+        return;
+      }
+      const nativeCoordinateProgress = current.auto === 'true' && current.sceneMovementActive !== true
+        && current.sceneMovementStalled !== true && current.appMovementActive !== true
+        && Number.isFinite(current.sceneX) && Number.isFinite(current.sceneY);
+      if (nativeCoordinateProgress) {
+        const position = { map: current.sceneMapKey || current.mapKey || '', x: current.sceneX, y: current.sceneY };
+        if (nativeMovementSince === null) { nativeMovementSince = now(); nativeMovementProgressAt = now(); nativeMovementLast = position; }
+        else if (position.map !== nativeMovementLast?.map || Math.hypot(position.x - nativeMovementLast.x, position.y - nativeMovementLast.y) >= 1) {
+          nativeMovementLast = position; nativeMovementProgressAt = now();
+        }
+        if (now() - nativeMovementSince < 3000 || now() - nativeMovementProgressAt < 10_000) {
+          await setTraveling(false, token);
+          if (!active(token)) return;
+          lastProgress = null; travelAttempts = 0; nextPollDelay = 350;
+          emit('WAITING_FOR_GAME_RETURN', 'observing-game-auto-movement');
+          return;
+        }
+      } else { nativeMovementSince = null; nativeMovementProgressAt = null; nativeMovementLast = null; }
+      if (deadHandled) {
+        if (lifeState !== 'alive' || !mapReadbackReady) {
+          if (reviveWaitSince && now() - reviveWaitSince >= 90_000) {
+            enabled = false; emit('ERROR', 'town-revive-readback-timeout');
+            await request({ requestId: randomUUID(), action: 'farmStop' }).catch(() => {});
+            await setTraveling(false, token);
+            return;
+          }
+          nextPollDelay = 350;
+          emit(lifeState === 'unknown' ? 'WAITING_FOR_REVIVE_READBACK' : 'WAITING_FOR_TOWN_MAP', current.lifeStateReason || 'waiting-for-revive-and-map-readback');
+          return;
+        }
+        if (nativeReviveManaged) nativeObserveUntil = now() + 3000;
+        deadHandled = false; reviveWaitSince = 0; mapTravelRequested = ''; mapTravelStartedAt = 0;
+      }
+      if (nativeObserveUntil && now() < nativeObserveUntil) {
+        lastProgress = null; travelAttempts = 0; nextPollDelay = 350;
+        emit('WAITING_FOR_GAME_RETURN', 'observing-game-return-after-revive');
+        return;
+      }
+      nativeObserveUntil = 0;
+      nativeReviveManaged = false;
+      if (lifeState === 'unknown') {
+        if (!lifeUnknownSince) lifeUnknownSince = now();
+        if (now() - lifeUnknownSince >= 30_000) {
+          enabled = false; emit('ERROR', 'character-life-state-unavailable');
+          await request({ requestId: randomUUID(), action: 'farmStop' }).catch(() => {});
+          await setTraveling(false, token);
+          return;
+        }
+        nextPollDelay = 350;
+        emit('WAITING_FOR_LIFE_STATE', current.lifeStateReason || 'character-life-state-unconfirmed');
+        return;
+      }
+      lifeUnknownSince = 0;
+      const mapMatches = [current.mapKey, current.location?.mapKey, current.location?.mapName].some(mapMatchesPoint);
+      const sceneUiReady = current.sceneAvailable !== true || Boolean(current.uiMapKey)
+        && mapMatchesPoint(current.uiMapKey) && mapMatchesPoint(current.sceneMapKey || current.mapKey);
       if (!mapMatches) exactFarmCellArrival = false;
       if (!mapMatches || !sceneUiReady) {
         readyMapKey = '';
@@ -150,6 +267,11 @@ function createAutoFarmController({ request, report = () => {}, onTraveling = as
           emit('WAITING_FOR_MAP', result.reason);
           return;
         }
+        if (result.reason === 'waiting-for-existing-game-movement') {
+          lastProgress = null; travelAttempts = 0; nextPollDelay = 350;
+          emit('WAITING_FOR_GAME_RETURN', 'game-movement-started-before-farm-command');
+          return;
+        }
         mapTravelRequested = point.mapKey;
         mapTravelStartedAt = now();
         emit(result.command === 'town-trip' ? 'TOWN_TRIP_REQUESTED' : 'WAITING_FOR_MAP', result.reason || '');
@@ -176,6 +298,11 @@ function createAutoFarmController({ request, report = () => {}, onTraveling = as
       nextPollDelay = 350;
       const step = await call('farmTravelStep', { anchor: { mapKey: point.mapKey, mapName: point.mapName, x: point.x, y: point.y, tolerance: config.arrivalTolerance ?? 3 } }, token);
       if (!step.success) throw new Error(step.reason || 'farm-movement-unavailable');
+      if (step.reason === 'waiting-for-existing-game-movement') {
+        lastProgress = null; travelAttempts = 0; nextPollDelay = 350;
+        emit('WAITING_FOR_GAME_RETURN', 'game-movement-started-before-farm-command');
+        return;
+      }
       if (step.command === 'minimap-click') exactFarmCellArrival = true;
       retries = 0;
       if (step.arrived) emit('VERIFYING_ARRIVAL');
@@ -192,7 +319,7 @@ function createAutoFarmController({ request, report = () => {}, onTraveling = as
     if (!farmPoint) return { success: false, reason: 'farm-point-not-saved' };
     if (stopping) return { success: false, reason: 'auto-farm-stopping' };
     if (enabled) return { success: true, reason: 'already-running' };
-    generation += 1; enabled = true; point = { ...farmPoint }; config = { ...farmConfig }; deadHandled = false; retries = 0; mapTravelRequested = ''; mapTravelStartedAt = 0; travelAttempts = 0; lastProgress = null; missingLocationSince = 0; nextPollDelay = 1000; exactFarmCellArrival = false; readyMapKey = '';
+    generation += 1; enabled = true; point = { ...farmPoint }; config = { ...farmConfig }; deadHandled = false; nativeReviveManaged = false; nativeMovementSince = null; nativeObserveUntil = 0; retries = 0; mapTravelRequested = ''; mapTravelStartedAt = 0; travelAttempts = 0; lastProgress = null; missingLocationSince = 0; nextPollDelay = 1000; exactFarmCellArrival = false; readyMapKey = '';
     const token = generation; emit('STARTING'); void tick(token).finally(() => schedule(token));
     return { success: true, reason: 'auto-farm-started' };
   };
@@ -210,8 +337,23 @@ function createAutoFarmController({ request, report = () => {}, onTraveling = as
   const update = async (farmPoint, farmConfig = config) => {
     if (!enabled) return { success: true, reason: 'auto-farm-not-running' };
     if (!farmPoint) return { success: false, reason: 'farm-point-not-saved' };
+    if (JSON.stringify(point) === JSON.stringify(farmPoint) && JSON.stringify(config) === JSON.stringify(farmConfig)) return { success: true, reason: 'auto-farm-configuration-unchanged' };
     const token = generation;
     if (timer !== null) clearTimer(timer);
+    let liveState = null;
+    try { const readback = await request({ requestId: randomUUID(), action: 'farmState' }); if (readback?.success) liveState = readback.state; } catch {}
+    if (generation !== token || !enabled) return { success: false, reason: 'cancelled' };
+    const nativeReturnInProgress = liveState?.auto === 'true' && (liveState.lifeState === 'dead'
+      || liveState.sceneMovementActive === true && liveState.sceneMovementStalled !== true && liveState.appMovementActive !== true
+      || nativeReviveManaged || nativeObserveUntil > now()
+      || liveState.sceneMovementActive !== true && nativeMovementSince !== null && now() - nativeMovementProgressAt < 10_000);
+    if (nativeReturnInProgress) {
+      generation += 1; point = { ...farmPoint }; config = { ...farmConfig }; retries = 0; travelAttempts = 0; mapTravelRequested = ''; mapTravelStartedAt = 0; lastProgress = null;
+      if (nativeMovementSince === null) { nativeMovementSince = now(); nativeMovementProgressAt = now(); nativeMovementLast = { map: liveState.sceneMapKey || liveState.mapKey || '', x: liveState.sceneX, y: liveState.sceneY }; }
+      if (timer !== null) clearTimer(timer); timer = null; stopping = false; emit('WAITING_FOR_GAME_RETURN', 'settings-updated-during-game-auto-movement');
+      const nextToken = generation; void tick(nextToken).finally(() => schedule(nextToken));
+      return { success: true, reason: 'auto-farm-updated-during-game-return' };
+    }
     stopping = true; emit('RECONFIGURING');
     let cleanup;
     try { cleanup = await request({ requestId: randomUUID(), action: 'farmStop' }); }

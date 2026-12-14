@@ -1,5 +1,20 @@
 const DASHBOARD_POLL_SCRIPT = `(() => {
   const text = (id) => document.getElementById(id)?.textContent?.trim() || '';
+  const farmMeterSection = document.getElementById('farm-meter');
+  const farmMeter = farmMeterSection ? (() => {
+    const value = (key) => farmMeterSection.querySelector('[data-k="' + key + '"]')?.textContent?.trim() || null;
+    return { running: farmMeterSection.classList.contains('running'), time: value('time'), silverTotal: value('silverTotal'),
+      silverRate: value('silverRate'), expLabel: value('expLabel'), expTotal: value('expTotal'), expShare: value('expShare'),
+      expRate: value('expRate'), dpsTotal: value('dpsTotal'), dpsRate: value('dpsRate'), killsTotal: value('killsTotal'),
+      killsRate: value('killsRate'), job: value('job'), eta: value('eta'), recent: value('recent'), best: value('best'), crit: value('crit') };
+  })() : null;
+  const statusPanel = document.getElementById('status-derived');
+  const statusDerived = statusPanel ? [...statusPanel.querySelectorAll('[data-stat]')].slice(0, 80).map((row) => ({
+    key: row.getAttribute('data-stat') || '',
+    label: row.querySelector('span')?.textContent?.trim() || null,
+    value: row.querySelector('b')?.textContent?.trim() || null,
+    tip: row.getAttribute('data-tip')?.trim() || null,
+  })) : null;
   const storageWindow = document.getElementById('storage-window') || document.querySelector('[data-window="storage-window"]');
   const storageStyle = storageWindow ? getComputedStyle(storageWindow) : null;
   const storageVisible = !!(storageWindow && !storageWindow.hidden && !storageWindow.hasAttribute('hidden')
@@ -9,16 +24,76 @@ const DASHBOARD_POLL_SCRIPT = `(() => {
   const storageSolo = storageText.match(/^\\s*([\\d,]+)/);
   const storageCurrent = storage ? Number(storage[1].replace(/,/g, ''))
     : (storageSolo ? Number(storageSolo[1].replace(/,/g, '')) : null);
+  const deathWindow = document.getElementById('death-window');
+  const isVisible = (element) => { const rect = element?.getBoundingClientRect(); const style = element ? getComputedStyle(element) : null;
+    return !!(element && !element.hidden && !element.hasAttribute('hidden') && element.getAttribute('aria-hidden') !== 'true'
+      && rect?.width > 0 && rect?.height > 0 && style.display !== 'none' && style.visibility !== 'hidden'); };
+  const deathPkLog = document.getElementById('death-pk-log');
+  const deathPkLogText = () => {
+    if (!isVisible(deathPkLog) || deathPkLog.matches('button,[role="button"]')) return '';
+    const clone = deathPkLog.cloneNode(true);
+    clone.querySelectorAll('button,[role="button"]').forEach((button) => button.remove());
+    return (clone.innerText || clone.textContent || '').replace(/\\s+/g, ' ').trim();
+  };
+  const playerName = text('mm-player-name');
+  const className = text('mm-player-class');
+  const deathCauseElement = document.getElementById('death-cause');
+  const deathCause = deathCauseElement && isVisible(deathWindow) ? [deathCauseElement.querySelector('strong')?.textContent?.trim(), deathCauseElement.querySelector('b')?.textContent?.trim()]
+    .filter(Boolean).join(' · ') || (deathCauseElement.innerText || deathCauseElement.textContent || '').replace(/\\s+/g, ' ').trim() : '';
+  const deathKiller = isVisible(deathWindow) ? deathCauseElement?.querySelector('strong')?.textContent?.trim() || '' : '';
+  const nearbyFoes = [...document.querySelectorAll('#foe-panel .foe-list .foe-row')].slice(0, 100).map((row) => ({
+    id: row.getAttribute('data-id') || '', name: row.querySelector('.foe-who b')?.textContent?.trim() || ''
+  })).filter((row) => row.id && row.name);
+  const foePanel = document.getElementById('foe-panel');
+  const foeList = foePanel?.querySelector('.foe-list') || null;
+  const foeSignature = JSON.stringify(nearbyFoes);
+  const foeTracker = window.__lumivaraPkFoeSample || { signature: null, changedAt: null };
+  if (foeTracker.signature !== foeSignature) { foeTracker.signature = foeSignature; foeTracker.changedAt = new Date().toISOString(); }
+  window.__lumivaraPkFoeSample = foeTracker;
+  const saverElement = document.getElementById('battery-saver');
+  const shownByStyle = (element) => {
+    if (!element) return false;
+    for (let node = element; node && node.nodeType === 1; node = node.parentElement) {
+      const style = getComputedStyle(node);
+      if (node.hidden || node.getAttribute('aria-hidden') === 'true' || style.display === 'none' || style.visibility === 'hidden') return false;
+    }
+    return true;
+  };
+  const foePanelVisible = shownByStyle(foePanel);
+  const foeListVisible = shownByStyle(foeList);
+  const characterSelector = document.querySelector('.char-slots[role="listbox"]');
+  const characterSelectorVisible = shownByStyle(characterSelector)
+    && [...characterSelector.querySelectorAll('button.char-slot[role="option"]')].some(isVisible);
+  const pkClassControlsPresent = [...document.querySelectorAll('button.qc-slot')].some((row) => {
+    const key = row.querySelector('kbd')?.textContent?.trim() || '';
+    return /^F[6-9]$/.test(key) && row.isConnected && !row.disabled && row.getAttribute('aria-disabled') !== 'true';
+  });
   const weightBadge = document.getElementById('bag-weight-badge')?.textContent || '';
   const weight = (weightBadge.match(/(\\d+(?:\\.\\d+)?)\\s*%/)
     || text('menu-premium-weight').match(/(\\d+(?:\\.\\d+)?)\\s*%/));
-  const hp = text('mm-val-hp').match(/^([\\d,]+(?:\\.\\d+)?)\\s*\\//);
+  const saverVisible = isVisible(document.getElementById('battery-saver'));
+  const saverName = saverVisible ? document.querySelector('#battery-saver .bs-name')?.textContent?.trim().replace(/\\s*[·|].*$/, '') || '' : '';
+  const saverHpText = saverVisible ? document.querySelector('#battery-saver .bs-bar.bs-hp')?.textContent || '' : '';
+  const saverHp = saverHpText.match(/HP\\s*([\\d,]+(?:\\.\\d+)?)\\s*\\/\\s*([\\d,]+(?:\\.\\d+)?)/i);
+  const hudHpText = text('mm-val-hp');
+  const hpText = saverVisible && saverHp && Number(saverHp[2].replace(/,/g, '')) > 0
+    ? saverHp[1] + ' / ' + saverHp[2] : hudHpText;
+  const hp = hpText.match(/^([\\d,]+(?:\\.\\d+)?)\\s*\\//);
   const hpValue = hp ? Number(hp[1].replace(/,/g, '')) : null;
-  const revive = document.getElementById('revive-here-button') || document.getElementById('revive-button');
-  const rect = revive?.getBoundingClientRect();
-  const style = revive ? getComputedStyle(revive) : null;
-  const reviveVisible = !!(revive && !revive.hidden && revive.getAttribute('aria-hidden') !== 'true'
-    && rect && rect.width > 0 && rect.height > 0 && style.display !== 'none' && style.visibility !== 'hidden');
+  const reviveState = (button) => {
+    const rect = button?.getBoundingClientRect();
+    const style = button ? getComputedStyle(button) : null;
+    return !!(button && !button.hidden && !button.hasAttribute('hidden') && button.getAttribute('aria-hidden') !== 'true'
+      && rect && rect.width > 0 && rect.height > 0 && style.display !== 'none' && style.visibility !== 'hidden');
+  };
+  const townReviveVisible = reviveState(document.getElementById('revive-button'));
+  const reviveHereVisible = reviveState(document.getElementById('revive-here-button'));
+  const reviveVisible = townReviveVisible || reviveHereVisible;
+  const saverHpCurrent = saverHp ? Number(saverHp[1].replace(/,/g, '')) : null;
+  const saverHpMax = saverHp ? Number(saverHp[2].replace(/,/g, '')) : null;
+  const saverHpValid = saverVisible && Number.isFinite(saverHpCurrent) && Number.isFinite(saverHpMax) && saverHpMax > 0;
+  const lifeState = reviveVisible || saverHpValid && saverHpCurrent === 0 ? 'dead'
+    : Number.isFinite(hpValue) && hpValue > 0 && !reviveVisible ? 'alive' : 'unknown';
   const bagSpaceText = document.getElementById('bag-weight')?.getAttribute('title')
     || document.getElementById('bag-summary')?.textContent || '';
   const bagSpace = bagSpaceText.match(/(?:ช่อง(?:ที่ใช้)?|slots?)\\s*:?\\s*([\\d,]+)\\s*\\/\\s*([\\d,]+)/i);
@@ -48,15 +123,37 @@ const DASHBOARD_POLL_SCRIPT = `(() => {
     }
     if (channel !== null) break;
   }
+  const channelNode = document.querySelector('#minimap-channel');
+  const currentBadge = channelNode?.querySelector('.channel-badge.channel-current, .ch-channel.channel-current, .channel-badge:not(.channel-option), .ch-channel:not(.channel-option)') || null;
+  const regionRows = [...document.querySelectorAll('.channel-col.channel-regions .channel-row')];
+  const markedCurrentRegion = regionRows.find((row) => row.querySelector('em')?.textContent?.includes('อยู่ตอนนี้'));
+  const disabledRegionRows = regionRows.filter((row) => row.disabled || row.getAttribute('aria-disabled') === 'true');
+  const currentRegionRow = markedCurrentRegion || (disabledRegionRows.length === 1 ? disabledRegionRows[0] : null);
+  const pickerRegionCode = currentRegionRow?.querySelector('.channel-num.channel-code')?.textContent?.trim() || '';
+  const regionText = [currentBadge?.getAttribute('data-region'), currentBadge?.getAttribute('aria-label'), currentBadge?.getAttribute('title'), currentBadge?.textContent,
+    channelNode?.getAttribute('data-region'), channelNode?.getAttribute('aria-label'), channelNode?.getAttribute('title'), pickerRegionCode].filter(Boolean).join(' ');
+  const regionMatch = regionText.match(/\\b(SEA|EA|EU|NA|AU)\\b/i);
+  const region = regionMatch ? regionMatch[1].toUpperCase() : null;
   return { storage: storageCurrent,
     storageMax: storage ? Number(storage[2].replace(/,/g, '')) : null,
     weight: weight ? Number(weight[1]) : null,
     bagCount: bagSpace ? Number(bagSpace[1].replace(/,/g, '')) : null,
     bagMax: bagSpace ? Number(bagSpace[2].replace(/,/g, '')) : null, hp: hpValue,
-    dead: hpValue === 0 && reviveVisible,
+    dead: lifeState === 'dead' || isVisible(deathWindow), lifeState: lifeState === 'dead' || isVisible(deathWindow) ? 'dead' : lifeState,
+    deathCause, deathKiller, nearbyFoes, foePanelPresent: Boolean(foePanel), foeListPresent: Boolean(foeList),
+    foePanelVisible, foeListVisible, foeDomChangedAt: foeTracker.changedAt,
+    // Save Mode may make the HUD HP read unavailable while the nearby list
+    // remains readable. Unknown HP is not evidence that the list is unknown.
+    foesAvailable: Boolean(foePanel && foeList && (playerName || pkClassControlsPresent) && !characterSelectorVisible && lifeState !== 'dead' && !isVisible(deathWindow)),
+    characterSelectorVisible,
+    pkClassControlsPresent,
+    screenSaver: saverElement ? isVisible(saverElement) : null,
+    deathPk: isVisible(deathPkLog), deathPkLog: deathPkLogText(),
+    characterName: playerName || saverName, className, region, channel, channelType, storageVisible, storageFull: Boolean(storageVisible && storage && Number(storage[2].replace(/,/g, '')) > 0 && storageCurrent >= Number(storage[2].replace(/,/g, ''))),
+    townReviveVisible, reviveHereVisible,
     location: mapName && coords && [x, y].every((value) => Number.isFinite(value) && value >= 0 && value <= 100)
       ? { mapName, mapTip, mapKey: rawMapKey && rawMapKey !== '-' ? rawMapKey : mapName, x, y, channel, channelType } : null,
-    sampledAt: new Date().toISOString() };
+    farmMeter, statusDerived, sampledAt: new Date().toISOString() };
 })()`;
 
 function normalizeDashboardData(data, now = Date.now()) {
@@ -64,10 +161,37 @@ function normalizeDashboardData(data, now = Date.now()) {
   const sampledAt = Date.parse(data.sampledAt);
   if (!Number.isFinite(sampledAt) || sampledAt > now + 60_000) return null;
   const numericOrNull = (value) => Number.isFinite(value) && value >= 0 ? value : null;
+  const farmMeter = data.farmMeter && typeof data.farmMeter === 'object' ? {
+    running: data.farmMeter.running === true,
+    ...Object.fromEntries(['time', 'silverTotal', 'silverRate', 'expLabel', 'expTotal', 'expShare', 'expRate', 'dpsTotal', 'dpsRate', 'killsTotal', 'killsRate', 'job', 'eta', 'recent', 'best', 'crit']
+      .map((key) => [key, typeof data.farmMeter[key] === 'string' ? data.farmMeter[key].slice(0, 80) : null])),
+  } : null;
+  const statusDerived = Array.isArray(data.statusDerived) ? data.statusDerived.slice(0, 80).map((row) => ({
+    key: typeof row?.key === 'string' ? row.key.slice(0, 48) : '',
+    label: typeof row?.label === 'string' ? row.label.slice(0, 80) : null,
+    value: typeof row?.value === 'string' ? row.value.slice(0, 80) : null,
+    tip: typeof row?.tip === 'string' ? row.tip.slice(0, 160) : null,
+  })) : null;
   return {
     storage: numericOrNull(data.storage), storageMax: numericOrNull(data.storageMax),
     weight: numericOrNull(data.weight), bagCount: numericOrNull(data.bagCount), bagMax: numericOrNull(data.bagMax),
     hp: numericOrNull(data.hp), dead: data.dead === true,
+    deathCause: typeof data.deathCause === 'string' ? data.deathCause.slice(0, 160) : '',
+    deathKiller: typeof data.deathKiller === 'string' ? data.deathKiller.trim().slice(0, 80) : '',
+    nearbyFoes: Array.isArray(data.nearbyFoes) ? data.nearbyFoes.slice(0, 100).map((foe) => ({ id: String(foe?.id || '').slice(0, 100), name: String(foe?.name || '').trim().slice(0, 80) })).filter((foe) => foe.id && foe.name) : [],
+    foePanelPresent: data.foePanelPresent === true, foeListPresent: data.foeListPresent === true,
+    foePanelVisible: data.foePanelVisible === true, foeListVisible: data.foeListVisible === true,
+    characterSelectorVisible: data.characterSelectorVisible === true,
+    pkClassControlsPresent: data.pkClassControlsPresent === true,
+    foeDomChangedAt: typeof data.foeDomChangedAt === 'string' ? data.foeDomChangedAt : null,
+    screenSaver: data.screenSaver === true ? true : data.screenSaver === false ? false : null,
+    foesAvailable: data.foesAvailable === true,
+    deathPk: data.deathPk === true, deathPkLog: typeof data.deathPkLog === 'string' ? data.deathPkLog.slice(0, 300) : '',
+    characterName: typeof data.characterName === 'string' ? data.characterName.trim().slice(0, 48) : '',
+    className: typeof data.className === 'string' ? data.className.trim().slice(0, 48) : '',
+    storageVisible: data.storageVisible === true, storageFull: data.storageFull === true,
+    lifeState: data.lifeState === 'dead' || data.dead === true ? 'dead'
+      : data.lifeState === 'alive' || Number.isFinite(data.hp) && data.hp > 0 ? 'alive' : 'unknown',
     location: data.location && typeof data.location.mapName === 'string'
       && Number.isFinite(data.location.x) && data.location.x >= 0 && data.location.x <= 100
       && Number.isFinite(data.location.y) && data.location.y >= 0 && data.location.y <= 100
@@ -75,7 +199,9 @@ function normalizeDashboardData(data, now = Date.now()) {
         x: data.location.x, y: data.location.y,
         channel: Number.isSafeInteger(data.location.channel) && data.location.channel > 0 ? data.location.channel : null,
         channelType: data.location.channelType === 'pk' ? 'pk' : 'normal' } : null,
-    sampledAt: new Date(sampledAt).toISOString(),
+    channel: Number.isSafeInteger(data.channel) && data.channel > 0 ? data.channel : null,
+    channelType: data.channelType === 'pk' ? 'pk' : 'normal', region: ['SEA','EA','EU','NA','AU'].includes(data.region) ? data.region : null,
+    farmMeter, statusDerived, sampledAt: new Date(sampledAt).toISOString(),
   };
 }
 
@@ -85,13 +211,13 @@ function updateDeathRecord(record, data, now = new Date()) {
     observed: current.observed === true, latched: current.latched === true,
     log: Array.isArray(current.log) ? current.log.filter((row) => typeof row === 'string').slice(0, 50) : [] };
   if (!data) return next;
-  if (data.dead || (Number.isFinite(data.hp) && data.hp > 0)) next.observed = true;
+  if (data.lifeState === 'dead' || data.lifeState === 'alive' || data.dead || (Number.isFinite(data.hp) && data.hp > 0)) next.observed = true;
   if (data.dead && !next.latched) {
     next.count += 1;
     next.log.unshift(`${now.toISOString()} · ตาย ${next.count}`);
     next.log = next.log.slice(0, 50);
     next.latched = true;
-  } else if (!data.dead && Number.isFinite(data.hp) && data.hp > 0) next.latched = false;
+  } else if (data.lifeState === 'alive' || !data.dead && Number.isFinite(data.hp) && data.hp > 0) next.latched = false;
   return next;
 }
 

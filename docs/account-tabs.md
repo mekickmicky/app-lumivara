@@ -13,8 +13,8 @@ The game profile card (`#mm-profile-card`) supplies the tab data. The selectors 
 | Current class | `#mm-player-class` | Selects the small class icon over the portrait. |
 | Level | `#mm-player-level` | Shown beside the name. |
 | Silver | `#mm-player-silver` | Compact value on the tab; the parent `data-tip` provides the exact amount on hover and to assistive technology. |
-| HP | `#mm-val-hp` | Current and maximum HP are converted to a red fill percentage; the tab shows a compact bar without numbers. |
-| SP | `#mm-val-sp` | Current and maximum SP are converted to a blue fill percentage; the tab shows a compact bar without numbers. |
+| HP | `#mm-val-hp`; while the visible `#battery-saver` overlay is active, `.bs-card .bs-hp span` is used when the normal value is unavailable or invalid | Current and maximum HP are shown centered over the red bar, whose fill reflects current HP as a percentage of maximum HP; when shield HP exists, a purple bar overlays the red fill. |
+| SP | `#mm-val-sp`; while the visible `#battery-saver` overlay is active, `.bs-card .bs-sp span` is used when the normal value is unavailable or invalid | Current and maximum SP are shown centered over the blue bar, whose fill reflects the current SP percentage. |
 
 ## Code ownership
 
@@ -25,7 +25,7 @@ The game profile card (`#mm-profile-card`) supplies the tab data. The selectors 
 - `desktop/preload.cjs` allows account status, readiness, info, and Buff overlay events to reach the renderer.
 - `desktop/renderer/account-tabs.js` builds and updates the sidebar tabs and applies an account-keyed full-button overlay. The overlay appears only for an enabled character rotation with a confirmed visible selector, no game-ready state, and a future countdown deadline. It shows `BUFF` and `CD MM:SS`, updates once per second without additional page reads, keeps the tab clickable, and updates its accessible name. `renderer.js` handles account selection and IPC wiring; `style.css` owns layout and colors.
 
-The character name, class, and portrait are saved in the app's `accounts.json` and reappear after a restart. Level, silver, and HP/SP fill percentages stay in memory and refresh from the game page. Missing level or silver values show `—`; missing HP/SP values leave the bars empty. When the profile card is unavailable or the account opens an auth page, live values clear while the tab keeps the last saved identity. The class icon is an app icon chosen from the class name, while the portrait comes from the game.
+The character name, class, and portrait are saved in the app's `accounts.json` and reappear after a restart. Level, silver, HP/SP values, and fill percentages stay in memory and refresh from the game page. HP/SP current and maximum values appear centered inside their bars in both the account tab and dashboard; long values stay within the track and expose their full text on hover. Missing level or silver values show `—`; missing HP/SP values leave the bars empty and their numeric labels blank. When the profile card is unavailable, visible Save Mode vital text can still supply HP/SP while the saved identity remains. If neither source provides readable vitals (or the account opens an auth page), live values clear. The class icon is an app icon chosen from the class name, while the portrait comes from the game.
 
 Buff overlay state is volatile runtime data and remains isolated by account ID. Rotation countdowns derive from the controller's `nextRunAt`; the renderer ticks each account's existing timestamp once per second. The selector overlay is shown only after the page bridge confirms the selector and configured character slot. It clears on login readback, Stop, reload, expiry, or account removal. A lost CDP response alone never activates the overlay.
 

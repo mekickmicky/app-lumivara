@@ -1,17 +1,41 @@
-const accountTabDataScript = `(() => {
+const accountTabDataScript = String.raw`(() => {
   const card = document.getElementById('mm-profile-card');
-  if (!card) return null;
-  const text = (id) => card.querySelector('#' + id)?.textContent?.trim() || '';
-  const silver = card.querySelector('#mm-player-silver');
+  const saver = document.getElementById('battery-saver');
+  const saverVisible = !!saver && !saver.hidden && saver.getAttribute('aria-hidden') !== 'true' && (() => {
+    if (typeof getComputedStyle !== 'function') return false;
+    const style = getComputedStyle(saver);
+    return style.display !== 'none' && style.visibility !== 'hidden'
+      && (!saver.getClientRects || saver.getClientRects().length > 0);
+  })();
+  if (!card && !saverVisible) return null;
+  const text = (id) => card?.querySelector('#' + id)?.textContent?.trim() || '';
+  const silver = card?.querySelector('#mm-player-silver');
+  const saverVital = (selector, prefix) => {
+    if (!saverVisible || !saver.querySelector) return '';
+    const raw = saver.querySelector('.bs-card ' + selector + ' span')?.textContent?.trim() || '';
+    const stripped = raw.toUpperCase().startsWith(prefix) ? raw.slice(prefix.length).trim() : raw;
+    return validVital(stripped) ? stripped : '';
+  };
+  const validVital = (value) => {
+    const match = String(value || '').match(new RegExp('^\\s*([\\d,]+)\\s*/\\s*([\\d,]+)(?:\\s*\\+\\s*([\\d,]+))?\\s*$'));
+    if (!match) return false;
+    const numbers = match.slice(1).filter(Boolean).map((part) => Number(part.replace(/,/g, '')));
+    return numbers.every(Number.isFinite) && numbers[1] > 0;
+  };
+  const primaryVital = (id) => {
+    const value = text(id);
+    return validVital(value) ? value : '';
+  };
   return {
     characterName: text('mm-player-name'),
     className: text('mm-player-class'),
-    avatar: card.querySelector('#mm-avatar')?.getAttribute('src') || '',
+    avatar: card?.querySelector('#mm-avatar')?.getAttribute('src') || '',
     level: text('mm-player-level'),
     silver: silver?.textContent?.trim() || '',
     silverFull: silver?.parentElement?.getAttribute('data-tip') || '',
-    hp: text('mm-val-hp'),
-    sp: text('mm-val-sp')
+    hp: primaryVital('mm-val-hp') || saverVital('.bs-hp', 'HP'),
+    sp: primaryVital('mm-val-sp') || saverVital('.bs-sp', 'SP'),
+    saveMode: saverVisible
   };
 })()`;
 
@@ -32,6 +56,7 @@ function normalizeAccountTabData(raw) {
     silverFull: limitedText(raw.silverFull, 60),
     hp: limitedText(raw.hp, 40),
     sp: limitedText(raw.sp, 40),
+    ...(raw.saveMode === true ? { saveMode: true } : {}),
   };
 }
 
@@ -70,8 +95,9 @@ function parseHp(value) {
 }
 
 function liveAccountTabInfo(accountId, data) {
-  if (!data.characterName || data.characterName === '-') return null;
   const hp = parseHp(data.hp);
+  const spPercent = vitalPercent(data.sp);
+  if ((!data.characterName || data.characterName === '-') && (!data.saveMode || (!hp && spPercent === null))) return null;
   return {
     accountId,
     level: data.level,
@@ -81,7 +107,8 @@ function liveAccountTabInfo(accountId, data) {
     hpFillPercent: hp?.hpFillPercent ?? null,
     hpShieldPercent: hp?.shieldPercent ?? 0,
     hpDisplay: hp?.display || '',
-    spPercent: vitalPercent(data.sp),
+    spPercent,
+    spDisplay: spPercent !== null ? String(data.sp || '').trim() : '',
   };
 }
 

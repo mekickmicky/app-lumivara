@@ -11,6 +11,8 @@ function createFarmEffectsController({ request, report = () => {}, initialConfig
   let pageReady = false;
   let traveling = false;
   let stopped = false;
+  let backgrounded = false;
+  const backgroundSuppressionTokens = new Set();
   let dashTimer = null;
   let dashGeneration = 0;
   let dashFailures = 0;
@@ -19,6 +21,7 @@ function createFarmEffectsController({ request, report = () => {}, initialConfig
   let canvasStatus = config.canvasDisabled ? 'WAITING_FOR_PAGE' : 'OFF';
   let canvasError = '';
   let appliedCanvas = null;
+  let appliedBackgrounded = null;
   let canvasQueue = Promise.resolve();
   let rangeStatus = rangeConfigured ? 'WAITING_FOR_PAGE' : 'OFF';
   let rangeError = '';
@@ -64,15 +67,30 @@ function createFarmEffectsController({ request, report = () => {}, initialConfig
       scheduleDash(token, dashDelay());
     }
   };
-  const applyCanvas = (enabled) => {
-    const desired = enabled === true;
+  const applyCanvas = (enabled, force = false, forceBackground = false) => {
+    void enabled;
+    const desired = targetCanvas();
     if (!pageReady || stopped) { canvasStatus = desired ? 'WAITING_FOR_PAGE' : 'OFF'; publish(); return Promise.resolve({ success: true, reason: 'waiting-for-page' }); }
-    if (appliedCanvas === desired) return Promise.resolve({ success: true, reason: 'already-applied' });
     canvasQueue = canvasQueue.catch(() => {}).then(async () => {
       if (!pageReady || stopped) return { success: false, reason: 'game-page-unavailable' };
-      const result = await call('farmSetCanvas', { enabled: desired });
-      if (result.success) { appliedCanvas = desired; canvasStatus = desired ? 'ACTIVE' : 'OFF'; canvasError = ''; }
-      else { canvasStatus = 'ERROR'; canvasError = result.reason || 'canvas-setting-failed'; }
+      const latest = targetCanvas();
+      const latestBackgrounded = targetBackgrounded();
+      let result = { success: true, reason: 'already-applied' };
+      if (appliedBackgrounded !== latestBackgrounded || forceBackground) {
+        result = await call('farmSetCanvasBackgrounded', { enabled: latestBackgrounded });
+        if (!result.success) {
+          canvasStatus = 'ERROR'; canvasError = result.reason || 'background-canvas-setting-failed'; publish(); return result;
+        }
+        appliedBackgrounded = latestBackgrounded;
+      }
+      if (appliedCanvas !== latest || force) {
+        result = await call('farmSetCanvas', { enabled: latest });
+        if (!result.success) {
+          canvasStatus = 'ERROR'; canvasError = result.reason || 'canvas-setting-failed'; publish(); return result;
+        }
+        appliedCanvas = latest;
+      }
+      canvasStatus = (latest || latestBackgrounded) ? 'ACTIVE' : 'OFF'; canvasError = '';
       publish();
       return result;
     }).catch((error) => { canvasStatus = 'ERROR'; canvasError = error.message || 'canvas-setting-failed'; publish(); return { success: false, reason: canvasError }; });
@@ -111,6 +129,26 @@ function createFarmEffectsController({ request, report = () => {}, initialConfig
     }
   };
   const targetCanvas = () => config.canvasDisabled === true && !traveling;
+  const targetBackgrounded = () => backgrounded || backgroundSuppressionTokens.size > 0;
+  const setBackgroundSuppression = (token, enabled) => {
+    if (typeof token !== 'string' || !token) return Promise.resolve({ success: false, reason: 'invalid-background-suppression-token' });
+    if (enabled === true) backgroundSuppressionTokens.add(token);
+    else backgroundSuppressionTokens.delete(token);
+    // Safe return can target a live game bridge while its WebContentsView is
+    // hidden, before this controller has received pageAvailable for that view.
+    // The request callback performs the authoritative bridge/lifecycle check.
+    if (stopped) return Promise.resolve({ success: false, reason: 'farm-effects-stopped' });
+    canvasQueue = canvasQueue.catch(() => {}).then(async () => {
+      if (stopped) return { success: false, reason: 'farm-effects-stopped' };
+      const latest = targetBackgrounded();
+      const result = await request({ requestId: randomUUID(), action: 'farmSetCanvasBackgrounded', enabled: latest });
+      if (result.success) { appliedBackgrounded = latest; canvasError = ''; canvasStatus = (targetCanvas() || latest) ? 'ACTIVE' : 'OFF'; }
+      else { canvasStatus = 'ERROR'; canvasError = result.reason || 'background-canvas-setting-failed'; }
+      publish();
+      return result;
+    }).catch((error) => { canvasStatus = 'ERROR'; canvasError = error.message || 'background-canvas-setting-failed'; publish(); return { success: false, reason: canvasError }; });
+    return canvasQueue;
+  };
   const configure = async (nextConfig = {}) => {
     const previousDash = config.dashEnabled === true;
     const previousCanvas = config.canvasDisabled === true;
@@ -149,8 +187,17 @@ function createFarmEffectsController({ request, report = () => {}, initialConfig
     publish();
     return result;
   };
+  const setBackgrounded = async (value) => {
+    const next = value === true;
+    if (backgrounded === next) return applyCanvas(targetCanvas());
+    const wasBackgrounded = backgrounded;
+    backgrounded = next;
+    // Background suppression uses reversible CSS and keeps game canvas nodes
+    // connected; force a DOM reconciliation when the selected account returns.
+    return applyCanvas(targetCanvas(), false, wasBackgrounded && !next);
+  };
   const pageUnavailable = () => {
-    pageReady = false; appliedCanvas = null; dashGeneration += 1; clearDashTimer();
+    pageReady = false; appliedCanvas = null; appliedBackgrounded = null; dashGeneration += 1; clearDashTimer();
     rangeGeneration += 1; clearRangeTimer(); rangeApplied = null;
     if (rangeConfigured) rangeStatus = 'WAITING_FOR_PAGE';
     if (config.dashEnabled) dashStatus = 'WAITING_FOR_PAGE';
@@ -158,7 +205,7 @@ function createFarmEffectsController({ request, report = () => {}, initialConfig
     publish();
   };
   const pageAvailable = async () => {
-    stopped = false; pageReady = true; appliedCanvas = null;
+    stopped = false; pageReady = true; appliedCanvas = null; appliedBackgrounded = null;
     await applyCanvas(targetCanvas());
     if (rangeConfigured) { rangeGeneration += 1; rangeAttempts = 0; rangeApplied = null; await applyRange(rangeGeneration); }
     dashGeneration += 1;
@@ -170,12 +217,18 @@ function createFarmEffectsController({ request, report = () => {}, initialConfig
   const dispose = async () => {
     stopped = true; dashGeneration += 1; clearDashTimer();
     rangeGeneration += 1; clearRangeTimer();
-    if (pageReady && appliedCanvas === true) {
-      stopped = false; await applyCanvas(false); stopped = true;
+    if (pageReady && (appliedCanvas === true || appliedBackgrounded === true || backgroundSuppressionTokens.size > 0)) {
+      const previousBackgrounded = backgrounded;
+      const previousCanvasPreference = config.canvasDisabled;
+      const previousTokens = [...backgroundSuppressionTokens];
+      backgrounded = false; backgroundSuppressionTokens.clear(); config = { ...config, canvasDisabled: false };
+      stopped = false; await applyCanvas(false, true, true); stopped = true;
+      previousTokens.forEach((token) => backgroundSuppressionTokens.add(token));
+      backgrounded = previousBackgrounded; config = { ...config, canvasDisabled: previousCanvasPreference };
     }
     pageReady = false; publish();
   };
-  return { configure, setTraveling, pageAvailable, pageUnavailable, dispose, snapshot };
+  return { configure, setTraveling, setBackgrounded, setBackgroundSuppression, pageAvailable, pageUnavailable, dispose, snapshot };
 }
 
 module.exports = { createFarmEffectsController, DASH_INTERVAL_MS, DASH_RETRY_MS, DASH_MAX_BACKOFF_MS };

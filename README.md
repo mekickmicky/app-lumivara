@@ -54,7 +54,7 @@ The “เหตุการณ์บัญชี” section records page loadin
 
 Select an account, open **ตั้งค่า** inside that account's game page, then open the app's right-side **ตั้งค่า** tab and click **ตั้งค่าเกมประหยัดสุด**. The button applies the preset to the selected account only. If the settings controls are not present in the game page, the app shows an error and leaves the other accounts untouched.
 
-The right-side **ฟาร์ม** and **บัพ** tabs own separate per-account points. Farm Point, presets, Auto Dash and Canvas settings live in Farm; Buff has its own point anchor (with a one-time legacy copy from Farm Point when no Buff point exists). Buff settings persist per account and its modes have an app-owned controller. Auto Farm return/recovery, Dash and Canvas status appear in Farm. See [control layout](docs/control-layout.md) and the [extension feature reference](docs/extension-feature-reference.md).
+The right-side **ฟาร์ม** tab owns per-account Farm Points, presets, Auto Dash and Canvas settings. Buff has a separate point anchor (with a one-time legacy copy from Farm Point when no Buff point exists), per-account settings and an app-owned controller, but its navigation tab is hidden in the current desktop UI. Auto Farm return/recovery, Dash and Canvas status appear in Farm. See [control layout](docs/control-layout.md) and the [extension feature reference](docs/extension-feature-reference.md).
 
 ## Farm and Buff
 
@@ -90,6 +90,37 @@ Each account uses `persist:lumivara-account-<id>`. Removing an account removes i
 Use the `×` button at the end of an account tab to remove it. Electron asks for confirmation before removing the profile.
 
 The app enables Electron's `backgroundThrottling: false` per game WebView and keeps hidden account views open. This is a feasibility measure, not a guarantee against server disconnects while a tab is hidden, the app is minimized, the device sleeps, or network connectivity is lost.
+
+## Windows x64 portable build
+
+The Windows desktop build targets Windows 10/11 on x64 Intel or AMD systems. It is an unsigned portable ZIP; Windows may show a SmartScreen warning because the app is not code-signed. Extract all files from the ZIP together into a writable folder and launch `Lumivara.exe`. Account profiles and settings are stored under the Windows user profile, independently of the extraction folder.
+
+Build the archive from the repository root with Node.js 22.12 or later and pnpm installed:
+
+```sh
+pnpm install --frozen-lockfile
+pnpm package:win-x64
+```
+
+The command creates `release/Lumivara-0.1.0-win.zip`. Copy or extract that archive on a Windows x64 machine to perform the manual checks below. No installer or publishing step is part of this workflow.
+
+### Windows manual verification matrix
+
+Use a test account and a safe game session. These checks verify visible behavior and persistence; status/readback from the game page is not proof that the game server accepted an action.
+
+| Feature group | Manual check |
+| --- | --- |
+| Launch and account isolation | Launch the extracted app, add two test accounts, sign in separately, switch tabs, reload each account, and restart the app. Confirm the correct session and account data return to each tab. Remove a test profile and confirm the app’s removal prompt appears. |
+| Quick controls and game display | On each Dashboard account card, change Auto Farm and World Boss controls and verify their status updates for that account. Choose a Farm Point preset and try “เดินไปฟาร์ม.” On the game view, click the minimap to walk, apply the low-resource preset in the in-game settings, and resize the app to check the game overlay/layout. Switch accounts and confirm each card keeps its own state. |
+| Dashboard and farm meter | Open Dashboard and confirm account cards and farm meter values update. Reset one account’s meter and then all meters. Check warehouse refresh status and verify the displayed count after the storage window is opened and closed. Check the activity log for recent account events. |
+| Save Mode | Open Dashboard and confirm eligible inactive accounts enter Save Mode. Select an account and confirm it unlocks. When automation is active, confirm any deferred status is visible. |
+| World Boss | Enable World Boss automation and follow its displayed status through a controlled event. Verify it returns to the saved origin and restores prior Auto Farm/range settings where applicable. Also verify Farm range changes wait in the known World Boss area and apply after leaving it. |
+| PK Watch | Open each account's in-game job menu once, choose distinct threat/safe classes, and verify the selections are account-specific. Confirm the current disabled class remains selectable while locked, unpaid, soon, and unsupported Novice choices are excluded. In a controlled session, verify watched-name switching by class ID, live class readback after the menu closes, and the safe-class timer after 30 seconds. Confirm Save Mode stays on and selecting the account tab unlocks it. |
+| Telegram | Configure a test bot and chat, send the test message, and verify the enabled storage-full and character-death alerts. Do not share the bot token or chat ID in issue reports. |
+| Farm | Read and save a Farm Point on account A, save a different point on B, then verify each restores after switching and restart. Check Auto Farm, range, Auto Dash, Canvas, and preset controls individually. |
+| Buff | The Buff controller and settings are included in source, but the navigation tab is hidden in the current desktop UI. If the tab is exposed in the build under review, save a Buff Point separately from Farm Point, check presets and start/stop, then confirm configured channel/area/rotation status and readback before trying any game action. |
+
+Record the Windows version, archive name, feature group, observed result, and any exact on-screen error. Do not include passwords, session cookies, or Telegram secrets. The game-facing automation still needs live manual validation; see [the extension feature reference](docs/extension-feature-reference.md), [control layout](docs/control-layout.md), and [the Thai Buff test guide](docs/buff-live-test.md) for additional detail.
 
 ## Android
 
