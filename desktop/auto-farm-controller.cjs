@@ -6,14 +6,19 @@ const ON_FARM_MAP_IDLE_MS = 2500;
 const ON_FARM_MAP_NATIVE_MAX_MS = 15_000;
 // Lie dead at the farm spot this long first (the game may still revive the character there); if the
 // town revive button is still showing after that, revive in town and walk back on a normal channel.
-const DEATH_WAIT_MS = 120_000;
+const DEATH_WAIT_MS = 30_000;
+// Walking back counts as arrived only within 1 cell of the saved spot (Auto stays off until then).
+const ARRIVAL_TOLERANCE_CELLS = 1;
+// Once at the spot, Auto may fight this far away before the app walks back again.
+const FARM_RANGE_MIN_CELLS = 5;
 
 function createAutoFarmController({ request, report = () => {}, onTraveling = async () => {}, chooseChannel = async () => null, now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout }) {
   let generation = 0; let enabled = false; let stopping = false; let phase = 'OFF'; let error = ''; let timer = null; let running = false;
   let point = null; let config = {}; let deadHandled = false; let reviveWaitSince = 0; let lifeUnknownSince = 0; let retries = 0; let mapTravelRequested = ''; let mapTravelStartedAt = 0; let travelAttempts = 0; let lastProgress = null; let missingLocationSince = 0; let nextPollDelay = 1000;
   let exactFarmCellArrival = false;
   let awayOnFarmMapSince = 0;
-  let deadSince = null; let channelMoveAttempts = 0; let liveChannel = null;
+  let settledAtFarm = false; let nearNotExactSince = 0;
+  let deadSince = null; let lastPosition = null; let channelMoveAttempts = 0; let liveChannel = null;
   let readyMapKey = '';
   let nativeReviveManaged = false; let nativeMovementSince = null; let nativeMovementProgressAt = null; let nativeMovementLast = null; let nativeObserveUntil = 0;
   const mapMatchesPoint = (value) => {
@@ -23,7 +28,7 @@ function createAutoFarmController({ request, report = () => {}, onTraveling = as
       return wanted && (normalized === wanted || normalized.includes(wanted) || wanted.includes(normalized));
     }));
   };
-  const snapshot = () => ({ status: enabled ? 'ON' : 'OFF', phase, error, enabled, stopping, channel: liveChannel?.channel ?? null, channelType: liveChannel?.channelType ?? null, updatedAt: now() });
+  const snapshot = () => ({ status: enabled ? 'ON' : 'OFF', phase, error, enabled, stopping, channel: liveChannel?.channel ?? null, position: lastPosition, channelType: liveChannel?.channelType ?? null, updatedAt: now() });
   const emit = (next, reason = '') => { phase = next; error = reason; report(snapshot()); };
   const active = (token) => enabled && generation === token;
   const call = async (action, fields = {}, token = generation) => {
@@ -101,6 +106,7 @@ function createAutoFarmController({ request, report = () => {}, onTraveling = as
     try {
       let current = await state(token);
       nextPollDelay = 1000;
+      lastPosition = current.x != null && current.y != null ? `${current.mapKey || '-'} ${current.x},${current.y}` : null;
       const lifeState = current.lifeState || (current.dead === true ? 'dead' : 'unknown');
       const coordsValid = current.x !== null && current.x !== undefined && current.x !== ''
         && current.y !== null && current.y !== undefined && current.y !== ''
@@ -149,8 +155,17 @@ function createAutoFarmController({ request, report = () => {}, onTraveling = as
       // Near the spot nothing changes, so normal Auto farming around the spot is left alone.
       const onFarmMap = coordsValid && [current.mapKey, current.location?.mapKey, current.location?.mapName].some(mapMatchesPoint);
       const nearFarmPoint = onFarmMap
-        && Math.abs(Number(current.x) - Number(point.x)) <= Number(config.arrivalTolerance ?? 3)
-        && Math.abs(Number(current.y) - Number(point.y)) <= Number(config.arrivalTolerance ?? 3);
+        && Math.abs(Number(current.x) - Number(point.x)) <= Number(config.arrivalTolerance ?? ARRIVAL_TOLERANCE_CELLS)
+        && Math.abs(Number(current.y) - Number(point.y)) <= Number(config.arrivalTolerance ?? ARRIVAL_TOLERANCE_CELLS);
+      // Once the farm spot was reached, Auto may chase mobs around it: stay "at farm" (Auto on, no walk-back)
+      // until the character leaves the farm range, instead of walking back for every step off the exact cell.
+      const tolerance = Number(config.arrivalTolerance ?? ARRIVAL_TOLERANCE_CELLS);
+      const leaveCells = Math.max(FARM_RANGE_MIN_CELLS, tolerance + 2, config.rangeEnabled === true && Number(config.rangeRadius) > 0 ? Number(config.rangeRadius) / 32 : 0);
+      const withinFarmRange = onFarmMap && Math.abs(Number(current.x) - Number(point.x)) <= leaveCells
+        && Math.abs(Number(current.y) - Number(point.y)) <= leaveCells;
+      if (!withinFarmRange || lifeState === 'dead') settledAtFarm = false;
+      // Not walking back and already near the spot (e.g. started there with Auto farming): settle right away.
+      const staysAtFarm = settledAtFarm && withinFarmRange || nearFarmPoint && !traveling;
       if (!onFarmMap || nearFarmPoint) awayOnFarmMapSince = 0;
       else if (!awayOnFarmMapSince) awayOnFarmMapSince = now();
       const takeOverNativeMovement = () => onFarmMap && !nearFarmPoint && nativeMovementSince !== null
@@ -159,7 +174,7 @@ function createAutoFarmController({ request, report = () => {}, onTraveling = as
       // leftover (e.g. the game resumes Auto after a town trip/warp). Do not hand control back to it on
       // arrival; go straight to the farm coordinates in this same tick.
       const appDrivenTrip = traveling && !deadHandled && !nativeReviveManaged && !(nativeObserveUntil && now() < nativeObserveUntil);
-      const nativeMovement = !appDrivenTrip && current.auto === 'true' && current.sceneMovementActive === true
+      const nativeMovement = !appDrivenTrip && !staysAtFarm && current.auto === 'true' && current.sceneMovementActive === true
         && current.sceneMovementStalled !== true && current.appMovementActive !== true;
       if (nativeMovement) {
         const position = { map: current.sceneMapKey || current.mapKey || '', x: current.sceneX, y: current.sceneY };
@@ -178,7 +193,7 @@ function createAutoFarmController({ request, report = () => {}, onTraveling = as
           return;
         }
       }
-      const nativeCoordinateProgress = !appDrivenTrip && current.auto === 'true' && current.sceneMovementActive !== true
+      const nativeCoordinateProgress = !appDrivenTrip && !staysAtFarm && current.auto === 'true' && current.sceneMovementActive !== true
         && current.sceneMovementStalled !== true && current.appMovementActive !== true
         && Number.isFinite(current.sceneX) && Number.isFinite(current.sceneY);
       if (nativeCoordinateProgress) {
@@ -255,10 +270,13 @@ function createAutoFarmController({ request, report = () => {}, onTraveling = as
         return;
       }
       const exactCellRequired = mapMatches && (exactFarmCellArrival || current.minimapDirectReturn === true);
-      const arrived = exactCellRequired
-        ? Math.floor(Number(current.x)) === Math.floor(Number(point.x)) && Math.floor(Number(current.y)) === Math.floor(Number(point.y))
-        : Math.abs(Number(current.x) - Number(point.x)) <= Number(config.arrivalTolerance ?? 3)
-          && Math.abs(Number(current.y) - Number(point.y)) <= Number(config.arrivalTolerance ?? 3);
+      const exactCell = Math.floor(Number(current.x)) === Math.floor(Number(point.x)) && Math.floor(Number(current.y)) === Math.floor(Number(point.y));
+      // The minimap walk can stop one cell short; within tolerance for a few seconds counts as arrived.
+      if (exactCellRequired && nearFarmPoint && !exactCell) { if (!nearNotExactSince) nearNotExactSince = now(); }
+      else nearNotExactSince = 0;
+      const arrived = staysAtFarm || (exactCellRequired
+        ? exactCell || (nearNotExactSince > 0 && now() - nearNotExactSince >= 4000)
+        : nearFarmPoint);
       if (current.screenSaver === true && !(mapMatches && sceneUiReady && coordsValid && arrived)) {
         await setTraveling(true, token);
         if (!active(token)) return;
@@ -279,6 +297,7 @@ function createAutoFarmController({ request, report = () => {}, onTraveling = as
         }
       }
       if (mapMatches && sceneUiReady && coordsValid && arrived) {
+        settledAtFarm = true; nearNotExactSince = 0;
         await releaseMovement(token, current.walkKeysHeld);
         mapTravelRequested = '';
         await setTraveling(false, token);
@@ -313,7 +332,7 @@ function createAutoFarmController({ request, report = () => {}, onTraveling = as
         emit(mapTravelRequested ? 'WAITING_FOR_MAP' : 'RETURNING_TO_MAP');
         if (mapTravelRequested === point.mapKey && now() - mapTravelStartedAt < 60000) return;
         if (mapTravelRequested === point.mapKey) { travelAttempts += 1; if (travelAttempts > 3) { enabled = false; emit('ERROR', 'farm-map-travel-timeout'); await request({ requestId: randomUUID(), action: 'farmStop' }).catch(() => {}); await setTraveling(false, token); return; } }
-        const result = await call('farmTravelStep', { anchor: { mapKey: point.mapKey, mapName: point.mapName, x: point.x, y: point.y, tolerance: config.arrivalTolerance ?? 3 } }, token);
+        const result = await call('farmTravelStep', { anchor: { mapKey: point.mapKey, mapName: point.mapName, x: point.x, y: point.y, tolerance: config.arrivalTolerance ?? ARRIVAL_TOLERANCE_CELLS } }, token);
         if (!result.success) throw new Error(result.reason || 'farm-map-travel-unavailable');
         if (result.reason === 'waiting-for-map-readback') {
           emit('WAITING_FOR_MAP', result.reason);
@@ -348,7 +367,7 @@ function createAutoFarmController({ request, report = () => {}, onTraveling = as
       }
       emit('RETURNING_TO_POINT');
       nextPollDelay = 350;
-      const step = await call('farmTravelStep', { anchor: { mapKey: point.mapKey, mapName: point.mapName, x: point.x, y: point.y, tolerance: config.arrivalTolerance ?? 3 } }, token);
+      const step = await call('farmTravelStep', { anchor: { mapKey: point.mapKey, mapName: point.mapName, x: point.x, y: point.y, tolerance: config.arrivalTolerance ?? ARRIVAL_TOLERANCE_CELLS } }, token);
       if (!step.success) throw new Error(step.reason || 'farm-movement-unavailable');
       if (step.reason === 'waiting-for-existing-game-movement') {
         lastProgress = null; travelAttempts = 0; nextPollDelay = 350;
@@ -358,7 +377,7 @@ function createAutoFarmController({ request, report = () => {}, onTraveling = as
       if (step.command === 'minimap-click') exactFarmCellArrival = true;
       retries = 0;
       if (step.arrived) emit('VERIFYING_ARRIVAL');
-      else emit('MOVING_TO_POINT', step.reason || '');
+      else emit('MOVING_TO_POINT', step.minimapReason ? `${step.reason || 'walking'} (walking by keys, minimap: ${step.minimapReason})` : step.reason || '');
     } catch (failure) {
       if (!active(token) || failure.message === 'cancelled') return;
       retries += 1;
@@ -371,7 +390,7 @@ function createAutoFarmController({ request, report = () => {}, onTraveling = as
     if (!farmPoint) return { success: false, reason: 'farm-point-not-saved' };
     if (stopping) return { success: false, reason: 'auto-farm-stopping' };
     if (enabled) return { success: true, reason: 'already-running' };
-    generation += 1; enabled = true; point = { ...farmPoint }; config = { ...farmConfig }; deadHandled = false; nativeReviveManaged = false; nativeMovementSince = null; nativeObserveUntil = 0; retries = 0; mapTravelRequested = ''; mapTravelStartedAt = 0; travelAttempts = 0; lastProgress = null; missingLocationSince = 0; nextPollDelay = 1000; exactFarmCellArrival = false; readyMapKey = ''; awayOnFarmMapSince = 0; deadSince = null; channelMoveAttempts = 0; liveChannel = null;
+    generation += 1; enabled = true; point = { ...farmPoint }; config = { ...farmConfig }; deadHandled = false; nativeReviveManaged = false; nativeMovementSince = null; nativeObserveUntil = 0; retries = 0; mapTravelRequested = ''; mapTravelStartedAt = 0; travelAttempts = 0; lastProgress = null; missingLocationSince = 0; nextPollDelay = 1000; exactFarmCellArrival = false; readyMapKey = ''; awayOnFarmMapSince = 0; deadSince = null; settledAtFarm = false; nearNotExactSince = 0; channelMoveAttempts = 0; liveChannel = null;
     const token = generation; emit('STARTING'); void tick(token).finally(() => schedule(token));
     return { success: true, reason: 'auto-farm-started' };
   };

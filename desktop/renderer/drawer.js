@@ -35,7 +35,7 @@ const featureLabels = {
   RETURNING_TO_POINT: 'กำลังกลับพิกัด', MOVING_TO_POINT: 'กำลังเดินไปพิกัด',
   VERIFYING_ARRIVAL: 'ตรวจยืนยันจุดถึงแล้ว', AT_FARM: 'อยู่ที่จุดฟาร์ม',
   DEATH_DETECTED: 'ตรวจพบตัวละครล้ม', REVIVE_REQUESTED: 'ส่งคำสั่งเกิดใหม่แล้ว',
-  RETURNING_TO_TOWN: 'กำลังกลับเมืองเพื่อเกิดใหม่', WAITING_FOR_TOWN_REVIVE: 'รอคำสั่งเกิดใหม่ที่เมือง', WAITING_DEAD: 'ตายอยู่ รอครบ 2 นาทีก่อนกลับเมือง', CHANGING_CHANNEL: 'Channel ซ้ำกับ account อื่น กำลังย้าย',
+  RETURNING_TO_TOWN: 'กำลังกลับเมืองเพื่อเกิดใหม่', WAITING_FOR_TOWN_REVIVE: 'รอคำสั่งเกิดใหม่ที่เมือง', WAITING_DEAD: 'ตายอยู่ รอครบ 30 วินาทีก่อนกลับเมือง', CHANGING_CHANNEL: 'Channel ซ้ำกับ account อื่น กำลังย้าย',
   WAITING_FOR_REVIVE_READBACK: 'รอยืนยันว่าฟื้นแล้ว', WAITING_FOR_TOWN_MAP: 'รออ่านตำแหน่งหลังกลับเมือง',
   WAITING_FOR_LIFE_STATE: 'รอสถานะตัวละครจากเกม',
   RETRYING: 'ลองสั่งใหม่', WAITING_FOR_LOCATION: 'รออ่านตำแหน่ง',
@@ -55,6 +55,7 @@ const titles = {
   settings: 'ตั้งค่าเกม',
   activity: 'เหตุการณ์บัญชี',
   pk: 'PK', 'pk-list': 'รายชื่อ PK',
+  'world-boss': 'World Boss',
 };
 
 let activeAccountId = null;
@@ -464,7 +465,7 @@ function setAccount(payload) {
   selectionVersion = payload?.selectionVersion ?? 0;
   activeAccountId = payload?.accountId || null;
   accountLabel.textContent = payload?.name || '';
-  for (const id of ['farm-point-message', 'auto-farm-message', 'buff-message']) {
+  for (const id of ['farm-point-message', 'auto-farm-message', 'buff-message', 'world-boss-message']) {
     setActionMessage(id, '');
   }
   if (activeAccountId) {
@@ -666,6 +667,31 @@ function showFunction(name) {
   api?.setSharedListOpen(activeFunction === 'pk-list');
   syncFarmMinimapPreview();
   if (activeFunction === 'pk' || activeFunction === 'pk-list') void refreshPkState();
+  if (activeFunction === 'world-boss') { void refreshWorldBossJobs(true); void refreshWorldBossLog(); }
+}
+
+async function refreshWorldBossLog() {
+  const accountId = activeAccountId;
+  if (!accountId || activeFunction !== 'world-boss') return;
+  const result = await api.getWorldBossLog(accountId).catch(() => null);
+  if (activeAccountId !== accountId || activeFunction !== 'world-boss') return;
+  const list = document.getElementById('world-boss-log');
+  const steps = result?.steps || [];
+  document.getElementById('world-boss-log-count').textContent = String(steps.length);
+  const items = steps.slice().reverse().map((step) => {
+    const item = document.createElement('li');
+    item.dataset.level = step.level;
+    const time = document.createElement('time');
+    time.dateTime = step.at;
+    const at = new Date(step.at);
+    time.textContent = `${at.toLocaleDateString('th-TH', { day: '2-digit', month: '2-digit' })} ${at.toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`;
+    const message = document.createElement('span');
+    message.textContent = step.message;
+    item.append(time, message);
+    return item;
+  });
+  if (!items.length) { const empty = document.createElement('li'); const span = document.createElement('span'); span.textContent = 'ยังไม่มีบันทึก'; empty.append(document.createElement('time'), span); items.push(empty); }
+  list.replaceChildren(...items);
 }
 
 function stopFarmMinimapPreview() {
@@ -1008,7 +1034,7 @@ for (const id of [
 
 for (const [buttonId, feature, messageId] of [
   ['toggle-auto-farm', 'auto-farm', 'auto-farm-message'],
-  ['toggle-world-boss', 'world-boss', 'auto-farm-message'],
+  ['toggle-world-boss', 'world-boss', 'world-boss-message'],
   ['toggle-buff', 'buff', 'buff-message'],
 ]) {
   document.getElementById(buttonId).addEventListener('change', async () => {
@@ -1075,3 +1101,4 @@ if (api) {
 
 window.setInterval(renderBuffCountdown, 1000);
 window.setInterval(() => { if (activeFunction === 'pk' || activeFunction === 'pk-list') void refreshPkState(); }, 3000);
+window.setInterval(() => { if (activeFunction === 'world-boss') void refreshWorldBossLog(); }, 3000);

@@ -31,6 +31,7 @@ test('update script waits for all app processes, logs, and always relaunches', (
   assert.match(script, /Stop-Process -Force/);
   assert.match(script, /'C:\\Temp\\lumivara-update\\update-result\.txt'/);
   assert.ok(script.indexOf('} finally {') < script.lastIndexOf('Start-Process'));
+  assert.ok(script.indexOf('$relaunch = $true') < script.indexOf('extracted, waiting'));
 });
 
 test('consumeUpdateResult reports a failure once and then clears it', () => {
@@ -45,4 +46,19 @@ test('consumeUpdateResult reports a failure once and then clears it', () => {
   assert.equal(consumeUpdateResult(file), null);
   fs.writeFileSync(file, 'ok');
   assert.deepEqual(consumeUpdateResult(file), { ok: true });
+});
+
+test('waitForUpdateLog resolves on ready, failure, child exit, or timeout', async () => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const { waitForUpdateLog } = require('../desktop/app-updater.cjs');
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'upd-')), 'update.log');
+  const opts = { ready: /extracted, waiting/, failed: /failed:/, timeoutMs: 200, intervalMs: 20 };
+  assert.equal((await waitForUpdateLog(file, opts)).status, 'timeout');
+  assert.equal((await waitForUpdateLog(file, { ...opts, exited: () => 'code 1' })).status, 'exited');
+  fs.writeFileSync(file, 'update start\nx failed: boom\n');
+  assert.equal((await waitForUpdateLog(file, opts)).line, 'x failed: boom');
+  fs.writeFileSync(file, 'update start\nextracted, waiting for app to exit\n');
+  assert.equal((await waitForUpdateLog(file, opts)).status, 'ready');
 });

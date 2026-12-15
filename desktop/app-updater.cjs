@@ -96,6 +96,7 @@ function buildWindowsUpdateScript({ pid, zipPath, appDir, exeName, stagingDir, l
   const result = resultPath || `${baseDir}\\update-result.txt`;
   return [
     "$ErrorActionPreference = 'Stop'",
+    "$ProgressPreference = 'SilentlyContinue'",
     `$pidToWait = ${Number(pid)}`,
     `$zip = ${psQuote(zipPath)}`,
     `$appDir = ${psQuote(appDir)}`,
@@ -106,12 +107,17 @@ function buildWindowsUpdateScript({ pid, zipPath, appDir, exeName, stagingDir, l
     "function Log($m) { Add-Content -LiteralPath $log -Value ((Get-Date -Format 's') + ' ' + $m) -Encoding UTF8 }",
     "function AppProcs { Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($appDir, [StringComparison]::OrdinalIgnoreCase) } }",
     'Set-Content -LiteralPath $log -Value "update start pid=$pidToWait" -Encoding UTF8',
+    '$relaunch = $false',
     'try {',
+    '  Log "extracting"',
+    '  if (Test-Path $staging) { Remove-Item -Recurse -Force $staging }',
+    '  Add-Type -AssemblyName System.IO.Compression.FileSystem',
+    '  [System.IO.Compression.ZipFile]::ExtractToDirectory($zip, $staging)',
+    '  $relaunch = $true',
+    '  Log "extracted, waiting for app to exit"',
     '  for ($i = 0; $i -lt 120; $i++) { if (-not (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue)) { break }; Start-Sleep -Milliseconds 500 }',
     '  for ($i = 0; $i -lt 40; $i++) { if (-not (AppProcs)) { break }; Start-Sleep -Milliseconds 500 }',
     "  $left = AppProcs; if ($left) { Log ('force-stopping ' + (($left | ForEach-Object { $_.Id }) -join ',')); $left | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep -Seconds 2 }",
-    '  if (Test-Path $staging) { Remove-Item -Recurse -Force $staging }',
-    '  Expand-Archive -LiteralPath $zip -DestinationPath $staging -Force',
     '  $source = $staging',
     "  if (-not (Test-Path (Join-Path $source $exe))) { $inner = Get-ChildItem $staging -Directory | Where-Object { Test-Path (Join-Path $_.FullName $exe) } | Select-Object -First 1; if ($inner) { $source = $inner.FullName } }",
     "  if (-not (Test-Path (Join-Path $source $exe))) { throw 'ไม่พบไฟล์โปรแกรมใน ZIP' }",
@@ -126,7 +132,7 @@ function buildWindowsUpdateScript({ pid, zipPath, appDir, exeName, stagingDir, l
     '  Log ("failed: " + $_.Exception.Message)',
     "  Set-Content -LiteralPath $result -Value ('failed: ' + $_.Exception.Message) -Encoding UTF8",
     '} finally {',
-    '  Start-Process -FilePath (Join-Path $appDir $exe) -WorkingDirectory $appDir',
+    '  if ($relaunch) { Start-Process -FilePath (Join-Path $appDir $exe) -WorkingDirectory $appDir }',
     '}',
   ].join('\r\n');
 }
@@ -140,7 +146,23 @@ function consumeUpdateResult(resultPath) {
   return text.startsWith('failed') ? { ok: false, detail: text.replace(/^failed:\s*/, '') } : { ok: true };
 }
 
+
+// Polls the update log until a line matches one of the patterns, the child exits, or time runs out.
+async function waitForUpdateLog(logPath, { ready, failed, timeoutMs, exited, intervalMs = 300 }) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    let text = '';
+    try { text = fs.readFileSync(logPath, 'utf8'); } catch {}
+    const failure = failed && text.split(/\r?\n/).find((line) => failed.test(line));
+    if (failure) return { status: 'failed', text, line: failure };
+    if (ready.test(text)) return { status: 'ready', text };
+    if (exited && exited()) return { status: 'exited', text, exit: exited() };
+    if (Date.now() >= deadline) return { status: 'timeout', text };
+    await new Promise((resolve) => setTimeout(resolve, intervalMs));
+  }
+}
+
 module.exports = {
   UPDATE_REPO, ASSET_PATTERN, parseVersion, compareVersions, evaluateRelease,
-  checkForUpdate, downloadAsset, buildWindowsUpdateScript, consumeUpdateResult,
+  checkForUpdate, downloadAsset, buildWindowsUpdateScript, consumeUpdateResult, waitForUpdateLog,
 };

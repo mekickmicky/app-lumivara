@@ -286,7 +286,7 @@ test('Auto Farm walks to the farm spot on the first target-map tick even if the 
   await controller.stop();
 });
 
-test('Auto Farm lies dead for 2 minutes and revives in town only if the town revive button is still showing', async () => {
+test('Auto Farm lies dead for 30 seconds and revives in town only if the town revive button is still showing', async () => {
   let clock = 0; let scheduled; const actions = [];
   const current = { mapKey: 'prontera', x: point.x, y: point.y, channel: 7, channelType: 'pk', auto: 'true', lock: 'false',
     lifeState: 'dead', dead: true, deathEvidence: { reviveButtonVisible: true }, reviveAvailable: true };
@@ -302,15 +302,15 @@ test('Auto Farm lies dead for 2 minutes and revives in town only if the town rev
   controller.start(point);
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(controller.snapshot().phase, 'WAITING_DEAD');
-  clock = 119_000; await scheduled();
+  clock = 29_000; await scheduled();
   assert.equal(actions.includes('farmRevive'), false);
-  clock = 121_000; await scheduled();
+  clock = 31_000; await scheduled();
   assert.equal(actions.includes('farmRevive'), true);
   assert.equal(controller.snapshot().phase, 'RETURNING_TO_TOWN');
   await controller.stop();
 });
 
-test('Auto Farm keeps lying dead after 2 minutes when the town revive button is gone', async () => {
+test('Auto Farm keeps lying dead after 30 seconds when the town revive button is gone', async () => {
   let clock = 0; let scheduled; const actions = [];
   const current = { mapKey: 'prontera', x: point.x, y: point.y, auto: 'true', lock: 'false', lifeState: 'dead', dead: true,
     deathEvidence: { reviveButtonVisible: false, reviveHereVisible: true }, reviveAvailable: false };
@@ -347,5 +347,80 @@ test('Auto Farm moves to the channel picked for it when another account shares t
   assert.equal(controller.snapshot().channel, 4);
   await scheduled();
   assert.equal(controller.snapshot().phase, 'AT_FARM');
+  await controller.stop();
+});
+
+test('Auto Farm does not walk back while Auto fights around the farm spot, only after leaving the farm range', async () => {
+  let clock = 0; let scheduled; const steps = []; const travel = [];
+  const current = { mapKey: 'prontera', x: point.x, y: point.y, sceneX: 800, sceneY: 960, channel: 1, channelType: 'pk', auto: 'true', lock: 'false',
+    lifeState: 'alive', minimapDirectReturn: true, sceneMovementActive: true, appMovementActive: false };
+  const controller = createAutoFarmController({
+    now: () => clock,
+    onTraveling: async (value) => travel.push(value),
+    request: async (request) => {
+      if (request.action === 'farmState') return { success: true, state: { ...current } };
+      if (request.action === 'farmTravelStep') { steps.push([current.x, current.y]); return { success: true, arrived: false, command: 'minimap-click', reason: 'minimap-move-requested' }; }
+      return { success: true };
+    },
+    setTimer: (callback) => { scheduled = callback; return 1; }, clearTimer: () => {},
+  });
+  controller.start(point);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(controller.snapshot().phase, 'AT_FARM');
+  for (const [dx, dy] of [[2, 0], [4, -3], [-4, 4], [1, 1]]) {
+    clock += 1000; current.x = point.x + dx; current.y = point.y + dy; await scheduled();
+    assert.equal(controller.snapshot().phase, 'AT_FARM');
+  }
+  assert.deepEqual(steps, []);
+  assert.equal(travel.includes(true), false);
+  clock += 20_000; current.x = point.x + 20; current.sceneMovementActive = false; await scheduled();
+  clock += 3000; await scheduled();
+  assert.equal(steps.length > 0, true);
+  await controller.stop();
+});
+
+test('Auto Farm accepts arrival one cell short of the exact minimap cell after a few seconds', async () => {
+  let clock = 0; let scheduled; const steps = [];
+  const current = { mapKey: 'prontera', x: point.x + 10, y: point.y, channel: 1, channelType: 'normal', auto: 'false', lock: 'false',
+    lifeState: 'alive', minimapDirectReturn: true };
+  const controller = createAutoFarmController({
+    now: () => clock,
+    request: async (request) => {
+      if (request.action === 'farmState') return { success: true, state: { ...current } };
+      if (request.action === 'farmTravelStep') { steps.push(clock); return { success: true, arrived: false, command: 'minimap-click', reason: 'waiting-for-minimap-movement' }; }
+      return { success: true };
+    },
+    setTimer: (callback) => { scheduled = callback; return 1; }, clearTimer: () => {},
+  });
+  controller.start(point);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.notEqual(controller.snapshot().phase, 'AT_FARM');
+  clock = 1000; current.x = point.x + 1; await scheduled();
+  assert.notEqual(controller.snapshot().phase, 'AT_FARM');
+  clock = 5500; await scheduled();
+  assert.equal(controller.snapshot().phase, 'AT_FARM');
+  await controller.stop();
+});
+
+test('Auto Farm keeps walking (Auto held off) until within 1 cell of the farm spot', async () => {
+  let scheduled; const travel = [];
+  const current = { mapKey: 'prontera', x: point.x + 10, y: point.y, channel: 1, channelType: 'normal', auto: 'false', lock: 'false', lifeState: 'alive' };
+  const controller = createAutoFarmController({
+    onTraveling: async (value) => travel.push(value),
+    request: async (request) => {
+      if (request.action === 'farmState') return { success: true, state: { ...current } };
+      if (request.action === 'farmTravelStep') return { success: true, arrived: false, reason: 'walking-to-farm-anchor' };
+      return { success: true };
+    },
+    setTimer: (callback) => { scheduled = callback; return 1; }, clearTimer: () => {},
+  });
+  controller.start(point);
+  await new Promise((resolve) => setImmediate(resolve));
+  current.x = point.x + 3; current.y = point.y - 2; await scheduled();
+  assert.notEqual(controller.snapshot().phase, 'AT_FARM');
+  assert.equal(travel.at(-1), true);
+  current.x = point.x + 0.6; current.y = point.y; await scheduled();
+  assert.equal(controller.snapshot().phase, 'AT_FARM');
+  assert.equal(travel.at(-1), false);
   await controller.stop();
 });

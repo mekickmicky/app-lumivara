@@ -20,6 +20,7 @@ contextBridge.exposeInMainWorld('lumivaraDrawer', {
   saveAutomationSettings: (accountId, settings) => ipcRenderer.invoke('automation:settings', accountId, settings),
   getPkState: (accountId) => ipcRenderer.invoke('pk:get-state', accountId),
   savePkSettings: (accountId, settings) => ipcRenderer.invoke('pk:save-settings', accountId, settings),
+  getWorldBossLog: (accountId) => ipcRenderer.invoke('world-boss:get-log', accountId),
   saveWorldBossJobs: (accountId, settings) => ipcRenderer.invoke('world-boss:save-jobs', accountId, settings),
   savePkBuffItems: (accountId, settings) => ipcRenderer.invoke('pk:save-buff-items', accountId, settings),
   addPkName: (name) => ipcRenderer.invoke('pk:add', name),

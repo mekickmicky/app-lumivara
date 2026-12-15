@@ -191,6 +191,26 @@ function pageBridgeSource() {
       }
       return { ...baseLocation, channel, channelType };
     };
+    // Map names can arrive as the Thai UI tip ("จันทราแตกสลาย · Lv.131–140\\nแมพ PK — …"). Keep the name part only,
+    // and learn name -> data-area from the world map buttons so Thai names resolve to the game's area key.
+    const learnedAreaNames = new Map([['จันทราแตกสลาย', 'lunar']]);
+    const mapNameHead = (value) => String(value || '').split(/[·•|\\n]/)[0].replace(/\\b(?:lv|lvl|level)\\.?\\s*\\d.*$/i, '').replace(/\\s+pk$/i, '').replace(/\\s+/g, ' ').trim().toLocaleLowerCase();
+    const learnedAreaKey = (value) => {
+      const head = mapNameHead(value);
+      if (!head) return '';
+      if (learnedAreaNames.has(head)) return learnedAreaNames.get(head);
+      try {
+        for (const node of document.querySelectorAll('button.world-node[data-area]')) {
+          const area = String(node.getAttribute('data-area') || '').trim().toLocaleLowerCase();
+          if (!area) continue;
+          for (const text of [node.getAttribute('data-tip'), node.getAttribute('aria-label'), node.getAttribute('title'), node.textContent]) {
+            const name = mapNameHead(text);
+            if (name && !learnedAreaNames.has(name)) learnedAreaNames.set(name, area);
+          }
+        }
+      } catch {}
+      return learnedAreaNames.get(head) || '';
+    };
     const farmMapDimensions = (mapKey, scene = null) => {
       const aliases = {
         'aurelia forum': 'rome', 'aurelia arena': 'arena', 'training grounds': 'training', 'verdant forest': 'field', 'honeybloom meadow': 'meadow',
@@ -201,7 +221,7 @@ function pageBridgeSource() {
       };
       const rawMapName = String(mapKey || '').trim().toLocaleLowerCase();
       const normalizedMapName = rawMapName.endsWith(' pk') ? rawMapName.slice(0, -3) : rawMapName;
-      const resolvedKey = aliases[normalizedMapName] || normalizedMapName;
+      const resolvedKey = aliases[normalizedMapName] || aliases[mapNameHead(mapKey)] || learnedAreaKey(mapKey) || normalizedMapName;
       if (String(scene?.area || '') === resolvedKey && Number.isFinite(scene?.areaInfo?.width) && scene.areaInfo.width > 0
         && Number.isFinite(scene?.areaInfo?.height) && scene.areaInfo.height > 0) return { width: scene.areaInfo.width, height: scene.areaInfo.height };
       const dimensions = {
@@ -211,6 +231,8 @@ function pageBridgeSource() {
         tempest: [3072, 3072], citadel: [3072, 3072], colony: [3072, 3072], toyworks: [3072, 3072], chocolate: [3072, 3072],
         starfall: [3072, 3072], abyss: [3072, 3072], lunar: [3072, 3072], castle: [4608, 4608],
       }[resolvedKey];
+      // Most field maps are 3072px square; an unknown (new or untranslated) map gets that size rather than no minimap click.
+      if (!dimensions && resolvedKey) return { width: 3072, height: 3072, guessed: true };
       return dimensions ? { width: dimensions[0], height: dimensions[1] } : null;
     };
     const canonicalFarmMapIdentity = (value) => {
@@ -220,7 +242,7 @@ function pageBridgeSource() {
         'stormcrest peaks': 'tempest', 'sunfallen citadel': 'citadel', 'iron graveyard': 'colony', 'frostbell toyworks': 'toyworks',
         'frostbell chocolate works': 'chocolate', 'starfall ruins': 'starfall', 'drowned sanctum': 'abyss', 'shattered moon': 'lunar', 'crownhold castle': 'castle' };
       const normalized = String(value || '').trim().toLocaleLowerCase().replace(/\\s+pk$/, '');
-      return aliases[normalized] || normalized;
+      return aliases[normalized] || aliases[mapNameHead(value)] || learnedAreaKey(value) || normalized;
     };
     const farmLocationMatches = (location, mapKey, mapName = '') => [location.mapKey, location.mapName, location.mapTip].map((value) => String(value || '').trim().toLocaleLowerCase())
       .some((value) => value && [mapKey, mapName].map((target) => String(target || '').trim().toLocaleLowerCase()).some((target) => target && (value === target || value.includes(target) || target.includes(value))));
@@ -770,13 +792,26 @@ function pageBridgeSource() {
         let target = null;
         while (Date.now() < deadline && !target && epoch === buffActionEpoch) {
           const nodes = [...document.querySelectorAll('#wm-map button.world-node[data-area]')];
-          const wantedArea = normNode(anchor.mapKey);
-          const byArea = wantedArea ? nodes.filter((node) => normNode(node.getAttribute('data-area')) === wantedArea) : [];
+          const mapHead = (value) => normNode(String(value || '').split(/[·•|]/)[0].replace(/\\b(?:lv|lvl|level)\\.?\\s*\\d.*$/i, ''));
+          const wantedKeys = [anchor.mapKey, anchor.mapName].map(mapHead).filter(Boolean);
+          let canonicalWanted = '';
+          try { canonicalWanted = typeof canonicalFarmMapIdentity === 'function' ? normNode(canonicalFarmMapIdentity(anchor.mapKey || anchor.mapName)) : ''; } catch {}
+          if (canonicalWanted) wantedKeys.push(canonicalWanted);
+          const byArea = nodes.filter((node) => wantedKeys.includes(normNode(node.getAttribute('data-area'))));
           if (byArea.length === 1) target = byArea[0];
           else {
-            const wanted = normNode(anchor.mapName);
-            const named = nodes.map((node) => ({ node, text: normNode([node.textContent, node.getAttribute('aria-label'), node.getAttribute('title'), node.getAttribute('data-tip')].filter(Boolean).join(' ')) })).filter((row) => wanted && row.text && (row.text === wanted || row.text.includes(wanted) || wanted.includes(row.text))).sort((a, b) => Math.abs(a.text.length - wanted.length) - Math.abs(b.text.length - wanted.length));
-            if (named.length === 1 || (named.length > 1 && Math.abs(named[0].text.length - wanted.length) < Math.abs(named[1].text.length - wanted.length))) target = named[0].node;
+            const named = [];
+            for (const node of nodes) {
+              const texts = [node.textContent, node.getAttribute('aria-label'), node.getAttribute('title'), node.getAttribute('data-tip'), node.getAttribute('data-name')].filter(Boolean).map(mapHead).filter(Boolean);
+              let score = 0;
+              for (const text of texts) for (const wanted of wantedKeys) {
+                if (text === wanted) score = Math.max(score, 3);
+                else if (text.includes(wanted) || wanted.includes(text)) score = Math.max(score, 2 - Math.min(1, Math.abs(text.length - wanted.length) / 100));
+              }
+              if (score > 0) named.push({ node, score });
+            }
+            named.sort((a, b) => b.score - a.score);
+            if (named.length === 1 || (named.length > 1 && named[0].score > named[1].score)) target = named[0].node;
             else if (byArea.length) target = byArea[0];
           }
           if (!target) await new Promise((resolve) => setTimeout(resolve, 100));
@@ -932,11 +967,16 @@ function pageBridgeSource() {
       // Save Mode can pause the game scene, so fall back to every scene, not only active ones.
       const bossGame = window[Symbol.for('lumivara.controller.visualLabGame')]?.();
       const scene = bossGame?.scene?.getScenes?.(true)?.find((row) => row.player) || bossGame?.scene?.getScenes?.(false)?.find((row) => row.player) || null;
+      // The map name shown by the game UI must also say we are in the boss room before any setting is changed.
+      const uiLocation = readLocation(false);
+      const uiMapValues = [uiLocation.mapKey, uiLocation.mapTip, uiLocation.mapName].map((value) => String(value || '').trim().toLocaleLowerCase()).filter((value) => value && value !== '-');
+      const uiInBossRoom = uiMapValues.includes('breach');
       const target = document.querySelector('#target-frame .tf-part.met');
       const percentText = document.querySelector('#target-frame .tf-part b')?.textContent || '';
       const percent = Number.parseFloat(percentText.replace(',', '.'));
       return { success: true, status: statusResult, mine: mineResult, statusAvailable: Boolean(statusResult), quotaAvailable: Boolean(mineResult),
         sceneReady: Boolean(scene?.player && !scene.mapLoading && typeof scene.area === 'string' && scene.area), localReadAvailable: Boolean(scene?.player), room: scene?.area === 'breach',
+        roomConfirmed: scene?.area === 'breach' && uiInBossRoom, uiMap: uiMapValues.join('|') || null,
         rewardEligible: Boolean(target?.textContent?.includes('✓ ได้รับรางวัล')),
         contributionPercent: Number.isFinite(percent) ? percent : null,
         lifeState: readCharacterLifeState().lifeState, exitCapability: true, rangeEnabled: document.getElementById('bot-range-enabled')?.checked === true,
@@ -1184,7 +1224,18 @@ function pageBridgeSource() {
         const ui = normalizeMap(value); const area = normalizeMap(scene.area);
         return ui && area && (ui === area || ui.includes(area) || area.includes(ui));
       }) || uiMapMatches === sceneOnTarget);
-      if (!scene) return await travelToFarmAnchor(anchor, true);
+      // Direction keys get stuck on obstacles, so try a minimap click (the game's own pathfinding to the
+      // exact cell) whenever possible, even when the game scene object is not readable.
+      const keyWalk = async (minimapReason) => {
+        const walked = await travelToFarmAnchor(anchor, true);
+        return walked && minimapReason ? { ...walked, minimapReason } : walked;
+      };
+      if (!scene) {
+        if (!uiMapMatches) return await travelToFarmAnchor(anchor, true);
+        const minimapTravel = farmMinimapTravel(anchor, location, null);
+        if (minimapTravel.handled) return minimapTravel;
+        return await keyWalk(minimapTravel.reason || 'minimap-unavailable');
+      }
       if (!sceneMapMatchesUi || uiMapMatches !== sceneOnTarget && location.mapKey) {
         releaseFarmWalkKeys(); farmDestinationKey = ''; farmDestinationSentAt = 0; farmDestinationProgressAt = 0; farmDestinationLastPosition = null; farmCanvasDestinationKey = ''; farmCanvasProgressAt = 0; farmCanvasStartPosition = null; farmCanvasRetryCount = 0;
         farmTravelReadyMapKey = '';
@@ -1202,7 +1253,7 @@ function pageBridgeSource() {
         const minimapTravel = farmMinimapTravel(anchor, location, scene);
         if (minimapTravel.handled) return minimapTravel;
         if (!(scene.areaInfo?.width > 0) || !(scene.areaInfo?.height > 0) || ![scene.player?.x, scene.player?.y].every(Number.isFinite) || typeof navigation?.run !== 'function') {
-          return uiMapMatches ? await travelToFarmAnchor(anchor, true) : { success: false, reason: 'scene-navigation-unavailable' };
+          return uiMapMatches ? await keyWalk(minimapTravel.reason || 'minimap-unavailable') : { success: false, reason: 'scene-navigation-unavailable' };
         }
         releaseFarmWalkKeys();
         const targetX = (Math.floor(x) + 0.5) * 32; const targetY = (Math.floor(y) + 0.5) * 32;

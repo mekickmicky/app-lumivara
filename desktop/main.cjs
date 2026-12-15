@@ -1,11 +1,12 @@
 const { app, BrowserWindow, WebContentsView, ipcMain, session, dialog, shell } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs/promises');
+const fsSync = require('node:fs');
 const { randomUUID } = require('node:crypto');
 const https = require('node:https');
 const os = require('node:os');
 const { spawn } = require('node:child_process');
-const { checkForUpdate, downloadAsset, buildWindowsUpdateScript, consumeUpdateResult } = require('./app-updater.cjs');
+const { checkForUpdate, downloadAsset, buildWindowsUpdateScript, consumeUpdateResult, waitForUpdateLog } = require('./app-updater.cjs');
 const { lowResourceSettingsScript, batterySaverIdleScript } = require('./low-resource-settings.cjs');
 const { readMemoryUsage, trimAccounts } = require('./memory-trimmer.cjs');
 const { fetchCharacter, buildSnapshot, downloadItemIcon, ICON_ID } = require('./inventory-sync.cjs');
@@ -175,21 +176,34 @@ const autoControlToggleGenerations = new Map();
 const autoControlToggleInFlight = new Set();
 const dashboardFarmPreflightInFlight = new Set();
 const dashboardFarmAccessLeases = new Map();
+// Dashboard 'walk to farm spot' is a one-time trip: when it started the farm controller itself, stop it on arrival.
+const dashboardFarmOneShot = new Set();
 const farmTravelAccessLeases = new Map();
 // Accounts walking back to their farm spot: game Auto is held off until the character reaches the farm
 // coordinates, otherwise Auto starts fighting mid-walk and the character farms at the wrong place.
 const farmTravelAutoSuppressed = new Set();
+// Only while that account's Auto Farm is really running: a stale entry must never keep Auto off.
+function farmTravelSuppressesAuto(accountId) {
+  if (!farmTravelAutoSuppressed.has(accountId)) return false;
+  if (autoFarmControllers.get(accountId)?.snapshot()?.enabled === true) return true;
+  farmTravelAutoSuppressed.delete(accountId);
+  return false;
+}
 function effectiveGameAuto(profile) {
   // Party Sync member: its own Auto preference is set aside and it follows the leader's Auto,
   // otherwise the app re-enables Auto on a member every 1.2s and the mirrored walk stops.
   const syncLeaderId = partySync?.snapshot().leaderId;
   if (syncLeaderId && syncLeaderId !== profile.id && partySync.isSynced(profile.id)) {
     const leader = profiles.find((item) => item.id === syncLeaderId);
-    if (leader) return gameAutoDesired(leader) && !farmTravelAutoSuppressed.has(leader.id);
+    if (leader) return gameAutoDesired(leader) && !farmTravelSuppressesAuto(leader.id);
   }
-  return gameAutoDesired(profile) && !farmTravelAutoSuppressed.has(profile.id);
+  return gameAutoDesired(profile) && !farmTravelSuppressesAuto(profile.id);
 }
 // Push the current effective Auto to every account (after Party Sync starts/stops or the leader's Auto changes).
+function accountFollowsPartyLeader(accountId) {
+  const syncLeaderId = partySync?.snapshot().leaderId;
+  return Boolean(syncLeaderId && syncLeaderId !== accountId && partySync.isSynced(accountId));
+}
 function refreshPartyAutoDesired() {
   for (const profile of profiles) autoControlControllers.get(profile.id)?.setDesired(effectiveGameAuto(profile));
 }
@@ -253,7 +267,7 @@ async function saveDashboardDeaths() {
 
 async function pollDashboardProfile(profile) {
   const view = gameViews.get(profile.id);
-  if (dashboardPolls.has(profile.id) || dashboardFarmMeterResetInFlight.has(profile.id) || !view || view.webContents.isDestroyed() || view.webContents.isLoading()
+  if (dashboardPolls.has(profile.id) || dashboardFarmMeterResetInFlight.has(profile.id) || !view || view.webContents.isDestroyed() || view.webContents.isLoadingMainFrame()
     || !isAllowedGameUrl(view.webContents.getURL())) return;
   dashboardPolls.add(profile.id);
   const generation = pageGenerations.get(profile.id) || 0;
@@ -386,7 +400,7 @@ async function runPkSafeReturnLoop(profile, runtime, txn, generation) {
   };
   const readState = async () => {
     const view = gameViews.get(accountId);
-    if (!view || view.webContents.isDestroyed() || view.webContents.isLoading() || !view.webContents.debugger.isAttached()) return { success: false, reason: 'game-page-unavailable' };
+    if (!view || view.webContents.isDestroyed() || view.webContents.isLoadingMainFrame() || !view.webContents.debugger.isAttached()) return { success: false, reason: 'game-page-unavailable' };
     return evaluateBridgeRequest(view.webContents.debugger, { requestId: randomUUID(), action: 'pkState' }, 5000);
   };
   const cancelForThreat = async (state) => {
@@ -506,7 +520,7 @@ async function usePkBuffItems(profile, data, state) {
   const watched = foes.filter((foe) => pkLedger.some((row) => row.watched && row.key === foe.name.toLocaleLowerCase()));
   if (!watched.length) return;
   const view = gameViews.get(profile.id);
-  if (!view || view.webContents.isDestroyed() || view.webContents.isLoading() || !isAllowedGameUrl(view.webContents.getURL())
+  if (!view || view.webContents.isDestroyed() || view.webContents.isLoadingMainFrame() || !isAllowedGameUrl(view.webContents.getURL())
     || !pageBridgeLifecycles.has(profile.id) || !view.webContents.debugger.isAttached()) return;
   const lastUsed = pkBuffItemsLastUsed.get(profile.id) || {};
   const now = Date.now();
@@ -552,7 +566,7 @@ function pkFastScan() {
     const last = dashboardData.get(profile.id);
     if (!last || last.lifeState === 'dead') continue;
     const view = gameViews.get(profile.id);
-    if (!view || view.webContents.isDestroyed() || view.webContents.isLoading() || !isAllowedGameUrl(view.webContents.getURL())) continue;
+    if (!view || view.webContents.isDestroyed() || view.webContents.isLoadingMainFrame() || !isAllowedGameUrl(view.webContents.getURL())) continue;
     pkFastScanInFlight.add(profile.id);
     const generation = pageGenerations.get(profile.id) || 0;
     void (async () => {
@@ -616,7 +630,7 @@ async function processPkWatch(profile, data) {
   }
   const runtime = pkRuntime.get(profile.id) || { active: false, absentSince: null, target: null, lastSeenAt: null, pending: false, awaitingKey: null, awaitingAt: 0, confirmedKey: '' };
   const buffBusy = ['enabled', 'stopping'].some((key) => buffControllers.get(profile.id)?.snapshot()?.[key]);
-  const viewReady = view && !view.webContents.isDestroyed() && !view.webContents.isLoading() && isAllowedGameUrl(view.webContents.getURL()) && view.webContents.debugger.isAttached();
+  const viewReady = view && !view.webContents.isDestroyed() && !view.webContents.isLoadingMainFrame() && isAllowedGameUrl(view.webContents.getURL()) && view.webContents.debugger.isAttached();
   if (!viewReady || buffBusy) {
     runtime.blockedReason = buffBusy ? 'buff-automation-active' : 'game-view-unavailable';
     runtime.error = runtime.blockedReason; pkRuntime.set(profile.id, runtime); return;
@@ -795,7 +809,7 @@ async function processPkWatch(profile, data) {
       runtime.blockedReason = 'save-mode-state-unavailable'; runtime.error = runtime.blockedReason;
     }
     if (runtime.awaitingKey === runtime.target) runtime.error = 'class-readback-timeout';
-    if (worldBossTransactions.has(profile.id) || pkRuntime.get(profile.id) !== runtime || profile.automation?.pkWatch?.enabled !== true || ['enabled', 'stopping'].some((key) => buffControllers.get(profile.id)?.snapshot()?.[key]) || view.webContents.isLoading()) {
+    if (worldBossTransactions.has(profile.id) || pkRuntime.get(profile.id) !== runtime || profile.automation?.pkWatch?.enabled !== true || ['enabled', 'stopping'].some((key) => buffControllers.get(profile.id)?.snapshot()?.[key]) || view.webContents.isLoadingMainFrame()) {
       runtime.blockedReason = 'class-action-preempted'; runtime.error = runtime.blockedReason; return;
     }
     runtime.lastAttempt = { target: runtime.target, observedNames: foes.map((foe) => foe.name), sampleAt: data.sampledAt,
@@ -1214,6 +1228,7 @@ function ensureAutoControlController(profile) {
       return result;
     },
     report: (status) => {
+      autoDebugLog(profile, 'auto-sync', `want=${status.enabled} actual=${status.actual} phase=${status.phase} error=${status.error || '-'} pref=${gameAutoDesired(profile)} suppressed=${farmTravelAutoSuppressed.has(profile.id)} wb=${worldBossTransactions.has(profile.id)}`);
       send('accounts:dashboard', dashboardAccountSnapshot(profile));
     },
   });
@@ -1240,6 +1255,7 @@ async function switchWorldBossClass(profile, view, classId, label) {
     try { current = await readWorldBossClass(view); } catch (error) { current = { success: false, reason: error.message }; }
     if (current.success && current.classId === classId) {
       worldBossLog(profile, `${label}: อาชีพ ${classId} ยืนยันแล้ว`);
+      worldBossStep(profile, 'info', `${label}: เปลี่ยนอาชีพเป็น ${classId} แล้ว (ยืนยันจากเกม)`);
       return { success: true };
     }
     if (current.success && current.state?.lifeState === 'dead') {
@@ -1253,18 +1269,75 @@ async function switchWorldBossClass(profile, view, classId, label) {
   }
   try {
     const final = await readWorldBossClass(view);
-    if (final.success && final.classId === classId) { worldBossLog(profile, `${label}: อาชีพ ${classId} ยืนยันแล้ว`); return { success: true }; }
+    if (final.success && final.classId === classId) {
+      worldBossLog(profile, `${label}: อาชีพ ${classId} ยืนยันแล้ว`);
+      worldBossStep(profile, 'info', `${label}: เปลี่ยนอาชีพเป็น ${classId} แล้ว (ยืนยันจากเกม)`);
+      return { success: true };
+    }
+    if (final.success && !final.classId) {
+      worldBossStep(profile, 'warning', `${label}: ส่งคำสั่งเปลี่ยนเป็น ${classId} แล้ว แต่อ่านอาชีพยืนยันไม่ได้ (ไม่แน่ใจ)`);
+      return { success: false, reason: 'world-boss-class-unverified' };
+    }
   } catch {}
+  worldBossStep(profile, 'error', `${label}: เปลี่ยนอาชีพเป็น ${classId} ไม่สำเร็จหลังลอง 3 ครั้ง`);
   worldBossLog(profile, `${label}: เปลี่ยนอาชีพ ${classId} ไม่สำเร็จหลังลอง 3 ครั้ง · ทำขั้นต่อไปเลย`);
   recordEvent(profile, 'warning', `World Boss: ${label} เปลี่ยนอาชีพ ${classId} ไม่สำเร็จ`);
   return { success: false, reason: 'world-boss-class-unconfirmed' };
 }
 
+// Auto / walk-back diagnostics. Dev runs write into the project's builds/ folder so it can be read
+// without access to the app data folder; packaged apps write to userData/auto-debug.log.
+const autoDebugLast = new Map();
+const WORLD_BOSS_RETURN_GIVE_UP_MS = 180_000;
+function autoDebugLog(profile, kind, message) {
+  try {
+    const key = `${profile?.id || '-'}:${kind}`;
+    if (autoDebugLast.get(key) === message) return;
+    autoDebugLast.set(key, message);
+    const dir = app.isPackaged ? app.getPath('userData') : path.join(__dirname, '..', 'builds');
+    const line = `${new Date().toISOString()} [${profile?.name || profile?.id || '-'}] ${kind} ${message}\n`;
+    void fs.appendFile(path.join(dir, 'auto-debug.log'), line).catch(() => {});
+  } catch {}
+}
+
+// World Boss step log shown on the drawer's World Boss page: max 200 entries per account, kept on disk.
+const WORLD_BOSS_STEP_LIMIT = 200;
+const worldBossSteps = new Map();
+let worldBossStepsLoaded = false;
+let worldBossStepsSaveTimer = null;
+const worldBossStepsPath = () => path.join(app.getPath('userData'), 'world-boss-steps.json');
+async function loadWorldBossSteps() {
+  if (worldBossStepsLoaded) return;
+  worldBossStepsLoaded = true;
+  try {
+    const parsed = JSON.parse(await fs.readFile(worldBossStepsPath(), 'utf8'));
+    for (const [accountId, rows] of Object.entries(parsed || {})) if (Array.isArray(rows)) worldBossSteps.set(accountId, [...rows, ...(worldBossSteps.get(accountId) || [])].slice(-WORLD_BOSS_STEP_LIMIT));
+  } catch {}
+}
+function worldBossStep(profile, level, message) {
+  if (!profile) return;
+  const rows = worldBossSteps.get(profile.id) || [];
+  rows.push({ at: new Date().toISOString(), level: ['info', 'warning', 'error'].includes(level) ? level : 'info', message: String(message) });
+  worldBossSteps.set(profile.id, rows.slice(-WORLD_BOSS_STEP_LIMIT));
+  worldBossLog(profile, `STEP ${level}: ${message}`);
+  if (worldBossStepsSaveTimer) clearTimeout(worldBossStepsSaveTimer);
+  worldBossStepsSaveTimer = setTimeout(() => {
+    worldBossStepsSaveTimer = null;
+    void loadWorldBossSteps().then(() => fs.writeFile(worldBossStepsPath(), JSON.stringify(Object.fromEntries(worldBossSteps)))).catch(() => {});
+  }, 1000);
+}
+
 function worldBossLog(profile, message) {
   try {
+    autoDebugLog(profile, 'world-boss', String(message));
     const line = `${new Date().toISOString()} [${profile?.name || profile?.id || '-'}] ${message}\n`;
     const file = path.join(app.getPath('userData'), 'world-boss.log');
     void fs.appendFile(file, line).catch(() => {});
+    // Dev runs also keep a boss-only log inside the project folder (logs/ is git-ignored via *.log).
+    if (!app.isPackaged) {
+      const devDir = path.join(app.getAppPath(), 'logs');
+      void fs.mkdir(devDir, { recursive: true }).then(() => fs.appendFile(path.join(devDir, 'world-boss.log'), line)).catch(() => {});
+    }
     if (profile && !/^phase /.test(String(message))) statsRecorder?.recordActivity({ accountId: profile.id, name: statsName(profile), cat: 'worldboss', text: `World Boss: ${message}` });
   } catch {}
 }
@@ -1275,6 +1348,7 @@ function ensureWorldBossController(profile) {
   const controller = createWorldBossController({
     initialState: profile.automation?.worldBossConfig || {},
     log: (message) => worldBossLog(profile, message),
+    step: (level, message) => worldBossStep(profile, level, message),
     configureInRoom: async (transaction) => {
       const bossClassId = profile.automation?.worldBossConfig?.bossClassId || '';
       const view = gameViews.get(profile.id);
@@ -1308,6 +1382,9 @@ function ensureWorldBossController(profile) {
       if (buffControllers.get(profile.id)?.snapshot()?.enabled || buffControllers.get(profile.id)?.snapshot()?.stopping) return { success: false, reason: 'buff-active' };
       worldBossPreparations.add(profile.id);
       try {
+        // User rule (2026-12-15): never pull a character out of a dungeon or away from a Party Sync leader for the boss.
+        if (accountInDungeon(profile.id)) return { success: false, reason: 'in-dungeon' };
+        if (partySync?.isSynced(profile.id)) return { success: false, reason: 'party-sync-active' };
         if (dashboardMaintenance?.isRunning(profile.id)) {
           dashboardMaintenance.invalidate(profile.id);
           const deadline = Date.now() + 5000;
@@ -1350,7 +1427,7 @@ function ensureWorldBossController(profile) {
         try { bossState = await evaluateBridgeRequest(view.webContents.debugger, { requestId: randomUUID(), action: 'worldBossState' }, 8000); }
         catch (error) { await access.release(); throw error; }
         if (!bossState?.success || !Number.isFinite(bossState.rangeRadius)) { await access.release(); return { success: false, reason: 'farm-range-readback-unavailable' }; }
-        const transaction = { originPoint: origin.point, farmPoint: { ...origin.point }, previousFarmEnabled: farm?.enabled === true,
+        const transaction = { originPoint: origin.point, farmPoint: { ...origin.point }, previousFarmEnabled: farm?.enabled === true && !dashboardFarmOneShot.has(profile.id),
           returnPresetId: returnPreset?.id || '', returnPresetName: returnPreset?.name || '',
           farmConfig, rangeEnabled: returnPreset ? returnPreset.farmConfig?.rangeEnabled === true : bossState.rangeEnabled === true,
           rangeRadius: returnPreset && Number.isFinite(Number(returnPreset.farmConfig?.rangeRadius)) ? Number(returnPreset.farmConfig.rangeRadius) : bossState.rangeRadius,
@@ -1363,6 +1440,7 @@ function ensureWorldBossController(profile) {
         profile.automation = { ...(profile.automation || {}), worldBossConfig: { ...(profile.automation?.worldBossConfig || {}), enabled: true, transaction } };
         worldBossAccessLeases.set(profile.id, access);
         await saveProfiles();
+        worldBossStep(profile, 'info', `เตรียมเข้าบอสแล้ว · จุดกลับ ${returnPreset?.name ? `Preset ${returnPreset.name}` : `${origin.point.mapName || origin.point.mapKey} ${origin.point.x},${origin.point.y}`}`);
         worldBossLog(profile, `prepared origin=${origin.point.mapKey} ${origin.point.x},${origin.point.y} preset=${returnPreset?.name || '-'} farm=${farm?.enabled === true ? farm.phase : 'off'}`);
         const bossClassId = profile.automation?.worldBossConfig?.bossClassId || '';
         if (bossClassId) {
@@ -1379,50 +1457,67 @@ function ensureWorldBossController(profile) {
       if (!view || view.webContents.isDestroyed() || !view.webContents.debugger.isAttached()) return { success: false, pending: true, reason: 'bridge-unavailable' };
       if (!worldBossAccessLeases.has(profile.id)) {
         const access = await acquireDashboardGameAccess(profile, `world-boss-return:${randomUUID()}`);
-        if (!access.success) return { success: false, pending: true, reason: access.reason || 'game-access-failed' };
-        worldBossAccessLeases.set(profile.id, access);
+        if (access.success) worldBossAccessLeases.set(profile.id, access);
+        else if (profile.automation?.worldBossConfig?.enabled === true) return { success: false, pending: true, reason: access.reason || 'game-access-failed' };
       }
-      if (transaction.returnPrepared !== true) {
-        const prepared = await evaluateBridgeRequest(view.webContents.debugger, { requestId: randomUUID(), action: 'worldBossPrepareReturn' }, 5000);
-        if (!prepared?.success) return { success: false, pending: true, reason: prepared?.reason || 'world-boss-return-not-ready' };
+      const origin = transaction.originPoint;
+      // The return must never hold the account forever: while a transaction is open the app keeps game
+      // Auto off and ignores the Auto toggle (F). After 3 minutes of trying, or right away when World Boss
+      // is switched off for this account, finish anyway and let Auto Farm (if on) walk the rest of the way.
+      if (!transaction.returnStartedAt) {
+        transaction.returnStartedAt = Date.now();
+        const config = profile.automation?.worldBossConfig || {};
+        profile.automation = { ...(profile.automation || {}), worldBossConfig: { ...config, transaction } };
+        await saveProfiles().catch(() => {});
+      }
+      const worldBossOff = profile.automation?.worldBossConfig?.enabled !== true;
+      const overdue = worldBossOff || Date.now() - transaction.returnStartedAt >= WORLD_BOSS_RETURN_GIVE_UP_MS;
+      const pendingReturn = (reason) => {
+        autoDebugLog(profile, 'world-boss-return', reason);
+        return overdue ? null : { success: false, pending: true, reason };
+      };
+      if (overdue) autoDebugLog(profile, 'world-boss-return', worldBossOff ? 'world boss is off, dropping the return hold' : 'gave up waiting, finishing the return');
+      if (transaction.returnPrepared !== true && !overdue) {
+        const prepared = await evaluateBridgeRequest(view.webContents.debugger, { requestId: randomUUID(), action: 'worldBossPrepareReturn' }, 5000).catch((error) => ({ success: false, reason: error.message }));
+        if (!prepared?.success) return pendingReturn(prepared?.reason || 'world-boss-return-not-ready');
         transaction.returnPrepared = true;
         const config = profile.automation?.worldBossConfig || {};
         profile.automation = { ...(profile.automation || {}), worldBossConfig: { ...config, transaction } };
         await saveProfiles();
       }
-      const origin = transaction.originPoint;
-      const travel = await evaluateBridgeRequest(view.webContents.debugger, { requestId: randomUUID(), action: 'farmTravelStep', anchor: { ...origin, tolerance: 0 } }, 10_000);
-      if (!travel?.success && !travel?.deferred) return { success: false, pending: true, reason: travel?.reason || 'return-to-origin-pending' };
-      const readback = await evaluateBridgeRequest(view.webContents.debugger, { requestId: randomUUID(), action: 'farmState' }, 5000);
-      if (!readback?.success) return { success: false, pending: true, reason: 'return-location-unavailable' };
-      const state = readback.state;
-      const sameMap = [state.mapKey, state.uiMapKey, state.sceneMapKey, state.uiMapName].some((value) => sameWorldBossMap(value, origin));
-      const sameGrid = sameMap && Math.floor(Number(state.x)) === Math.floor(Number(origin.x)) && Math.floor(Number(state.y)) === Math.floor(Number(origin.y));
-      if (!sameGrid) return { success: false, pending: true, reason: 'returning-to-origin' };
-      if (origin.channel && (state.channel !== Number(origin.channel) || state.channelType !== (origin.channelType || 'normal'))) {
-        const channel = await evaluateBridgeRequest(view.webContents.debugger, { requestId: randomUUID(), action: 'buffSelectChannel', channel: Number(origin.channel), channelType: origin.channelType || 'normal' }, 10_000);
-        if (!channel?.success) return { success: false, pending: true, reason: channel?.reason || 'return-channel-pending' };
-        const verified = await evaluateBridgeRequest(view.webContents.debugger, { requestId: randomUUID(), action: 'farmState' }, 5000);
-        if (!verified?.success || verified.state.channel !== Number(origin.channel) || verified.state.channelType !== (origin.channelType || 'normal')) return { success: false, pending: true, reason: 'return-channel-unconfirmed' };
+      const nearOrigin = (state) => [state.mapKey, state.uiMapKey, state.sceneMapKey, state.uiMapName].some((value) => sameWorldBossMap(value, origin))
+        && Math.abs(Number(state.x) - Number(origin.x)) <= 2 && Math.abs(Number(state.y) - Number(origin.y)) <= 2;
+      let blocked = null;
+      const travel = overdue ? { success: true } : await evaluateBridgeRequest(view.webContents.debugger, { requestId: randomUUID(), action: 'farmTravelStep', anchor: { ...origin, tolerance: 1 } }, 10_000).catch((error) => ({ success: false, reason: error.message }));
+      if (!travel?.success && !travel?.deferred) blocked = pendingReturn(travel?.reason || 'return-to-origin-pending');
+      if (blocked) return blocked;
+      const readback = overdue ? null : await evaluateBridgeRequest(view.webContents.debugger, { requestId: randomUUID(), action: 'farmState' }, 5000).catch(() => null);
+      if (!readback?.success && !overdue) { blocked = pendingReturn('return-location-unavailable'); if (blocked) return blocked; }
+      const state = readback?.state || {};
+      if (!overdue && !nearOrigin(state)) return pendingReturn('returning-to-origin');
+      if (!overdue && origin.channel && (state.channel !== Number(origin.channel) || state.channelType !== (origin.channelType || 'normal'))
+        && (transaction.channelAttempts || 0) < 3) {
+        transaction.channelAttempts = (transaction.channelAttempts || 0) + 1;
+        const channel = await evaluateBridgeRequest(view.webContents.debugger, { requestId: randomUUID(), action: 'buffSelectChannel', channel: Number(origin.channel), channelType: origin.channelType || 'normal' }, 10_000).catch(() => null);
+        if (!channel?.success) return pendingReturn(`return-channel-pending (${transaction.channelAttempts}/3)`);
       }
-      const finalReadback = await evaluateBridgeRequest(view.webContents.debugger, { requestId: randomUUID(), action: 'farmState' }, 5000);
-      if (!finalReadback?.success || finalReadback.state.lifeState !== 'alive'
-        || ![finalReadback.state.mapKey, finalReadback.state.uiMapKey, finalReadback.state.sceneMapKey, finalReadback.state.uiMapName].some((value) => sameWorldBossMap(value, origin))
-        || Math.floor(Number(finalReadback.state.x)) !== Math.floor(Number(origin.x))
-        || Math.floor(Number(finalReadback.state.y)) !== Math.floor(Number(origin.y))) return { success: false, pending: true, reason: 'return-location-unconfirmed' };
+      if (!overdue) {
+        const finalReadback = await evaluateBridgeRequest(view.webContents.debugger, { requestId: randomUUID(), action: 'farmState' }, 5000).catch(() => null);
+        if (!finalReadback?.success || finalReadback.state.lifeState !== 'alive' || !nearOrigin(finalReadback.state)) return pendingReturn('return-location-unconfirmed');
+      }
       const farmConfig = transaction.farmConfig || {};
-      if (transaction.classRestored !== true) {
+      if (transaction.classRestored !== true && transaction.roomConfigured === true) {
         const configured = profile.automation?.worldBossConfig?.returnClassId || '';
         const returnClassId = configured || (profile.automation?.worldBossConfig?.bossClassId ? transaction.previousClassId || '' : '');
-        if (returnClassId) await switchWorldBossClass(profile, view, returnClassId, 'หลังออกจากบอส');
+        if (returnClassId && !overdue) await switchWorldBossClass(profile, view, returnClassId, 'หลังออกจากบอส');
         transaction.classRestored = true;
       }
-      const range = await evaluateBridgeRequest(view.webContents.debugger, { requestId: randomUUID(), action: 'worldBossSetRange', rangeEnabled: transaction.rangeEnabled === true, rangeRadius: transaction.rangeRadius || 300 }, 7000);
-      if (!range?.success) return { success: false, pending: true, reason: range?.reason || 'farm-range-restore-unconfirmed' };
+      const range = overdue && worldBossOff ? { success: true } : await evaluateBridgeRequest(view.webContents.debugger, { requestId: randomUUID(), action: 'worldBossSetRange', rangeEnabled: transaction.rangeEnabled === true, rangeRadius: transaction.rangeRadius || 300 }, 7000).catch(() => null);
+      if (!range?.success) { blocked = pendingReturn(range?.reason || 'farm-range-restore-unconfirmed'); if (blocked) return blocked; }
       const accessLease = worldBossAccessLeases.get(profile.id);
       if (accessLease) {
-        const released = await accessLease.release();
-        if (!released.success) return { success: false, pending: true, reason: released.reason || 'screen-saver-restore-pending' };
+        const released = await accessLease.release().catch(() => ({ success: false }));
+        if (!released.success) { blocked = pendingReturn(released.reason || 'screen-saver-restore-pending'); if (blocked) return blocked; }
         worldBossAccessLeases.delete(profile.id);
       }
       worldBossTransactions.delete(profile.id);
@@ -1559,6 +1654,12 @@ function ensureAutoFarmController(profile) {
       } else if (!traveling && farmTravelAutoSuppressed.has(profile.id)) {
         farmTravelAutoSuppressed.delete(profile.id);
         autoControlControllers.get(profile.id)?.setDesired(effectiveGameAuto(profile));
+        // Arrived (or stopped): switch Auto back on right away instead of waiting for the Auto-sync loop,
+        // otherwise the character can stand at the farm spot without fighting back and die.
+        const view = gameViews.get(profile.id);
+        if (gameAutoDesired(profile) && !worldBossTransactions.has(profile.id) && view && !view.webContents.isDestroyed() && view.webContents.debugger.isAttached()) {
+          await evaluateBridgeRequest(view.webContents.debugger, { requestId: randomUUID(), action: 'farmSetAuto' }, 5000).catch(() => {});
+        }
       }
       if (!traveling && farmTravelAccessLeases.has(profile.id)) {
         const access = farmTravelAccessLeases.get(profile.id);
@@ -1582,6 +1683,7 @@ function ensureAutoFarmController(profile) {
       return result;
     },
     report: (status) => {
+      autoDebugLog(profile, 'farm', `${status.enabled ? 'on' : 'off'} ${status.phase} ${status.error || ''} @${status.position || '-'} target=${profile.automation?.farmPoint ? `${profile.automation.farmPoint.mapKey} ${profile.automation.farmPoint.x},${profile.automation.farmPoint.y}` : '-'}`);
       const live = accountStates.get(profile.id) || {};
       live.autoFarm = status;
       accountStates.set(profile.id, live);
@@ -1595,6 +1697,20 @@ function ensureAutoFarmController(profile) {
             send('accounts:dashboard', dashboardAccountSnapshot(profile));
           }
         });
+      }
+      if (dashboardFarmOneShot.has(profile.id)) {
+        if (status.phase === 'AT_FARM') {
+          dashboardFarmOneShot.delete(profile.id);
+          autoDebugLog(profile, 'farm', 'one-shot walk arrived: stopping walk-back, Auto on');
+          setTimeout(() => {
+            void (async () => {
+              await autoFarmControllers.get(profile.id)?.stop();
+              const autoResult = await applyGameAutoPreference(profile, true);
+              autoDebugLog(profile, 'farm', `one-shot Auto on: ${autoResult.reason}`);
+              if (profile.id === visibleAccountId) sendDrawer('drawer:automation', emptyAutomationSnapshot(profile.id, profile));
+            })().catch((error) => autoDebugLog(profile, 'farm', `one-shot stop failed: ${error.message}`));
+          }, 0);
+        } else if (status.phase === 'ERROR' || status.enabled === false) dashboardFarmOneShot.delete(profile.id);
       }
       if (profile.id === visibleAccountId) sendDrawer('drawer:automation', emptyAutomationSnapshot(profile.id, profile));
     },
@@ -1648,6 +1764,12 @@ function syncBackgroundCanvases() {
 
 function partitionFor(profile) {
   return `persist:lumivara-account-${profile.id}`;
+}
+
+// Writes cookies and page storage (logins) to disk now, so a forced exit during an update cannot lose them.
+async function flushAccountSessions() {
+  const sessions = [session.defaultSession, ...profiles.map((profile) => session.fromPartition(partitionFor(profile)))];
+  await Promise.allSettled(sessions.flatMap((item) => [item.cookies.flushStore(), Promise.resolve(item.flushStorageData())]));
 }
 
 function isAllowedGameUrl(url) {
@@ -1797,6 +1919,11 @@ function watchDungeonPresence(profile) {
   const previous = dungeonPresence.get(profile.id);
   if (previous === inside) return;
   dungeonPresence.set(profile.id, inside);
+  if (inside && autoFarmControllers.get(profile.id)?.snapshot()?.enabled) {
+    dashboardFarmOneShot.delete(profile.id);
+    void autoFarmControllers.get(profile.id).stop();
+    recordEvent(profile, 'warning', 'อยู่ในดันเจี้ยน: ปิดโหมดกลับจุดฟาม (ไม่ให้เดินออกจากดันเจี้ยน)');
+  }
   if (previous === undefined && !inside) return;
   recordEvent(profile, 'info', inside ? 'อยู่ในดันเจี้ยน: ไม่เข้า Save Mode (ซ่อน canvas แทน)' : 'ออกจากดันเจี้ยน: กลับมาใช้ Save Mode ตามปกติ');
   const view = gameViews.get(profile.id);
@@ -1829,7 +1956,7 @@ function createDashboardMaintenance() {
     isEligible: async (profile, reason) => {
       const view = gameViews.get(profile.id);
       if (!view || view.webContents.isDestroyed() || view.webContents.isCrashed()) return { eligible: false, reason: 'page-unavailable' };
-      if (!isAllowedGameUrl(view.webContents.getURL()) || view.webContents.isLoading()) return { eligible: false, reason: 'page-not-ready' };
+      if (!isAllowedGameUrl(view.webContents.getURL()) || view.webContents.isLoadingMainFrame()) return { eligible: false, reason: 'page-not-ready' };
       const backgroundModeSync = reason === 'mode-sync' && dashboardBaseWantedSave(profile.id) === true
         && (dashboardIsOpen || dashboardSelectedAccountId !== profile.id)
         && !dashboardGameAccess?.isActive(profile.id) && !worldBossTransactions.has(profile.id)
@@ -1904,7 +2031,7 @@ function ensureDashboardGameAccess() {
     readState: async (accountId) => {
       const profile = profiles.find((item) => item.id === accountId);
       const view = gameViews.get(accountId);
-      if (!profile || !view || view.webContents.isDestroyed() || view.webContents.isLoading()
+      if (!profile || !view || view.webContents.isDestroyed() || view.webContents.isLoadingMainFrame()
         || !isAllowedGameUrl(view.webContents.getURL()) || !pageBridgeLifecycles.has(accountId) || !view.webContents.debugger.isAttached()) {
         return { success: false, reason: 'game-page-not-ready' };
       }
@@ -1921,7 +2048,7 @@ function ensureDashboardGameAccess() {
     },
     restore: async (accountId, desiredSave) => {
       const view = gameViews.get(accountId);
-      if (!view || view.webContents.isDestroyed() || view.webContents.isLoading() || !isAllowedGameUrl(view.webContents.getURL())) return { success: false, reason: 'game-page-unavailable' };
+      if (!view || view.webContents.isDestroyed() || view.webContents.isLoadingMainFrame() || !isAllowedGameUrl(view.webContents.getURL())) return { success: false, reason: 'game-page-unavailable' };
       const token = ++dashboardOperationToken;
       try {
         const raw = await view.webContents.executeJavaScript(dashboardMaintenanceScript('mode-sync', desiredSave, token), true);
@@ -1944,7 +2071,7 @@ async function acquireDashboardGameAccess(profile, owner) {
 async function unlockSelectedAccount(profile) {
   if (!profile || selectedUnlockInFlight.has(profile.id) || worldBossTransactions.has(profile.id) || worldBossPreparations.has(profile.id)) return;
   const selectedView = gameViews.get(profile.id);
-  if (!selectedView || selectedView.webContents.isDestroyed() || selectedView.webContents.isLoading()
+  if (!selectedView || selectedView.webContents.isDestroyed() || selectedView.webContents.isLoadingMainFrame()
     || !isAllowedGameUrl(selectedView.webContents.getURL()) || !pageBridgeLifecycles.has(profile.id)) return;
   selectedUnlockInFlight.add(profile.id);
   const generation = pageGenerations.get(profile.id) || 0;
@@ -2030,7 +2157,7 @@ function clearLiveAccountInfo(accountId) {
 
 async function refreshCharacter(profile) {
   const view = gameViews.get(profile.id);
-  if (identityRefreshInFlight.has(profile.id) || !view || view.webContents.isDestroyed() || view.webContents.isLoading()
+  if (identityRefreshInFlight.has(profile.id) || !view || view.webContents.isDestroyed() || view.webContents.isLoadingMainFrame()
     || !isAllowedGameUrl(view.webContents.getURL())) return;
   identityRefreshInFlight.add(profile.id);
   try {
@@ -2075,7 +2202,7 @@ function rearmFarmEffects(profile) {
     || (farmConfig.dashEnabled === true || farmConfig.canvasDisabled === true ? ensureFarmEffectsController(profile) : null);
   if (!controller || controller.snapshot().pageReady) return;
   const view = gameViews.get(profile.id);
-  if (!view || view.webContents.isDestroyed() || view.webContents.isLoading() || !isAllowedGameUrl(view.webContents.getURL())
+  if (!view || view.webContents.isDestroyed() || view.webContents.isLoadingMainFrame() || !isAllowedGameUrl(view.webContents.getURL())
     || !pageBridgeLifecycles.has(profile.id) || !view.webContents.debugger.isAttached()) return;
   if (Date.now() - (farmEffectsRearmAt.get(profile.id) || 0) < 3000) return;
   farmEffectsRearmAt.set(profile.id, Date.now());
@@ -2090,7 +2217,7 @@ function refreshAccountInfos() {
 function refreshCharacters() {
   for (const profile of profiles) {
     const view = gameViews.get(profile.id);
-    if (view && !view.webContents.isLoading()) void probeGamePage(profile, view);
+    if (view && !view.webContents.isLoadingMainFrame()) void probeGamePage(profile, view);
   }
 }
 
@@ -2328,7 +2455,7 @@ async function runAccountEntryForProfile(profile, generation) {
     const url = view.webContents.getURL();
     if (isAllowedAuthUrl(url)) return { success: false, reason: 'authentication-required' };
     if (!isAllowedGameUrl(url)) return { success: false, reason: 'page-loading' };
-    if (view.webContents.isLoading()) return { success: false, reason: 'page-loading' };
+    if (view.webContents.isLoadingMainFrame()) return { success: false, reason: 'page-loading' };
     if (!pageBridgeLifecycles.has(profile.id) || !view.webContents.debugger.isAttached()) return { success: false, reason: 'bridge-unavailable' };
     try {
       return await evaluateBridgeRequest(view.webContents.debugger, { requestId: randomUUID(), action: 'accountEntryState' }, 5000);
@@ -2488,7 +2615,13 @@ function makeGameView(profile) {
     } else if (classification !== 'game') view.webContents.send('accounts:farm-shortcut-bindings', {});
   });
 
-  view.webContents.on('did-start-loading', () => {
+  // Only a new main-page document resets the account. did-start-loading also fires whenever an iframe
+  // inside the game starts loading, which used to stop Auto Farm/buffs mid-walk, cancel commands
+  // ("page changed") and leave the page "not ready" for dashboard commands.
+  view.webContents.on('did-start-navigation', (details, legacyUrl, legacyInPlace, legacyMainFrame) => {
+    const isMainFrame = details?.isMainFrame ?? legacyMainFrame;
+    const isSameDocument = details?.isSameDocument ?? legacyInPlace;
+    if (isMainFrame !== true || isSameDocument === true) return;
     view.webContents.send('accounts:farm-shortcut-bindings', {});
     partySync?.accountGone(profile.id);
     setTimeout(refreshPartyAutoDesired, 0);
@@ -2519,8 +2652,8 @@ function makeGameView(profile) {
       reportProfileState(profile, 'auth', 'โหลดหน้าล็อกอินเสร็จ');
     }
   });
-  view.webContents.on('did-fail-load', (_event, code, description) => {
-    if (code !== -3) {
+  view.webContents.on('did-fail-load', (_event, code, description, _url, isMainFrame) => {
+    if (code !== -3 && isMainFrame !== false) {
       const error = safeNetworkError(description);
       setAccountReadiness(profile, 'error', 'unavailable', error);
       reportProfileState(profile, 'error', `โหลดหน้าไม่สำเร็จ (${code}: ${error})`, { error });
@@ -2789,9 +2922,39 @@ ipcMain.handle('app:check-update', async (event) => {
       windowRef?.setProgressBar(-1);
     }
     const appDir = path.dirname(process.execPath);
-    const scriptPath = path.join(os.tmpdir(), 'lumivara-update', 'apply-update.ps1');
-    await fs.writeFile(scriptPath, `\ufeff${buildWindowsUpdateScript({ pid: process.pid, zipPath, appDir, exeName: path.basename(process.execPath), stagingDir: path.join(os.tmpdir(), 'lumivara-update', 'staging') })}`, 'utf8');
-    spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', scriptPath], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+    const updateDir = path.join(os.tmpdir(), 'lumivara-update');
+    const scriptPath = path.join(updateDir, 'apply-update.ps1');
+    const logPath = path.join(updateDir, 'update.log');
+    const consolePath = path.join(updateDir, 'powershell-output.txt');
+    await fs.rm(logPath, { force: true });
+    await fs.rm(path.join(updateDir, 'update-result.txt'), { force: true });
+    await fs.writeFile(scriptPath, `\ufeff${buildWindowsUpdateScript({ pid: process.pid, zipPath, appDir, exeName: path.basename(process.execPath), stagingDir: path.join(updateDir, 'staging'), logPath })}`, 'utf8');
+    await flushAccountSessions();
+    // The script extracts while the app is still open; the app only quits once the log says the new files are ready.
+    // If PowerShell never starts or fails, the app stays open and shows why instead of closing silently.
+    const consoleFd = fsSync.openSync(consolePath, 'w');
+    let childExit = null;
+    const child = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', scriptPath], { detached: true, stdio: ['ignore', consoleFd, consoleFd], windowsHide: true });
+    child.on('error', (error) => { childExit = `เปิด PowerShell ไม่ได้: ${error.message}`; });
+    child.on('exit', (code) => { childExit = childExit || `PowerShell ปิดตัวเอง (code ${code})`; });
+    child.unref();
+    fsSync.closeSync(consoleFd);
+    windowRef?.setProgressBar(2);
+    let handshake;
+    try {
+      handshake = await waitForUpdateLog(logPath, { ready: /extracted, waiting/, failed: /failed:/, timeoutMs: 180000, exited: () => childExit });
+    } finally {
+      windowRef?.setProgressBar(-1);
+    }
+    if (handshake.status !== 'ready') {
+      if (handshake.status !== 'exited' || !handshake.text) { try { child.kill(); } catch {} }
+      let consoleText = '';
+      try { consoleText = fsSync.readFileSync(consolePath, 'utf8').trim().slice(-800); } catch {}
+      const reason = handshake.status === 'failed' ? handshake.line
+        : handshake.status === 'exited' ? handshake.exit
+          : handshake.text ? 'เตรียมไฟล์อัปเดตนานเกิน 3 นาที' : 'สคริปต์อัปเดตไม่เริ่มทำงาน (อาจถูก Windows หรือโปรแกรมป้องกันไวรัสบล็อก)';
+      throw new Error(`${reason}${consoleText ? `\n\n${consoleText}` : ''}\n\nไฟล์: ${updateDir}`);
+    }
     app.quit();
     return result;
   } catch (error) {
@@ -2839,7 +3002,7 @@ ipcMain.handle('inventory:read-gear', async (event, accountId) => {
   const profile = profiles.find((item) => item.id === accountId);
   const view = gameViews.get(accountId);
   if (!profile || !view || view.webContents.isDestroyed() || view.webContents.isCrashed()) return { success: false, reason: 'page-unavailable' };
-  if (!isAllowedGameUrl(view.webContents.getURL()) || view.webContents.isLoading()) return { success: false, reason: 'page-not-ready' };
+  if (!isAllowedGameUrl(view.webContents.getURL()) || view.webContents.isLoadingMainFrame()) return { success: false, reason: 'page-not-ready' };
   if (dashboardAutomationBusy(accountId, 'storage-refresh')) return { success: false, reason: 'automation-active' };
   gearReadInFlight = true;
   try {
@@ -2951,6 +3114,13 @@ async function applyGameAutoPreference(profile, enabled) {
   const accountId = profile.id;
   if (typeof enabled !== 'boolean') return { success: false, reason: 'invalid-auto-preference' };
   if (autoControlToggleInFlight.has(accountId)) return { success: false, reason: 'game-auto-toggle-in-progress', enabled: gameAutoDesired(profile) };
+  // While a World Boss entry/return is open, World Boss controls Auto; say so instead of silently waiting.
+  if (worldBossTransactions.has(accountId) || worldBossPreparations.has(accountId)) return { success: false, reason: 'world-boss-holding-auto', enabled: gameAutoDesired(profile) };
+  // A Party Sync member follows the leader's Auto, so toggling the member alone would change nothing in game.
+  const syncLeaderId = partySync?.snapshot().leaderId;
+  if (syncLeaderId && syncLeaderId !== accountId && partySync.isSynced(accountId)) return { success: false, reason: 'party-sync-member-follows-leader', enabled: gameAutoDesired(profile) };
+  // The player's own toggle wins over the walk-back hold (Auto off while walking to the farm spot).
+  farmTravelAutoSuppressed.delete(accountId);
   autoControlToggleInFlight.add(accountId);
   try {
   const generation = (autoControlToggleGenerations.get(accountId) || 0) + 1;
@@ -3016,7 +3186,7 @@ ipcMain.handle('accounts:dashboard-farm-meter-reset', async (event, accountId) =
   if (typeof accountId !== 'string' || !accountId) return { accountId, success: false, reason: 'account-unavailable' };
   const profile = profiles.find((item) => item.id === accountId);
   const view = gameViews.get(accountId);
-  if (!profile || !view || view.webContents.isDestroyed() || view.webContents.isLoading()
+  if (!profile || !view || view.webContents.isDestroyed() || view.webContents.isLoadingMainFrame()
     || !isAllowedGameUrl(view.webContents.getURL())) return { accountId, success: false, reason: 'game-page-not-ready' };
   if (dashboardFarmMeterResetInFlight.has(accountId)) return { accountId, success: false, reason: 'farm-meter-reset-in-progress' };
   dashboardFarmMeterResetInFlight.add(accountId);
@@ -3130,7 +3300,7 @@ async function syncLanternBoons() {
   for (const profile of profiles) {
     const view = partySyncView(profile.id);
     const inList = partySyncConfig.members.includes(profile.id);
-    if (!view || view.webContents.isLoading()) { if (lanternStatus.delete(profile.id)) changed = true; continue; }
+    if (!view || view.webContents.isLoadingMainFrame()) { if (lanternStatus.delete(profile.id)) changed = true; continue; }
     if (!inList && !lanternStatus.has(profile.id)) continue;
     try {
       const status = await view.webContents.executeJavaScript(lanternBoonsScript(want && inList), true);
@@ -3153,7 +3323,7 @@ async function savePartySyncConfig(next) {
   for (const id of previousMembers.filter((member) => !partySyncConfig.members.includes(member))) {
     partyIdleSaverApplied.delete(id);
     const view = partySyncView(id);
-    if (view && !view.webContents.isLoading()) void view.webContents.executeJavaScript(batterySaverIdleScript('1'), true).catch(() => {});
+    if (view && !view.webContents.isLoadingMainFrame()) void view.webContents.executeJavaScript(batterySaverIdleScript('1'), true).catch(() => {});
   }
   await fs.writeFile(partySyncConfigPath, JSON.stringify(partySyncConfig, null, 2));
   publishPartySync();
@@ -3197,6 +3367,11 @@ function createPartySyncController() {
       const memberProfile = profiles.find((item) => item.id === memberId);
       if (!view || !memberProfile || !pageBridgeLifecycles.has(memberId) || !view.webContents.debugger.isAttached()) return { success: false, reason: 'game-page-unavailable' };
       const debuggerApi = view.webContents.debugger;
+      if (autoFarmControllers.get(memberId)?.snapshot()?.enabled) {
+        dashboardFarmOneShot.delete(memberId);
+        await autoFarmControllers.get(memberId).stop();
+        recordEvent(memberProfile, 'warning', 'Party Sync: ปิดโหมดกลับจุดฟามของสมาชิก (สมาชิกเดินตามหัวหน้า)');
+      }
       // Same size as the leader, so a click at (x, y) hits the same spot (hidden views keep their own bounds).
       if (leaderView && memberId !== visibleAccountId) view.setBounds(leaderView.getBounds());
       // Canvas stays hidden on synced members, but with opacity:0 instead of visibility:hidden,
@@ -3343,7 +3518,7 @@ ipcMain.handle('accounts:dungeon-setup', async (event, payload = {}) => {
       if (!profile) continue;
       const name = partySyncName(profile) || profile.id;
       const view = partySyncView(id);
-      if (!view || view.webContents.isLoading() || !pageBridgeLifecycles.has(id)) { results.push({ accountId: id, name, success: false, message: 'ยังไม่ได้เปิดแท็บเกม' }); continue; }
+      if (!view || view.webContents.isLoadingMainFrame() || !pageBridgeLifecycles.has(id)) { results.push({ accountId: id, name, success: false, message: 'ยังไม่ได้เปิดแท็บเกม' }); continue; }
       if (worldBossTransactions.has(id) || worldBossPreparations.has(id)) { results.push({ accountId: id, name, success: false, message: 'กำลังเข้า World Boss' }); continue; }
       let access = null;
       try {
@@ -3373,7 +3548,7 @@ async function applyPartyIdleSaver(partyOpen, onlyMissing = false) {
   for (const id of partySyncConfig.members) {
     const profile = profiles.find((item) => item.id === id);
     const view = partySyncView(id);
-    if (!profile || !view || view.webContents.isLoading()) continue;
+    if (!profile || !view || view.webContents.isLoadingMainFrame()) continue;
     const generation = pageGenerations.get(id) || 0;
     const applied = partyIdleSaverApplied.get(id);
     if (onlyMissing && applied?.mode === mode && applied.generation === generation) continue;
@@ -3413,6 +3588,7 @@ ipcMain.on('accounts:party-sync:input', (event, raw) => {
 
 ipcMain.on('accounts:farm-shortcut:key', (event, action) => {
   const entry = [...gameViews.entries()].find(([, view]) => view.webContents === event.sender);
+  if (action === 'toggleGameAuto') autoDebugLog(entry ? profiles.find((item) => item.id === entry[0]) : null, 'key-F-ipc', `visible=${entry?.[0] === visibleAccountId} overlay=${rendererOverlayOpen} focused=${event.sender.isFocused()} ${Date.now()}`);
   if (!entry || entry[0] !== visibleAccountId || rendererOverlayOpen || !event.sender.isFocused()
     || !isAllowedGameUrl(event.sender.getURL())) return;
   if (!['previousChannel', 'nextChannel', 'toggleDash', 'openCharacter', 'toggleCanvas', 'commandPreset', 'savePoint', 'toggleScreenSaver', 'toggleGameAuto', 'unlockSaveMode', 'togglePartySync'].includes(action)) return;
@@ -3478,7 +3654,9 @@ ipcMain.on('accounts:farm-shortcut:key', (event, action) => {
   if (Date.now() - lastAt < 500) return;
   farmShortcutLastAtByAccount.set(accountId, Date.now());
   if (action === 'toggleGameAuto') {
+    autoDebugLog(profile, 'key-F', `pressed pref=${gameAutoDesired(profile)} -> ${!gameAutoDesired(profile)} ${Date.now()}`);
     void applyGameAutoPreference(profile, !gameAutoDesired(profile)).then((result) => {
+      autoDebugLog(profile, 'key-F-result', `${result.success} ${result.reason || ''} ${result.detail || ''} ${Date.now()}`);
       recordEvent(profile, result.success ? 'info' : 'warning', `Farm shortcut: toggleGameAuto · ${result.reason || 'auto-toggle-failed'}`);
     }).catch((error) => {
       recordEvent(profile, 'warning', `Farm shortcut: toggleGameAuto · ${error.message || 'auto-toggle-failed'}`);
@@ -3631,11 +3809,13 @@ ipcMain.on('drawer:set-shared-list-open', (event, open) => {
 });
 ipcMain.handle('pk:get-state', async (event, accountId) => {
   if (event.sender !== drawerView?.webContents) return null;
+  // A drawer refresh started just before switching accounts is stale, not an attack: answer nothing quietly.
+  if (!pkListOverlayOpen && accountId !== visibleAccountId) return null;
   if (!pkListOverlayOpen) assertDrawerAccountRequest(event, accountId);
   else if (accountId !== null && accountId !== undefined && !profiles.some((item) => item.id === accountId)) return null;
   const profile = profiles.find((item) => item.id === accountId); const view = gameViews.get(accountId);
   let slots = []; let rawSlots = []; let liveClassName = ''; let liveScreenSaver = null; let livePkState = null; let classReadAt = null;
-  if (view && !view.webContents.isDestroyed() && !view.webContents.isLoading() && isAllowedGameUrl(view.webContents.getURL()) && view.webContents.debugger.isAttached()) {
+  if (view && !view.webContents.isDestroyed() && !view.webContents.isLoadingMainFrame() && isAllowedGameUrl(view.webContents.getURL()) && view.webContents.debugger.isAttached()) {
     try { const result = await evaluateBridgeRequest(view.webContents.debugger, { requestId: randomUUID(), action: 'pkState' }, 5000); if (result.success) { livePkState = result.state; rawSlots = result.state.rawSlots || []; slots = rawSlots.length ? rawSlots : result.state.slots; liveClassName = result.state.className || ''; liveScreenSaver = result.state.screenSaver; classReadAt = new Date().toISOString(); rememberPkJobs(accountId, result.state); } } catch {}
   }
   const sample = dashboardData.get(accountId) || null;
@@ -3685,7 +3865,7 @@ ipcMain.handle('pk:save-settings', async (event, accountId, raw = {}) => {
   if (raw.enabled === true && (!hasClasses || !allowed.has(threatClassId) || !allowed.has(safeClassId) || threatClassId === safeClassId)) return { success: false, reason: 'pk-classes-required' };
   if (hasClasses && (!allowed.has(threatClassId) || !allowed.has(safeClassId) || threatClassId === safeClassId)) return { success: false, reason: 'pk-classes-required' };
   const view = gameViews.get(accountId); let liveState = null;
-  if (hasClasses && view && !view.webContents.isDestroyed() && !view.webContents.isLoading() && isAllowedGameUrl(view.webContents.getURL()) && view.webContents.debugger.isAttached()) {
+  if (hasClasses && view && !view.webContents.isDestroyed() && !view.webContents.isLoadingMainFrame() && isAllowedGameUrl(view.webContents.getURL()) && view.webContents.debugger.isAttached()) {
     try { const result = await evaluateBridgeRequest(view.webContents.debugger, { requestId: randomUUID(), action: 'pkState' }, 5000); if (result.success) { liveState = result.state; rememberPkJobs(accountId, result.state); } } catch {}
   }
   const jobs = liveState?.jobMenuPresent ? liveState.jobs : cachedPkJobs(accountId, liveState?.characterName);
@@ -3693,6 +3873,12 @@ ipcMain.handle('pk:save-settings', async (event, accountId, raw = {}) => {
   if (hasClasses && (!jobs.some((job) => job.classId === threatClassId) || !jobs.some((job) => job.classId === safeClassId))) return { success: false, reason: 'pk-class-unavailable' };
   profile.automation = { ...(profile.automation || {}), pkWatch: { enabled: raw.enabled === true, threatClassId, safeClassId, useDivineScroll: existing.useDivineScroll === true, useBerserk: existing.useBerserk === true } };
   await releasePkAccess(accountId); pkRuntime.delete(accountId); await saveProfiles(); return { success: true };
+});
+// Boss-only log for the drawer's World Boss page: last 150 lines of world-boss.log for this account.
+ipcMain.handle('world-boss:get-log', async (event, accountId) => {
+  assertDrawerAccountRequest(event, accountId); const profile = profiles.find((item) => item.id === accountId); if (!profile) return { success: false, steps: [] };
+  await loadWorldBossSteps();
+  return { success: true, steps: worldBossSteps.get(accountId) || [] };
 });
 ipcMain.handle('world-boss:save-jobs', async (event, accountId, raw = {}) => {
   assertDrawerAccountRequest(event, accountId); const profile = profiles.find((item) => item.id === accountId); if (!profile) return { success: false };
@@ -3900,6 +4086,8 @@ ipcMain.handle('accounts:dashboard-farm', async (event, accountId, presetId, sou
   if (source === 'farm-shortcut' && (accountId !== visibleAccountId || !profile.dashboardFarmPresetId || presetId !== profile.dashboardFarmPresetId)) return respond({ accountId, action: 'dashboardFarmCommand', success: false, reason: 'dashboard-farm-preset-selection-changed' });
   if (worldBossTransactions.has(accountId) || worldBossPreparations.has(accountId)) return respond({ accountId, action: 'dashboardFarmCommand', success: false, reason: 'world-boss-transaction-active' });
   if (!sharedFarmPresets.some((item) => item.id === presetId)) return respond({ accountId, action: 'dashboardFarmCommand', success: false, reason: 'farm-preset-not-found' });
+  if (accountFollowsPartyLeader(accountId)) return respond({ accountId, action: 'dashboardFarmCommand', success: false, reason: 'party-sync-member-follows-leader' });
+  if (accountInDungeon(accountId)) return respond({ accountId, action: 'dashboardFarmCommand', success: false, reason: 'in-dungeon' });
   if (dashboardFarmPreflightInFlight.has(accountId) || dashboardFarmCommandInFlight.has(accountId)) return respond({ accountId, action: 'dashboardFarmCommand', success: false, reason: 'dashboard-command-in-progress' });
   dashboardFarmPreflightInFlight.add(accountId);
   const access = await acquireDashboardGameAccess(profile, `dashboard-farm:${randomUUID()}`);
@@ -3947,6 +4135,7 @@ ipcMain.handle('accounts:dashboard-farm', async (event, accountId, presetId, sou
           if (wasRunning && previousAutomation.farmPoint) controller.start(previousAutomation.farmPoint, previousAutomation.farmConfig || {});
           throw error;
         }
+        if (wasRunning) dashboardFarmOneShot.delete(target.id); else dashboardFarmOneShot.add(target.id);
         return { success: true, autoFarm: controller.snapshot() };
       },
     });
@@ -3993,6 +4182,9 @@ ipcMain.handle('automation:toggle', async (event, accountId, feature, enabled, r
     }
     if (dashboardMaintenance?.isRunning(accountId)) return { accountId, action: 'toggleAutomation', phase: 'preflight', success: false, reason: 'dashboard-maintenance-active', timestamp: new Date().toISOString(), ...emptyAutomationSnapshot(accountId, profile) };
     if (buffControllers.get(accountId)?.snapshot()?.enabled) return { accountId, action: 'toggleAutomation', phase: 'preflight', success: false, reason: 'buff-controller-active', timestamp: new Date().toISOString(), ...emptyAutomationSnapshot(accountId, profile) };
+    if (accountFollowsPartyLeader(accountId)) return { accountId, action: 'toggleAutomation', phase: 'preflight', success: false, reason: 'party-sync-member-follows-leader', timestamp: new Date().toISOString(), ...emptyAutomationSnapshot(accountId, profile) };
+    if (accountInDungeon(accountId)) return { accountId, action: 'toggleAutomation', phase: 'preflight', success: false, reason: 'in-dungeon', timestamp: new Date().toISOString(), ...emptyAutomationSnapshot(accountId, profile) };
+    dashboardFarmOneShot.delete(accountId);
     const started = controller.start(profile.automation?.farmPoint || null, profile.automation?.farmConfig || {});
     if (!started.success) return { accountId, action: 'toggleAutomation', phase: 'preflight', ...started, timestamp: new Date().toISOString(), ...emptyAutomationSnapshot(accountId, profile) };
     return { accountId, action: 'toggleAutomation', phase: 'start', ...started, timestamp: new Date().toISOString(), ...emptyAutomationSnapshot(accountId, profile) };
@@ -4164,7 +4356,7 @@ function statsTick() {
       const view = gameViews.get(profile.id);
       const raw = dashboardData.get(profile.id) || null;
       const fresh = raw && now - Date.parse(raw.sampledAt) <= 15_000;
-      const online = Boolean(view && !view.webContents.isDestroyed() && !view.webContents.isLoading() && isAllowedGameUrl(view.webContents.getURL()) && fresh);
+      const online = Boolean(view && !view.webContents.isDestroyed() && !view.webContents.isLoadingMainFrame() && isAllowedGameUrl(view.webContents.getURL()) && fresh);
       const farm = autoFarmControllers.get(profile.id)?.snapshot();
       const phase = farm && farm.enabled !== false ? farm.phase || 'OFF' : 'OFF';
       try { await statsRecorder.observeAccount({ accountId: profile.id, name: statsName(profile), online, data: fresh ? raw : null, phase, elapsedSec }); } catch { /* best effort */ }
@@ -4287,7 +4479,7 @@ ipcMain.handle('accounts:focus', (event, accountId) => {
       view.webContents.focus();
     }
   });
-  if (view.webContents.isLoading()) view.webContents.once('did-finish-load', focusWhenReady);
+  if (view.webContents.isLoadingMainFrame()) view.webContents.once('did-finish-load', focusWhenReady);
   else focusWhenReady();
   return true;
 });

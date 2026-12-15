@@ -119,3 +119,9 @@ button.primary { border-color: #347bd8; background: #2468c4; color: #fff; }
 .farm-status-row.off .farm-status-value { color: #7d8ea3; }
 .farm-status-row.bad .farm-status-value { color: #ffb0b0; }
 .farm-status-note { margin: -2px 0 2px 16px; color: #f2c99a; font-size: 11px; }
+
+.world-boss-log-box { margin-top: 4px; padding: 10px; border: 1px solid #2a394a; border-radius: 8px; background: #111a25; }
+.world-boss-log-title { margin: 0 0 8px; color: #aebdd0; font-size: 11px; }
+.world-boss-log { max-height: 360px; }
+.world-boss-log li { grid-template-columns: 104px minmax(0, 1fr); padding-bottom: 6px; border-bottom: 1px solid #1d2a3a; }
+.world-boss-log li:last-child { border-bottom: 0; padding-bottom: 0; }

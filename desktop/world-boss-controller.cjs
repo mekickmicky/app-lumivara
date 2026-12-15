@@ -13,7 +13,7 @@ function normalizeWorldBossQuota(mine) {
   return { count, limit, remaining: Math.max(0, limit - Math.min(count, limit)) };
 }
 
-function createWorldBossController({ request, report = () => {}, log = () => {}, configureInRoom = async () => {}, restoreInRoom = async () => {}, prepare = async () => null, restore = async () => {}, initialState = {}, now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout }) {
+function createWorldBossController({ request, report = () => {}, log = () => {}, configureInRoom = async () => {}, restoreInRoom = async () => {}, step = () => {}, prepare = async () => null, restore = async () => {}, initialState = {}, now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout }) {
   let enabled = initialState.enabled === true;
   let disposed = false;
   let generation = 0;
@@ -29,6 +29,13 @@ function createWorldBossController({ request, report = () => {}, log = () => {},
   let completedEventKey = initialState.completedEventKey || '';
   let completedAt = Number.isFinite(initialState.completedAt) ? initialState.completedAt : 0;
   let lastLogged = '';
+  // Step log for the World Boss page: each step once per round (key), plus uncertain checks and failures.
+  const stepsDone = new Set();
+  const stepOnce = (key, level, message) => {
+    if (key && stepsDone.has(key)) return;
+    if (key) stepsDone.add(key);
+    try { step(level, message); } catch {}
+  };
   let lastEventLogged = '';
   let eventWasActive = initialState.eventWasActive === true;
   let reviveRequested = false;
@@ -43,7 +50,11 @@ function createWorldBossController({ request, report = () => {}, log = () => {},
   const publish = (next, reason = '') => {
     phase = next; error = reason;
     const line = `${next}${reason ? ` (${reason})` : ''}`;
-    if (line !== lastLogged) { lastLogged = line; try { log(`phase ${line}`); } catch {} }
+    if (line !== lastLogged) {
+      lastLogged = line; try { log(`phase ${line}`); } catch {}
+      if (['ERROR', 'RECOVERING', 'WAITING_FOR_EXIT', 'WAITING_FOR_EXIT_CONTROL'].includes(next) && reason) stepOnce('', next === 'ERROR' ? 'error' : 'warning', `ติดขัด: ${reason}`);
+      if (next === 'WAITING_FOR_FARM_POINT' && reason) stepOnce(`farm-point:${reason}`, 'warning', `ยังเข้าบอสไม่ได้: ${reason}`);
+    }
     report(snapshot());
   };
   const live = (token) => !disposed && generation === token;
@@ -93,6 +104,8 @@ function createWorldBossController({ request, report = () => {}, log = () => {},
       if (!state.statusAvailable || !state.quotaAvailable || !quota) throw new Error('world-boss-data-unavailable');
 
       if (!active) {
+        if (eventWasActive) stepOnce('', 'info', 'World Boss จบรอบแล้ว');
+        stepsDone.clear();
         eventWasActive = false;
         // Any inactive reading ends the previous event, so the next spawn is always new even when
         // the server reuses the same event id every day.
@@ -104,11 +117,12 @@ function createWorldBossController({ request, report = () => {}, log = () => {},
         // A fresh inactive -> active edge is the identity for events without server identifiers.
         completedEventKey = '';
       }
+      stepOnce('spawned', 'info', `พบ World Boss เกิดแล้ว · โควตา ${quota ? `${quota.count}/${quota.limit}` : '?'}`);
       eventWasActive = true;
       if (completedEventKey && now() - completedAt > COMPLETED_EVENT_TTL_MS) { completedEventKey = ''; completedAt = 0; }
       if (!enabled) { publish('STOPPED_WAITING_FOR_RETURN'); return; }
-      if (!quota || quota.remaining <= 0) { publish('WAITING_FOR_QUOTA'); return; }
-      if (eventKey && eventKey === completedEventKey) { publish('WAITING_FOR_NEXT_EVENT'); return; }
+      if (!quota || quota.remaining <= 0) { stepOnce('no-quota', 'warning', 'โควตาหมด · ไม่เข้าบอส'); publish('WAITING_FOR_QUOTA'); return; }
+      if (eventKey && eventKey === completedEventKey) { stepOnce('already-done', 'info', 'รอบนี้ทำไปแล้ว · รอรอบถัดไป'); publish('WAITING_FOR_NEXT_EVENT'); return; }
       if (!eventKey && completedEventKey === 'latch:completed') { publish('WAITING_FOR_NEXT_EVENT'); return; }
       if (state.exitCapability !== true) { publish('WAITING_FOR_EXIT_CONTROL', 'world-boss-exit-control-unverified'); return; }
       // Only the boss room itself blocks here. An unreadable scene (e.g. Save Mode) is fine: prepare()
@@ -143,7 +157,10 @@ function createWorldBossController({ request, report = () => {}, log = () => {},
       publish('ENTERING');
       transaction.entryRequestedAt = now();
       transaction.entryAttempts = 1;
-      await action('worldBossEnter', token, {});
+      const entered = await action('worldBossEnter', token, {});
+      log(`enter: ${entered.reason || 'sent'}`);
+      stepOnce('enter-1', entered.reason === 'world-boss-enter-packet-sent-unconfirmed' ? 'warning' : 'info',
+        entered.reason === 'world-boss-enter-packet-sent-unconfirmed' ? 'ส่งคำสั่งเข้าห้องบอสแล้ว แต่ยังไม่เห็นแมพเปลี่ยน (ไม่แน่ใจ)' : 'ส่งคำสั่งเข้าห้องบอสแล้ว');
       transaction.stage = 'ENTRY';
     } catch (failure) {
       if (live(token)) {
@@ -163,13 +180,19 @@ function createWorldBossController({ request, report = () => {}, log = () => {},
 
   // Put the farm range and job back while still inside the boss room, once, right before leaving.
   const exitRoom = async (token) => {
-    if (transaction && transaction.roomSettingsRestored !== true) {
+    // Only put back what was actually changed inside the confirmed boss room.
+    if (transaction && transaction.roomSettingsRestored !== true && (transaction.rangeChanged === true || transaction.roomConfigured === true)) {
       transaction.roomSettingsRestored = true;
+      log('restoring range and job inside the boss room before leaving');
       const range = await call('worldBossSetRange', { rangeEnabled: transaction.rangeEnabled === true, rangeRadius: transaction.rangeRadius || 300 }, token);
       if (!range?.success) log(`range restore in room failed: ${range?.reason || 'unknown'}`);
+      stepOnce('range-restored', range?.success ? 'info' : 'error', range?.success
+        ? `คืนระยะในห้องบอสแล้ว (${transaction.rangeEnabled === true ? `เปิด ${transaction.rangeRadius}` : 'ปิด'})` : `คืนระยะไม่สำเร็จ: ${range?.reason || 'unknown'}`);
       try { await restoreInRoom(transaction); } catch (failure) { log(`restore in room failed: ${failure?.message || failure}`); }
     }
-    return action('worldBossExit', token, {});
+    const exited = await action('worldBossExit', token, {});
+    if (exited?.exited === true && exited.room !== true) stepOnce('left-room', 'info', 'ออกจากห้องบอสแล้ว');
+    return exited;
   };
   const advanceTransaction = async (state, token) => {
     const inRoom = state.room === true;
@@ -228,12 +251,22 @@ function createWorldBossController({ request, report = () => {}, log = () => {},
         await restoreTransaction(token);
         return;
       }
+      // Safety: only touch range/job when both the game scene and the map name in the UI say "boss room".
+      if (state.roomConfirmed !== true) {
+        stepOnce('room-unconfirmed', 'warning', `อยู่ในฉากห้องบอส แต่ชื่อแมพบนจอยังไม่ใช่ห้องบอส (ui=${state.uiMap || '-'}) · ยังไม่เปลี่ยนระยะ/อาชีพ`);
+        publish('WAITING_FOR_ROOM_READBACK', `world-boss-map-name-unconfirmed ui=${state.uiMap || '-'}`);
+        return;
+      }
+      stepOnce('room-confirmed', 'info', 'ยืนยันแล้วว่าอยู่ในห้องบอส (ฉากเกม + ชื่อแมพ)');
       await action('worldBossSetRange', token, { rangeEnabled: false, rangeRadius: transaction.rangeRadius });
+      if (transaction.rangeChanged !== true) stepOnce('range-off', 'info', 'ปิดระยะในห้องบอสแล้ว');
+      transaction.rangeChanged = true;
       if (state.lifeState === 'dead') {
         qualifyingSince = 0;
         qualifyingLastReadAt = 0;
         if (!reviveRequested) {
           publish('REVIVING');
+          stepOnce('', 'warning', 'ตัวละครตายในห้องบอส · กดฟื้น');
           await action('worldBossRevive', token, {});
           reviveRequested = true;
         } else publish('REVIVING', 'waiting-for-revive');
@@ -299,7 +332,9 @@ function createWorldBossController({ request, report = () => {}, log = () => {},
         if (!qualifyingSince) qualifyingSince = now();
         qualifyingLastReadAt = now();
         publish('QUALIFYING');
+        stepOnce('qualifying', 'info', `ได้สิทธิ์รับรางวัลแล้ว (${percent}%) · รอยืนยัน 10 วินาที`);
         if (now() - qualifyingSince < QUALIFY_MS) return;
+        stepOnce('qualified', 'info', 'ยืนยันสิทธิ์รับรางวัลครบ 10 วินาที');
       } else {
         qualifyingSince = 0;
         qualifyingLastReadAt = 0;
@@ -319,8 +354,11 @@ function createWorldBossController({ request, report = () => {}, log = () => {},
         publish('ENTERING');
         transaction.entryRequestedAt = now();
         transaction.entryAttempts += 1;
-        await action('worldBossEnter', token, {});
+        const retried = await action('worldBossEnter', token, {});
+        log(`enter: ${retried.reason || 'sent'}`);
+        stepOnce(`enter-${transaction.entryAttempts}`, 'warning', `ยังไม่เข้าห้อง · ส่งคำสั่งเข้าใหม่ครั้งที่ ${transaction.entryAttempts}`);
       } else if (now() - transaction.entryRequestedAt >= 20_000 && transaction.entryAttempts >= 3) {
+        stepOnce('enter-failed', 'error', 'เข้าห้องบอสไม่สำเร็จหลังลอง 3 ครั้ง · ยกเลิกและกลับจุดฟาร์ม (ไม่ได้เปลี่ยนระยะ/อาชีพ)');
         transaction.stage = 'RETURNING';
         await restoreTransaction(token);
         return;
@@ -362,6 +400,7 @@ function createWorldBossController({ request, report = () => {}, log = () => {},
       publish('RETURNING', result?.reason || 'returning-to-origin');
       return;
     }
+    stepOnce('complete', 'info', 'กลับถึงจุดฟาร์มแล้ว · จบรอบ World Boss');
     completedEventKey = transaction.eventKey === 'latch:active' ? 'latch:completed' : (transaction.eventKey || 'latch:completed');
     completedAt = now();
     eventWasActive = true;

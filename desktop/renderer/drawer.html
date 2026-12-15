@@ -44,11 +44,6 @@
           </details>
           <div id="auto-farm-state" class="drawer-state farm-status-card" aria-live="polite">สถานะ: ปิด</div>
           <div class="option-row"><label for="toggle-auto-farm">กลับจุดฟาร์ม</label><label class="switch"><input id="toggle-auto-farm" type="checkbox" /><span class="switch-track"></span></label></div>
-          <div id="world-boss-state" class="drawer-state">World Boss: ปิด</div>
-          <div class="option-row"><label for="toggle-world-boss">World Boss อัตโนมัติ</label><label class="switch"><input id="toggle-world-boss" type="checkbox" /><span class="switch-track"></span></label></div>
-          <label class="field-label" for="world-boss-class">อาชีพตอนเข้าบอส</label><select id="world-boss-class"><option value="">ไม่เปลี่ยนอาชีพ</option></select>
-          <label class="field-label" for="world-boss-return-class">อาชีพหลังออกจากบอส</label><select id="world-boss-return-class"><option value="">อาชีพเดิมก่อนเข้าบอส</option></select>
-          <p class="drawer-state">หลังออกจากห้องบอส จะเดินกลับ Preset จุดฟาร์มที่เลือกไว้บน Dashboard ล่าสุด</p>
           <div class="option-row"><label for="farm-dash-enabled">Auto Dash</label><label class="switch"><input id="farm-dash-enabled" type="checkbox" /><span class="switch-track"></span></label></div>
           <div class="option-row"><label for="farm-canvas-disabled">ปิด Canvas render</label><label class="switch"><input id="farm-canvas-disabled" type="checkbox" /><span class="switch-track"></span></label></div>
           <div class="subsection-heading"><h3>Preset จุดฟาร์ม</h3></div>
@@ -90,6 +85,19 @@
           <ol id="buff-log-list" class="compact-log"><li class="empty-state">ยังไม่มีเหตุการณ์บัพ</li></ol>
           <p id="buff-message" class="action-status" role="status" hidden></p>
         </section>
+        <section class="drawer-panel" data-function-panel="world-boss" hidden>
+          <div class="section-intro"><h2>World Boss</h2></div>
+          <div id="world-boss-state" class="drawer-state">World Boss: ปิด</div>
+          <div class="option-row"><label for="toggle-world-boss">World Boss อัตโนมัติ</label><label class="switch"><input id="toggle-world-boss" type="checkbox" /><span class="switch-track"></span></label></div>
+          <label class="field-label" for="world-boss-class">อาชีพตอนเข้าบอส</label><select id="world-boss-class"><option value="">ไม่เปลี่ยนอาชีพ</option></select>
+          <label class="field-label" for="world-boss-return-class">อาชีพหลังออกจากบอส</label><select id="world-boss-return-class"><option value="">อาชีพเดิมก่อนเข้าบอส</option></select>
+          <p id="world-boss-message" class="action-status" role="status" hidden></p>
+          <p class="drawer-state">หลังออกจากห้องบอส จะเดินกลับ Preset จุดฟาร์มที่เลือกไว้บน Dashboard ล่าสุด</p>
+          <div class="world-boss-log-box">
+            <p class="world-boss-log-title">บันทึกขั้นตอน World Boss <span id="world-boss-log-count">0</span>/200 รายการ</p>
+            <ol id="world-boss-log" class="activity-list world-boss-log"></ol>
+          </div>
+        </section>
         <section class="drawer-panel" data-function-panel="settings" hidden>
           <div class="option-row"><label for="save-mode-on-switch">เข้า Save Mode เมื่อสลับ Tab</label><label class="switch"><input id="save-mode-on-switch" type="checkbox" checked /><span class="switch-track"></span></label></div>
           <p id="save-mode-on-switch-status" class="action-status" role="status" hidden></p>
@@ -121,6 +129,7 @@
       <nav class="drawer-tabs" aria-label="เปิดแผงฟังก์ชัน">
         <button type="button" data-function-tab="auto-farm" aria-controls="drawer-content" aria-expanded="false" aria-label="ฟาร์ม" title="ฟาร์ม">⚔</button>
         <button type="button" data-function-tab="buff" aria-controls="drawer-content" aria-expanded="false" aria-label="บัพ" title="บัพ" hidden>✦</button>
+        <button type="button" data-function-tab="world-boss" aria-controls="drawer-content" aria-expanded="false" aria-label="World Boss" title="World Boss">☄</button>
         <button type="button" data-function-tab="settings" aria-controls="drawer-content" aria-expanded="false" aria-label="ตั้งค่า" title="ตั้งค่า">⚙</button>
         <button type="button" data-function-tab="activity" aria-controls="drawer-content" aria-expanded="false" aria-label="บันทึก" title="บันทึก">☷</button>
         <button type="button" data-function-tab="pk" aria-controls="drawer-content" aria-expanded="false" aria-label="PK" title="PK">☠</button>
