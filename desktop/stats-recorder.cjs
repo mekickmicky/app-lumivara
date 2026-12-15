@@ -12,11 +12,11 @@ const MAX_EPISODES_PER_DAY = 300;
 const TIME_STATES = ['farming', 'walking', 'dead', 'offline', 'idle'];
 const WALKING_PHASES = new Set(['DEATH_DETECTED', 'RETURNING_TO_TOWN', 'WAITING_FOR_TOWN_REVIVE', 'WAITING_FOR_LIFE_STATE', 'WAITING_FOR_REVIVE_READBACK',
   'WAITING_FOR_TOWN_MAP', 'WAITING_FOR_GAME_RETURN', 'WAITING_FOR_MAP', 'RETURNING_TO_MAP', 'RETURNING_TO_POINT', 'MOVING_TO_POINT', 'VERIFYING_ARRIVAL',
-  'TOWN_TRIP_REQUESTED', 'RETRYING', 'WAITING_FOR_LOCATION', 'AT_FARM_CHANNEL_MISMATCH']);
+  'TOWN_TRIP_REQUESTED', 'RETRYING', 'WAITING_FOR_LOCATION', 'AT_FARM_CHANNEL_MISMATCH', 'CHANGING_CHANNEL']);
 const PHASE_LABEL = { DEATH_DETECTED: 'พบว่าตาย', RETURNING_TO_TOWN: 'กลับเมือง', WAITING_FOR_TOWN_REVIVE: 'รอฟื้นในเมือง', WAITING_FOR_GAME_RETURN: 'รอ Auto ของเกมพากลับ',
   WAITING_FOR_MAP: 'รอเปลี่ยนแมพ', RETURNING_TO_MAP: 'กำลังไปแมพฟาร์ม', RETURNING_TO_POINT: 'เดินกลับจุดฟาร์ม', MOVING_TO_POINT: 'เดินกลับจุดฟาร์ม',
   VERIFYING_ARRIVAL: 'ตรวจว่าถึงจุดฟาร์ม', AT_FARM: 'ถึงจุดฟาร์ม', RETRYING: 'ลองใหม่', ERROR: 'หยุดเพราะผิดพลาด', STARTING: 'เริ่มทำงาน', OFF: 'ปิด',
-  TOWN_TRIP_REQUESTED: 'วาปกลับเมือง' };
+  TOWN_TRIP_REQUESTED: 'วาปกลับเมือง', WAITING_DEAD: 'ตายอยู่ รอกลับเมือง', CHANGING_CHANNEL: 'ย้าย Channel' };
 
 const pad = (n) => String(n).padStart(2, '0');
 function dayKey(time) { const d = new Date(time); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; }

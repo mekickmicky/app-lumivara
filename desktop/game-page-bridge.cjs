@@ -44,7 +44,7 @@ function pageBridgeSource() {
     // Channel state learned from the game socket, so channel shortcuts can send the
     // channel packet directly ({type:'channel',channel,region}) instead of opening the UI.
     const CHANNEL_REGIONS = ['sea', 'ne', 'eur', 'nam', 'oc'];
-    const socketChannelState = { region: '', channel: 0, channelCount: 0, sentAt: 0 };
+    const socketChannelState = { region: '', channel: 0, channelCount: 0, channelOnline: [], channelOnlineAt: 0, sentAt: 0 };
     const observeOutgoingPacket = (data) => {
       if (typeof data !== 'string' || data.indexOf('"type":"channel"') < 0) return;
       try {
@@ -105,6 +105,9 @@ function pageBridgeSource() {
       if (end < 0) return;
       const list = data.slice(at + 17, end).trim();
       socketChannelState.channelCount = list ? list.split(',').length : 0;
+      // Players online per channel of the current region (index 0 = channel 1).
+      socketChannelState.channelOnline = list ? list.split(',').map((value) => Number(value.trim())) : [];
+      socketChannelState.channelOnlineAt = Date.now();
     };
     // Packet capture (party sync research): while enabled, every outgoing frame and every
     // trusted click / key press is recorded with its time, so main can find action packets.
@@ -874,6 +877,7 @@ function pageBridgeSource() {
         dead: life.lifeState === 'dead', lifeState: life.lifeState, lifeStateReason: life.lifeStateReason, hp: life.hp,
         deathEvidence: { sceneDead: life.sceneDead, reviveButtonVisible: life.reviveButtonVisible, reviveHereVisible: life.reviveHereVisible, hpAvailable: life.hpAvailable },
         reviveAvailable: life.reviveButtonEnabled,
+        channelOnline: socketChannelState.channelOnline.length && Date.now() - socketChannelState.channelOnlineAt < 120_000 ? [...socketChannelState.channelOnline] : null,
         travelCapabilities: { navigation: typeof window[Symbol.for('lumivara.controller.navigation')]?.run === 'function',
           townTrip: typeof scene?.townTrip?.comeBack === 'function' && typeof scene?.tripHost === 'function' && Number.isFinite(scene?.time?.now),
           reviveAtTown: typeof scene?.reviveAtTown === 'function' } };
@@ -1446,6 +1450,25 @@ function pageBridgeSource() {
         if (request.action === 'farmMinimapClick') return { ...farmMinimapClick(request.frame, request.xFraction, request.yFraction), requestId: request.requestId, action: request.action, phase: 'minimap-click', timestamp: new Date().toISOString() };
         if (request.action === 'farmTravelStep') return farmTravelStep(request.anchor).then((result) => ({ ...result, requestId: request.requestId, action: request.action, phase: 'farm-travel-step', timestamp: new Date().toISOString() }));
         if (request.action === 'farmReleaseWalkKeys') { releaseFarmWalkKeys(); return { success: true, requestId: request.requestId, action: request.action, phase: 'farm-movement-cleanup', reason: 'farm-walk-keys-released', timestamp: new Date().toISOString() }; }
+        if (request.action === 'farmMoveChannel') return (async () => {
+          // Move to another normal channel (same region, SEA when unknown) with the channel-picker packet.
+          const channel = Number(request.channel);
+          const done = (success, reason) => ({ success, requestId: request.requestId, action: request.action, phase: 'channel-readback', reason, channel, timestamp: new Date().toISOString() });
+          if (!Number.isSafeInteger(channel) || channel <= 0) return done(false, 'invalid-channel');
+          const before = readLocation();
+          if (before.channel === channel && before.channelType === 'normal') return done(true, 'channel-already-current');
+          const region = socketChannelState.region || 'sea';
+          if (!sendAllowedPacket({ type: 'channel', channel, region })) return done(await selectBuffChannel(channel, 'normal'), 'channel-picker-used');
+          const deadline = Date.now() + 8000;
+          let stable = 0;
+          while (Date.now() < deadline) {
+            await new Promise((resolve) => setTimeout(resolve, 200));
+            const point = readLocation();
+            stable = point.channel === channel && point.channelType === 'normal' ? stable + 1 : 0;
+            if (stable >= 3) return done(true, 'channel-moved-by-packet');
+          }
+          return done(false, 'channel-move-unconfirmed');
+        })();
         if (request.action === 'farmForgetMovementOwnership') {
           releaseFarmWalkKeys(); farmDestinationKey = ''; farmDestinationSentAt = 0; farmDestinationProgressAt = 0; farmDestinationLastPosition = null; farmDestinationRetryCount = 0;
           farmCanvasDestinationKey = ''; farmCanvasProgressAt = 0; farmCanvasStartPosition = null; farmCanvasRetryCount = 0;

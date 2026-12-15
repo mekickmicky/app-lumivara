@@ -900,7 +900,7 @@ function renderDashboard() {
       WAITING_FOR_MAP: 'รอแผนที่ฟาร์มพร้อม', TOWN_TRIP_REQUESTED: 'กำลังเดินทางไปแผนที่ฟาร์ม',
       RETURNING_TO_POINT: 'กำลังกลับไปยังจุดฟาร์ม', MOVING_TO_POINT: 'กำลังเดินไปยังจุดฟาร์ม',
       DEATH_DETECTED: 'ตรวจพบการเสียชีวิต', RETURNING_TO_TOWN: 'กำลังกลับเมืองเพื่อเกิดใหม่',
-      WAITING_FOR_TOWN_REVIVE: 'รอคำสั่งเกิดใหม่ที่เมือง', WAITING_FOR_REVIVE_READBACK: 'รอยืนยันว่าฟื้นแล้ว',
+      WAITING_FOR_TOWN_REVIVE: 'รอคำสั่งเกิดใหม่ที่เมือง', WAITING_DEAD: 'ตายอยู่ รอครบ 2 นาทีก่อนกลับเมือง', CHANGING_CHANNEL: 'Channel ซ้ำกับ account อื่น กำลังย้าย', WAITING_FOR_REVIVE_READBACK: 'รอยืนยันว่าฟื้นแล้ว',
       WAITING_FOR_TOWN_MAP: 'รออ่านตำแหน่งหลังกลับเมือง', WAITING_FOR_LIFE_STATE: 'รอสถานะตัวละครจากเกม',
       WAITING_FOR_GAME_RETURN: 'รอเกมเดินทางกลับจุดฟาร์ม',
       VERIFYING_ARRIVAL: 'กำลังตรวจสอบตำแหน่ง', AT_FARM: 'ถึงจุดฟาร์มแล้ว · Auto Farm ทำงานอยู่',

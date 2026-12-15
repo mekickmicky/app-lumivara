@@ -4,12 +4,16 @@ const { randomUUID } = require('node:crypto');
 // (character standing at the warp) or this long in total (Auto fighting away from the farm spot).
 const ON_FARM_MAP_IDLE_MS = 2500;
 const ON_FARM_MAP_NATIVE_MAX_MS = 15_000;
+// Lie dead at the farm spot this long first (the game may still revive the character there); if the
+// town revive button is still showing after that, revive in town and walk back on a normal channel.
+const DEATH_WAIT_MS = 120_000;
 
-function createAutoFarmController({ request, report = () => {}, onTraveling = async () => {}, now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout }) {
+function createAutoFarmController({ request, report = () => {}, onTraveling = async () => {}, chooseChannel = async () => null, now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout }) {
   let generation = 0; let enabled = false; let stopping = false; let phase = 'OFF'; let error = ''; let timer = null; let running = false;
   let point = null; let config = {}; let deadHandled = false; let reviveWaitSince = 0; let lifeUnknownSince = 0; let retries = 0; let mapTravelRequested = ''; let mapTravelStartedAt = 0; let travelAttempts = 0; let lastProgress = null; let missingLocationSince = 0; let nextPollDelay = 1000;
   let exactFarmCellArrival = false;
   let awayOnFarmMapSince = 0;
+  let deadSince = null; let channelMoveAttempts = 0; let liveChannel = null;
   let readyMapKey = '';
   let nativeReviveManaged = false; let nativeMovementSince = null; let nativeMovementProgressAt = null; let nativeMovementLast = null; let nativeObserveUntil = 0;
   const mapMatchesPoint = (value) => {
@@ -19,7 +23,7 @@ function createAutoFarmController({ request, report = () => {}, onTraveling = as
       return wanted && (normalized === wanted || normalized.includes(wanted) || wanted.includes(normalized));
     }));
   };
-  const snapshot = () => ({ status: enabled ? 'ON' : 'OFF', phase, error, enabled, stopping, updatedAt: now() });
+  const snapshot = () => ({ status: enabled ? 'ON' : 'OFF', phase, error, enabled, stopping, channel: liveChannel?.channel ?? null, channelType: liveChannel?.channelType ?? null, updatedAt: now() });
   const emit = (next, reason = '') => { phase = next; error = reason; report(snapshot()); };
   const active = (token) => enabled && generation === token;
   const call = async (action, fields = {}, token = generation) => {
@@ -64,21 +68,29 @@ function createAutoFarmController({ request, report = () => {}, onTraveling = as
   };
   const handleDeath = async (token) => {
     const current = await state(token);
-    if (current.auto === 'true') {
-      await setTraveling(false, token);
-      if (deadHandled) { emit('WAITING_FOR_GAME_RETURN', 'game-auto-handling-death-and-return'); return; }
+    if (deadSince === null) deadSince = now();
+    if (deadHandled && !nativeReviveManaged) { emit('WAITING_FOR_TOWN_REVIVE'); return; }
+    if (!deadHandled) {
+      // First dead reading: stop app movement and lie dead; the game may still revive in place.
       await call('farmForgetMovementOwnership', {}, token);
       deadHandled = true; nativeReviveManaged = true; reviveWaitSince = now();
-      emit('WAITING_FOR_GAME_RETURN', 'game-auto-handling-death-and-return');
+    }
+    if (current.auto === 'true') await setTraveling(false, token);
+    const waited = now() - deadSince;
+    const townReviveShowing = current.deathEvidence?.reviveButtonVisible === true || current.reviveAvailable === true;
+    if (waited < Number(config.deathWaitMs ?? DEATH_WAIT_MS) || !townReviveShowing) {
+      const left = Math.max(0, Math.ceil((Number(config.deathWaitMs ?? DEATH_WAIT_MS) - waited) / 1000));
+      emit('WAITING_DEAD', left > 0 ? `town-revive-in-${left}s` : 'waiting-for-town-revive-button');
       return;
     }
-    if (deadHandled && nativeReviveManaged) { deadHandled = false; nativeReviveManaged = false; reviveWaitSince = 0; }
-    if (deadHandled) { emit('WAITING_FOR_TOWN_REVIVE'); return; }
-    emit('DEATH_DETECTED');
+    // Dead for too long and the town revive button is still there: revive in town ourselves.
+    await setTraveling(true, token);
+    if (!active(token)) return;
+    emit('DEATH_DETECTED', 'dead-too-long-reviving-in-town');
     if (current.lock === 'true') await setControl('lock', false, token);
     const revive = await call('farmRevive', {}, token);
     if (!revive.success) throw new Error(revive.reason || 'revive-unavailable');
-    deadHandled = true;
+    deadHandled = true; nativeReviveManaged = false;
     reviveWaitSince = now();
     retries = 0;
     emit('RETURNING_TO_TOWN', revive.reason || 'town-revive-requested');
@@ -196,7 +208,7 @@ function createAutoFarmController({ request, report = () => {}, onTraveling = as
           return;
         }
         if (nativeReviveManaged) nativeObserveUntil = now() + 3000;
-        deadHandled = false; reviveWaitSince = 0; mapTravelRequested = ''; mapTravelStartedAt = 0;
+        deadHandled = false; reviveWaitSince = 0; deadSince = null; mapTravelRequested = ''; mapTravelStartedAt = 0;
       }
       if (nativeObserveUntil && now() < nativeObserveUntil) {
         lastProgress = null; travelAttempts = 0; nextPollDelay = 350;
@@ -271,8 +283,24 @@ function createAutoFarmController({ request, report = () => {}, onTraveling = as
         mapTravelRequested = '';
         await setTraveling(false, token);
         retries = 0; lastProgress = null;
-        const channelMatches = !point.channel || (current.channel === Number(point.channel) && current.channelType === (point.channelType || 'normal'));
-        emit(channelMatches ? 'AT_FARM' : 'AT_FARM_CHANNEL_MISMATCH', channelMatches ? '' : `expected-${point.channel}-${point.channelType || 'normal'}`); return;
+        liveChannel = Number.isSafeInteger(Number(current.channel)) && Number(current.channel) > 0
+          ? { channel: Number(current.channel), channelType: current.channelType || 'normal' } : null;
+        // Several accounts may farm the same preset spot: on a normal channel, move away from a channel
+        // another of them is already on (least crowded free channel first).
+        const target = liveChannel ? await chooseChannel({ ...liveChannel, channelOnline: current.channelOnline || null, point }) : null;
+        if (!active(token)) return;
+        if (target && Number.isSafeInteger(target.channel) && target.channel !== liveChannel.channel && channelMoveAttempts < 3) {
+          channelMoveAttempts += 1;
+          emit('CHANGING_CHANNEL', `channel-${liveChannel.channel}-shared-moving-to-${target.channel}`);
+          const moved = await call('farmMoveChannel', { channel: target.channel }, token).catch((failure) => ({ success: false, reason: failure.message }));
+          if (!active(token)) return;
+          if (moved.success) { liveChannel = { channel: target.channel, channelType: 'normal' }; channelMoveAttempts = 0; }
+          else emit('CHANGING_CHANNEL', `${moved.reason || 'channel-move-failed'} (${channelMoveAttempts}/3)`);
+          nextPollDelay = 1000;
+          return;
+        }
+        if (!target) channelMoveAttempts = 0;
+        emit('AT_FARM', ''); return;
       }
       await setTraveling(true, token);
       if (!active(token)) return;
@@ -343,7 +371,7 @@ function createAutoFarmController({ request, report = () => {}, onTraveling = as
     if (!farmPoint) return { success: false, reason: 'farm-point-not-saved' };
     if (stopping) return { success: false, reason: 'auto-farm-stopping' };
     if (enabled) return { success: true, reason: 'already-running' };
-    generation += 1; enabled = true; point = { ...farmPoint }; config = { ...farmConfig }; deadHandled = false; nativeReviveManaged = false; nativeMovementSince = null; nativeObserveUntil = 0; retries = 0; mapTravelRequested = ''; mapTravelStartedAt = 0; travelAttempts = 0; lastProgress = null; missingLocationSince = 0; nextPollDelay = 1000; exactFarmCellArrival = false; readyMapKey = ''; awayOnFarmMapSince = 0;
+    generation += 1; enabled = true; point = { ...farmPoint }; config = { ...farmConfig }; deadHandled = false; nativeReviveManaged = false; nativeMovementSince = null; nativeObserveUntil = 0; retries = 0; mapTravelRequested = ''; mapTravelStartedAt = 0; travelAttempts = 0; lastProgress = null; missingLocationSince = 0; nextPollDelay = 1000; exactFarmCellArrival = false; readyMapKey = ''; awayOnFarmMapSince = 0; deadSince = null; channelMoveAttempts = 0; liveChannel = null;
     const token = generation; emit('STARTING'); void tick(token).finally(() => schedule(token));
     return { success: true, reason: 'auto-farm-started' };
   };

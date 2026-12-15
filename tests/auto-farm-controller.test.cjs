@@ -285,3 +285,67 @@ test('Auto Farm walks to the farm spot on the first target-map tick even if the 
   assert.equal(controller.snapshot().phase, 'MOVING_TO_POINT');
   await controller.stop();
 });
+
+test('Auto Farm lies dead for 2 minutes and revives in town only if the town revive button is still showing', async () => {
+  let clock = 0; let scheduled; const actions = [];
+  const current = { mapKey: 'prontera', x: point.x, y: point.y, channel: 7, channelType: 'pk', auto: 'true', lock: 'false',
+    lifeState: 'dead', dead: true, deathEvidence: { reviveButtonVisible: true }, reviveAvailable: true };
+  const controller = createAutoFarmController({
+    now: () => clock,
+    request: async (request) => {
+      actions.push(request.action);
+      if (request.action === 'farmState') return { success: true, state: { ...current } };
+      return { success: true, reason: 'town-revive-requested-by-button' };
+    },
+    setTimer: (callback) => { scheduled = callback; return 1; }, clearTimer: () => {},
+  });
+  controller.start(point);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(controller.snapshot().phase, 'WAITING_DEAD');
+  clock = 119_000; await scheduled();
+  assert.equal(actions.includes('farmRevive'), false);
+  clock = 121_000; await scheduled();
+  assert.equal(actions.includes('farmRevive'), true);
+  assert.equal(controller.snapshot().phase, 'RETURNING_TO_TOWN');
+  await controller.stop();
+});
+
+test('Auto Farm keeps lying dead after 2 minutes when the town revive button is gone', async () => {
+  let clock = 0; let scheduled; const actions = [];
+  const current = { mapKey: 'prontera', x: point.x, y: point.y, auto: 'true', lock: 'false', lifeState: 'dead', dead: true,
+    deathEvidence: { reviveButtonVisible: false, reviveHereVisible: true }, reviveAvailable: false };
+  const controller = createAutoFarmController({
+    now: () => clock,
+    request: async (request) => { actions.push(request.action); return request.action === 'farmState' ? { success: true, state: { ...current } } : { success: true }; },
+    setTimer: (callback) => { scheduled = callback; return 1; }, clearTimer: () => {},
+  });
+  controller.start(point);
+  await new Promise((resolve) => setImmediate(resolve));
+  clock = 200_000; await scheduled();
+  assert.equal(actions.includes('farmRevive'), false);
+  assert.equal(controller.snapshot().phase, 'WAITING_DEAD');
+  await controller.stop();
+});
+
+test('Auto Farm moves to the channel picked for it when another account shares the farm spot channel', async () => {
+  let scheduled; const moves = [];
+  const current = { mapKey: 'prontera', x: point.x, y: point.y, channel: 3, channelType: 'normal', auto: 'true', lock: 'false', lifeState: 'alive', channelOnline: [40, 12, 30, 5] };
+  const asked = [];
+  const controller = createAutoFarmController({
+    chooseChannel: async (info) => { asked.push(info); return info.channel === 3 ? { channel: 4, channelType: 'normal' } : null; },
+    request: async (request) => {
+      if (request.action === 'farmState') return { success: true, state: { ...current } };
+      if (request.action === 'farmMoveChannel') { moves.push(request.channel); current.channel = request.channel; return { success: true }; }
+      return { success: true };
+    },
+    setTimer: (callback) => { scheduled = callback; return 1; }, clearTimer: () => {},
+  });
+  controller.start(point);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(moves, [4]);
+  assert.deepEqual(asked[0].channelOnline, [40, 12, 30, 5]);
+  assert.equal(controller.snapshot().channel, 4);
+  await scheduled();
+  assert.equal(controller.snapshot().phase, 'AT_FARM');
+  await controller.stop();
+});

@@ -1503,9 +1503,45 @@ function sameWorldBossMap(value, origin) {
   });
 }
 
+// Accounts farming the same preset spot must not share a normal channel. Claims hold the channel an
+// account settled on (or is moving to) so two accounts arriving together do not both move.
+const farmChannelClaims = new Map();
+function sameFarmSpot(a, b) {
+  if (!a || !b) return false;
+  const mapA = String(a.mapKey || '').trim().toLocaleLowerCase(); const mapB = String(b.mapKey || '').trim().toLocaleLowerCase();
+  return Boolean(mapA) && mapA === mapB && Math.floor(Number(a.x)) === Math.floor(Number(b.x)) && Math.floor(Number(a.y)) === Math.floor(Number(b.y));
+}
+function chooseFarmChannel(profile, current) {
+  if (current.channelType !== 'normal') { farmChannelClaims.delete(profile.id); return null; }
+  const used = new Set();
+  for (const other of profiles) {
+    if (other.id === profile.id || !sameFarmSpot(other.automation?.farmPoint, current.point)) continue;
+    const snapshot = autoFarmControllers.get(other.id)?.snapshot();
+    if (!snapshot?.enabled) { farmChannelClaims.delete(other.id); continue; }
+    const claim = farmChannelClaims.get(other.id);
+    const channel = claim ?? (snapshot.channelType === 'normal' ? snapshot.channel : null);
+    if (Number.isSafeInteger(channel)) used.add(channel);
+  }
+  if (!used.has(current.channel)) { farmChannelClaims.set(profile.id, current.channel); return null; }
+  // Least crowded free channel first (player counts from the game's channel list), then lowest number.
+  const online = Array.isArray(current.channelOnline) ? current.channelOnline : [];
+  const count = online.length || Math.max(current.channel, ...used) + 1;
+  const candidates = [];
+  for (let channel = 1; channel <= count; channel += 1) {
+    if (used.has(channel) || channel === current.channel) continue;
+    const players = Number(online[channel - 1]);
+    candidates.push({ channel, players: Number.isFinite(players) ? players : Number.POSITIVE_INFINITY });
+  }
+  candidates.sort((a, b) => a.players - b.players || a.channel - b.channel);
+  if (!candidates.length) return null;
+  farmChannelClaims.set(profile.id, candidates[0].channel);
+  return { channel: candidates[0].channel, channelType: 'normal' };
+}
+
 function ensureAutoFarmController(profile) {
   if (autoFarmControllers.has(profile.id)) return autoFarmControllers.get(profile.id);
   const controller = createAutoFarmController({
+    chooseChannel: async (current) => chooseFarmChannel(profile, current),
     onTraveling: async (traveling) => {
       if (traveling && !farmTravelAccessLeases.has(profile.id)) {
         const access = await acquireDashboardGameAccess(profile, `farm-travel:${randomUUID()}`);

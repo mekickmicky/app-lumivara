@@ -35,7 +35,7 @@ const featureLabels = {
   RETURNING_TO_POINT: 'กำลังกลับพิกัด', MOVING_TO_POINT: 'กำลังเดินไปพิกัด',
   VERIFYING_ARRIVAL: 'ตรวจยืนยันจุดถึงแล้ว', AT_FARM: 'อยู่ที่จุดฟาร์ม',
   DEATH_DETECTED: 'ตรวจพบตัวละครล้ม', REVIVE_REQUESTED: 'ส่งคำสั่งเกิดใหม่แล้ว',
-  RETURNING_TO_TOWN: 'กำลังกลับเมืองเพื่อเกิดใหม่', WAITING_FOR_TOWN_REVIVE: 'รอคำสั่งเกิดใหม่ที่เมือง',
+  RETURNING_TO_TOWN: 'กำลังกลับเมืองเพื่อเกิดใหม่', WAITING_FOR_TOWN_REVIVE: 'รอคำสั่งเกิดใหม่ที่เมือง', WAITING_DEAD: 'ตายอยู่ รอครบ 2 นาทีก่อนกลับเมือง', CHANGING_CHANNEL: 'Channel ซ้ำกับ account อื่น กำลังย้าย',
   WAITING_FOR_REVIVE_READBACK: 'รอยืนยันว่าฟื้นแล้ว', WAITING_FOR_TOWN_MAP: 'รออ่านตำแหน่งหลังกลับเมือง',
   WAITING_FOR_LIFE_STATE: 'รอสถานะตัวละครจากเกม',
   RETRYING: 'ลองสั่งใหม่', WAITING_FOR_LOCATION: 'รออ่านตำแหน่ง',
