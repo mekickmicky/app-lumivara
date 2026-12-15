@@ -24,3 +24,25 @@ test('update script escapes quotes and relaunches the app', () => {
   assert.match(script, /'C:\\t''mp\\u\.zip'/);
   assert.match(script, /Start-Process/);
 });
+
+test('update script waits for all app processes, logs, and always relaunches', () => {
+  const script = buildWindowsUpdateScript({ pid: 7, zipPath: 'C:\\Temp\\lumivara-update\\Lumivara-1.1.6-win.zip', appDir: 'C:\\Lumivara', exeName: 'Lumivara.exe', stagingDir: 'C:\\Temp\\s' });
+  assert.match(script, /StartsWith\(\$appDir/);
+  assert.match(script, /Stop-Process -Force/);
+  assert.match(script, /'C:\\Temp\\lumivara-update\\update-result\.txt'/);
+  assert.ok(script.indexOf('} finally {') < script.lastIndexOf('Start-Process'));
+});
+
+test('consumeUpdateResult reports a failure once and then clears it', () => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const { consumeUpdateResult } = require('../desktop/app-updater.cjs');
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'upd-')), 'update-result.txt');
+  assert.equal(consumeUpdateResult(file), null);
+  fs.writeFileSync(file, '\ufefffailed: locked file\r\n');
+  assert.deepEqual(consumeUpdateResult(file), { ok: false, detail: 'locked file' });
+  assert.equal(consumeUpdateResult(file), null);
+  fs.writeFileSync(file, 'ok');
+  assert.deepEqual(consumeUpdateResult(file), { ok: true });
+});

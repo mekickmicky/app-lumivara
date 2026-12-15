@@ -5,7 +5,7 @@ const { randomUUID } = require('node:crypto');
 const https = require('node:https');
 const os = require('node:os');
 const { spawn } = require('node:child_process');
-const { checkForUpdate, downloadAsset, buildWindowsUpdateScript } = require('./app-updater.cjs');
+const { checkForUpdate, downloadAsset, buildWindowsUpdateScript, consumeUpdateResult } = require('./app-updater.cjs');
 const { lowResourceSettingsScript, batterySaverIdleScript } = require('./low-resource-settings.cjs');
 const { readMemoryUsage, trimAccounts } = require('./memory-trimmer.cjs');
 const { fetchCharacter, buildSnapshot, downloadItemIcon, ICON_ID } = require('./inventory-sync.cjs');
@@ -4266,6 +4266,13 @@ ipcMain.on('drawer:set-expanded', (event, expanded) => {
 app.whenReady().then(async () => {
   await loadProfiles();
   createWindow();
+  const updateResult = consumeUpdateResult(path.join(os.tmpdir(), 'lumivara-update', 'update-result.txt'));
+  if (updateResult && !updateResult.ok) {
+    void dialog.showMessageBox(windowRef, {
+      type: 'warning', message: 'อัปเดตครั้งก่อนไม่สำเร็จ ยังใช้เวอร์ชันเดิมอยู่',
+      detail: `${updateResult.detail}\n\nบันทึกอยู่ที่ ${path.join(os.tmpdir(), 'lumivara-update', 'update.log')}`, buttons: ['ตกลง'],
+    });
+  }
 });
 app.on('activate', () => {
   if (BrowserWindow.getAllWindows().length === 0) createWindow();

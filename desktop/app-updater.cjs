@@ -87,8 +87,13 @@ async function downloadAsset(asset, destination, onProgress) {
 
 function psQuote(value) { return `'${String(value).replace(/'/g, "''")}'`; }
 
-// Script runs after the app exits: expands the zip, copies over the app folder, relaunches.
-function buildWindowsUpdateScript({ pid, zipPath, appDir, exeName, stagingDir }) {
+// Script runs after the app exits: waits for every process from the app folder to end,
+// expands the zip, copies over the app folder, and always relaunches (old version if the copy failed).
+// Result goes to update-result.txt next to the zip so the next launch can report a failure.
+function buildWindowsUpdateScript({ pid, zipPath, appDir, exeName, stagingDir, logPath, resultPath }) {
+  const baseDir = zipPath.replace(/[\\/][^\\/]*$/, '');
+  const log = logPath || `${baseDir}\\update.log`;
+  const result = resultPath || `${baseDir}\\update-result.txt`;
   return [
     "$ErrorActionPreference = 'Stop'",
     `$pidToWait = ${Number(pid)}`,
@@ -96,22 +101,46 @@ function buildWindowsUpdateScript({ pid, zipPath, appDir, exeName, stagingDir })
     `$appDir = ${psQuote(appDir)}`,
     `$exe = ${psQuote(exeName)}`,
     `$staging = ${psQuote(stagingDir)}`,
-    'for ($i = 0; $i -lt 60; $i++) { if (-not (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue)) { break }; Start-Sleep -Milliseconds 500 }',
-    'Start-Sleep -Seconds 1',
-    'if (Test-Path $staging) { Remove-Item -Recurse -Force $staging }',
-    'Expand-Archive -LiteralPath $zip -DestinationPath $staging -Force',
-    '$source = $staging',
-    "if (-not (Test-Path (Join-Path $source $exe))) { $inner = Get-ChildItem $staging -Directory | Where-Object { Test-Path (Join-Path $_.FullName $exe) } | Select-Object -First 1; if ($inner) { $source = $inner.FullName } }",
-    "if (-not (Test-Path (Join-Path $source $exe))) { throw 'ไม่พบไฟล์โปรแกรมใน ZIP' }",
-    "robocopy $source $appDir /E /R:5 /W:2 /NFL /NDL /NJH /NJS | Out-Null",
-    'if ($LASTEXITCODE -ge 8) { throw "robocopy failed: $LASTEXITCODE" }',
-    'Remove-Item -Recurse -Force $staging -ErrorAction SilentlyContinue',
-    'Remove-Item -Force $zip -ErrorAction SilentlyContinue',
-    'Start-Process -FilePath (Join-Path $appDir $exe) -WorkingDirectory $appDir',
+    `$log = ${psQuote(log)}`,
+    `$result = ${psQuote(result)}`,
+    "function Log($m) { Add-Content -LiteralPath $log -Value ((Get-Date -Format 's') + ' ' + $m) -Encoding UTF8 }",
+    "function AppProcs { Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($appDir, [StringComparison]::OrdinalIgnoreCase) } }",
+    'Set-Content -LiteralPath $log -Value "update start pid=$pidToWait" -Encoding UTF8',
+    'try {',
+    '  for ($i = 0; $i -lt 120; $i++) { if (-not (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue)) { break }; Start-Sleep -Milliseconds 500 }',
+    '  for ($i = 0; $i -lt 40; $i++) { if (-not (AppProcs)) { break }; Start-Sleep -Milliseconds 500 }',
+    "  $left = AppProcs; if ($left) { Log ('force-stopping ' + (($left | ForEach-Object { $_.Id }) -join ',')); $left | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep -Seconds 2 }",
+    '  if (Test-Path $staging) { Remove-Item -Recurse -Force $staging }',
+    '  Expand-Archive -LiteralPath $zip -DestinationPath $staging -Force',
+    '  $source = $staging',
+    "  if (-not (Test-Path (Join-Path $source $exe))) { $inner = Get-ChildItem $staging -Directory | Where-Object { Test-Path (Join-Path $_.FullName $exe) } | Select-Object -First 1; if ($inner) { $source = $inner.FullName } }",
+    "  if (-not (Test-Path (Join-Path $source $exe))) { throw 'ไม่พบไฟล์โปรแกรมใน ZIP' }",
+    '  $rc = robocopy $source $appDir /E /R:10 /W:2 /NP /NFL /NDL /NJH /NJS',
+    '  $code = $LASTEXITCODE',
+    '  if ($code -ge 8) { Log ($rc | Out-String); throw "คัดลอกไฟล์ไม่สำเร็จ (robocopy $code) อาจมีไฟล์ถูกเปิดค้างอยู่" }',
+    "  Set-Content -LiteralPath $result -Value 'ok' -Encoding UTF8",
+    '  Log "copied ok"',
+    '  Remove-Item -Recurse -Force $staging -ErrorAction SilentlyContinue',
+    '  Remove-Item -Force $zip -ErrorAction SilentlyContinue',
+    '} catch {',
+    '  Log ("failed: " + $_.Exception.Message)',
+    "  Set-Content -LiteralPath $result -Value ('failed: ' + $_.Exception.Message) -Encoding UTF8",
+    '} finally {',
+    '  Start-Process -FilePath (Join-Path $appDir $exe) -WorkingDirectory $appDir',
+    '}',
   ].join('\r\n');
+}
+
+// Reads and clears the result the update script left behind. Returns null when there is nothing to report.
+function consumeUpdateResult(resultPath) {
+  let text;
+  try { text = fs.readFileSync(resultPath, 'utf8').replace(/^\ufeff/, '').trim(); } catch { return null; }
+  try { fs.unlinkSync(resultPath); } catch {}
+  if (!text) return null;
+  return text.startsWith('failed') ? { ok: false, detail: text.replace(/^failed:\s*/, '') } : { ok: true };
 }
 
 module.exports = {
   UPDATE_REPO, ASSET_PATTERN, parseVersion, compareVersions, evaluateRelease,
-  checkForUpdate, downloadAsset, buildWindowsUpdateScript,
+  checkForUpdate, downloadAsset, buildWindowsUpdateScript, consumeUpdateResult,
 };
