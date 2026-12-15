@@ -10,7 +10,8 @@
     "build": "vite build",
     "start": "electron .",
     "smoke:sessions": "electron scripts/session-smoke.cjs",
-    "package:win-x64": "pnpm build && electron-builder --win zip --x64 --publish never"
+    "package:win-x64": "pnpm build && electron-builder --win zip --x64 --publish never",
+    "release:win": "bash scripts/release-win.sh"
   },
   "devDependencies": {
     "electron": "^45.4.1",

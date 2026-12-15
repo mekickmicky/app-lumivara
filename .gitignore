@@ -17,3 +17,4 @@ Thumbs.db
 .pnpm-store/
 .src-bundle*.tgz
 .sell-stage/
+builds/
