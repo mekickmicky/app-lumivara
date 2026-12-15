@@ -55,9 +55,50 @@ function pageBridgeSource() {
         }
       } catch { /* Not a JSON packet. */ }
     };
+    // Nearby player info from snapshot "players" rows. A full row carries
+    // id/name/classId plus a slot number "n"; later delta rows carry only "n".
+    // The PK page reads this (via the shared symbol) to show each nearby
+    // player's job and whether they are flagged for PK.
+    const playerInfo = { byN: new Map(), byId: new Map(), byName: new Map() };
+    window[Symbol.for('lumivara.controller.playerInfo')] = playerInfo;
+    const PK_STATUS_PATTERN = /outlaw|^pk|pk$|bounty|murder/i;
+    const observePlayers = (data) => {
+      if (data.indexOf('"players":[') < 0) return;
+      let packet;
+      try { packet = JSON.parse(data); } catch { return; }
+      if (!Array.isArray(packet?.players)) return;
+      const now = Date.now();
+      for (const row of packet.players) {
+        if (!row || typeof row !== 'object') continue;
+        let record = Number.isSafeInteger(row.n) ? playerInfo.byN.get(row.n) : null;
+        if (typeof row.id === 'string' && row.id && record?.id !== row.id) {
+          record = { id: row.id, name: '', classId: '', level: null, pkUntil: 0, statusIds: [] };
+          if (Number.isSafeInteger(row.n)) playerInfo.byN.set(row.n, record);
+          playerInfo.byId.set(row.id, record);
+        }
+        if (!record) continue;
+        if (typeof row.name === 'string' && row.name) { record.name = row.name; playerInfo.byName.set(row.name.toLocaleLowerCase(), record); }
+        if (typeof row.classId === 'string' && row.classId) record.classId = row.classId;
+        if (Number.isFinite(row.level)) record.level = row.level;
+        if (Array.isArray(row.statuses)) {
+          record.statusIds = row.statuses.map((status) => String(status?.id || '')).filter(Boolean).slice(0, 40);
+          record.pkUntil = row.statuses.filter((status) => PK_STATUS_PATTERN.test(String(status?.id || '')))
+            .reduce((max, status) => Math.max(max, Number(status?.until) || now + 60000), 0);
+        }
+        if (typeof row.pk === 'boolean') record.pkUntil = row.pk ? now + 60000 : 0;
+        record.seenAt = now;
+      }
+      if (playerInfo.byId.size > 400) {
+        const cutoff = now - 10 * 60 * 1000;
+        for (const [key, record] of playerInfo.byId) if ((record.seenAt || 0) < cutoff) playerInfo.byId.delete(key);
+        for (const [key, record] of playerInfo.byName) if (!playerInfo.byId.has(record.id)) playerInfo.byName.delete(key);
+        for (const [key, record] of playerInfo.byN) if (!playerInfo.byId.has(record.id)) playerInfo.byN.delete(key);
+      }
+    };
     const observeIncomingPacket = (event) => {
       const data = event?.data;
       if (typeof data !== 'string') return;
+      observePlayers(data);
       const at = data.indexOf('"channelOnline":[');
       if (at < 0) return;
       const end = data.indexOf(']', at);
@@ -65,6 +106,31 @@ function pageBridgeSource() {
       const list = data.slice(at + 17, end).trim();
       socketChannelState.channelCount = list ? list.split(',').length : 0;
     };
+    // Packet capture (party sync research): while enabled, every outgoing frame and every
+    // trusted click / key press is recorded with its time, so main can find action packets.
+    const packetCapture = { enabled: false, startedAt: 0, packets: [], inputs: [], dropped: 0 };
+    const capturePush = (list, row) => {
+      if (list.length >= 10000) { packetCapture.dropped += 1; return; }
+      list.push(row);
+    };
+    const recordCapturedPacket = (data) => {
+      if (!packetCapture.enabled) return;
+      const text = typeof data === 'string' ? data : '[binary ' + (data?.byteLength ?? data?.size ?? '?') + ' bytes]';
+      capturePush(packetCapture.packets, { t: Date.now(), data: text.length > 4000 ? text.slice(0, 4000) + '…' : text });
+    };
+    const recordCapturedInput = (event) => {
+      if (!packetCapture.enabled || !event.isTrusted) return;
+      const row = event.type === 'keydown'
+        ? { t: Date.now(), kind: 'key', key: event.key, code: event.code }
+        : { t: Date.now(), kind: 'click', button: event.button, x: Math.round(event.clientX), y: Math.round(event.clientY),
+          target: (event.target?.id ? '#' + event.target.id : '') || (event.target?.closest?.('button')?.id ? '#' + event.target.closest('button').id : '') || String(event.target?.tagName || '').toLowerCase() };
+      if (event.type === 'keydown' && event.repeat) return;
+      capturePush(packetCapture.inputs, row);
+    };
+    if (typeof window.addEventListener === 'function') {
+      window.addEventListener('mousedown', recordCapturedInput, true);
+      window.addEventListener('keydown', recordCapturedInput, true);
+    }
     class TrackedWebSocket extends NativeWebSocket {
       constructor(...args) {
         super(...args);
@@ -73,6 +139,7 @@ function pageBridgeSource() {
       }
       send(data) {
         observeOutgoingPacket(data);
+        recordCapturedPacket(data);
         return super.send(data);
       }
     }
@@ -362,16 +429,20 @@ function pageBridgeSource() {
       'changeClass:kensei', 'changeClass:ironfist', 'changeClass:king', 'changeClass:sinister',
       'changeClass:harvestknight', 'sit:true', 'sit:false',
       'channel:13:sea',
+      'use:divine_scroll', 'use:berserk_potion',
     ]);
     const sendAllowedPacket = (payload) => {
-      const key = payload?.type === 'skill' ? 'skill:' + payload.skill
+      // World Boss room packets captured from the game client: {"type":"breachEnter"} / {"type":"breachLeave"}.
+      const breachPacket = (payload?.type === 'breachEnter' || payload?.type === 'breachLeave') && Object.keys(payload).length === 1;
+      const key = breachPacket ? payload.type : payload?.type === 'skill' ? 'skill:' + payload.skill
         : payload?.type === 'changeClass' ? 'changeClass:' + payload.classId
           : payload?.type === 'sit' ? 'sit:' + payload.sit
-            : payload?.type === 'channel' ? 'channel:' + payload.channel + ':' + payload.region : '';
+            : payload?.type === 'channel' ? 'channel:' + payload.channel + ':' + payload.region
+              : payload?.type === 'use' && Object.keys(payload).length === 2 ? 'use:' + payload.item : '';
       const channelPacketAllowed = payload?.type === 'channel' && CHANNEL_REGIONS.includes(payload.region)
         && Number.isSafeInteger(payload.channel) && payload.channel >= 1 && payload.channel <= 99
         && Object.keys(payload).length === 3;
-      if (!allowedPackets.has(key) && !channelPacketAllowed) return false;
+      if (!allowedPackets.has(key) && !channelPacketAllowed && !breachPacket) return false;
       const sender = window[packetSenderKey];
       if (typeof sender === 'function') return sender(payload) === true;
       const socket = window[socketKey];
@@ -854,7 +925,9 @@ function pageBridgeSource() {
         fetch('/api/world-boss', { credentials: 'same-origin', cache: 'no-store' }).then(async (response) => response.ok ? await response.json() : null).catch(() => null),
         fetch('/api/world-boss/mine', { credentials: 'same-origin', cache: 'no-store' }).then(async (response) => response.ok ? await response.json() : null).catch(() => null),
       ]);
-      const scene = window[Symbol.for('lumivara.controller.visualLabGame')]?.()?.scene?.getScenes?.(true)?.find((row) => row.player) || null;
+      // Save Mode can pause the game scene, so fall back to every scene, not only active ones.
+      const bossGame = window[Symbol.for('lumivara.controller.visualLabGame')]?.();
+      const scene = bossGame?.scene?.getScenes?.(true)?.find((row) => row.player) || bossGame?.scene?.getScenes?.(false)?.find((row) => row.player) || null;
       const target = document.querySelector('#target-frame .tf-part.met');
       const percentText = document.querySelector('#target-frame .tf-part b')?.textContent || '';
       const percent = Number.parseFloat(percentText.replace(',', '.'));
@@ -874,7 +947,20 @@ function pageBridgeSource() {
       const limit = bossState.mine.limit;
       if (!Number.isInteger(count) || count < 0 || !Number.isInteger(limit) || limit < 0) return { success: false, reason: 'world-boss-quota-unavailable' };
       if (limit - Math.min(count, limit) <= 0) return { success: false, reason: 'world-boss-quota-exhausted' };
-      if (bossState.sceneReady !== true || bossState.room === true) return { success: false, reason: 'world-boss-scene-unavailable' };
+      if (bossState.room === true) return { success: true, reason: 'world-boss-already-in-room' };
+      // Same packet the game sends from the World Boss window's enter button. The server answers
+      // {"type":"moving","area":"breach"} and the client reconnects to the breach area.
+      if (sendAllowedPacket({ type: 'breachEnter' })) {
+        const deadline = Date.now() + 8000;
+        while (Date.now() < deadline) {
+          const game = window[Symbol.for('lumivara.controller.visualLabGame')]?.();
+          const scene = game?.scene?.getScenes?.(true)?.find((row) => row.player) || game?.scene?.getScenes?.(false)?.find((row) => row.player) || null;
+          if (scene?.area === 'breach' || scene?.mapLoading) return { success: true, reason: 'world-boss-enter-packet-sent' };
+          await new Promise((resolve) => setTimeout(resolve, 200));
+        }
+        return { success: true, reason: 'world-boss-enter-packet-sent-unconfirmed' };
+      }
+      if (bossState.sceneReady !== true) return { success: false, reason: 'world-boss-scene-unavailable' };
       const opener = document.querySelector('#world-boss-button');
       if (!opener || !isVisible(opener) || opener.disabled) return { success: false, reason: 'world-boss-button-unavailable' };
       const window = document.querySelector('#world-boss-window');
@@ -960,6 +1046,14 @@ function pageBridgeSource() {
         const alreadyExited = !initialScene.mapLoading && typeof initialScene.area === 'string' && Boolean(initialScene.area);
         return alreadyExited ? { success: true, exited: true, room: false, reason: 'world-boss-already-exited' }
           : { success: false, reason: 'world-boss-exit-unconfirmed' };
+      }
+      if (sendAllowedPacket({ type: 'breachLeave' })) {
+        const leaveDeadline = Date.now() + 8000;
+        while (Date.now() < leaveDeadline) {
+          const next = currentScene();
+          if (next && !next.mapLoading && typeof next.area === 'string' && next.area && next.area !== 'breach') return { success: true, exited: true, room: false, reason: 'world-boss-room-exited-by-packet' };
+          await new Promise((resolve) => setTimeout(resolve, 250));
+        }
       }
       const opener = document.querySelector('#world-boss-button');
       let windowElement = document.querySelector('#world-boss-window');
@@ -1066,9 +1160,13 @@ function pageBridgeSource() {
       const game = window[Symbol.for('lumivara.controller.visualLabGame')]?.();
       const scene = game?.scene?.getScenes?.(true)?.find((row) => row.player) || null;
       if (!anchor || typeof anchor.mapKey !== 'string' || !anchor.mapKey) return { success: false, reason: 'farm-anchor-unavailable' };
-      const gameAutoActive = scene?.autoPlay === true || (typeof scene?.autoPlay !== 'boolean' && document.getElementById('auto-play')?.getAttribute('aria-pressed') === 'true');
+      const readGameAuto = () => scene?.autoPlay === true || (typeof scene?.autoPlay !== 'boolean' && document.getElementById('auto-play')?.getAttribute('aria-pressed') === 'true');
+      let gameAutoActive = readGameAuto();
+      // While the app walks back to the farm spot the dashboard holds Auto off; if Auto is still on here
+      // (e.g. it was switched back on mid-walk), turn it off before moving instead of waiting for it.
+      if (gameAutoActive && !autoPolicyEnabled) { applyAutoPolicy(); gameAutoActive = readGameAuto(); }
       const movement = sceneMovementState(scene);
-      if (scene && gameAutoActive && !farmDestinationKey && !farmCanvasDestinationKey && !farmWalkKeys.size
+      if (scene && gameAutoActive && autoPolicyEnabled && !farmDestinationKey && !farmCanvasDestinationKey && !farmWalkKeys.size
         && movement.active && !movement.stalled) {
         return { success: true, arrived: false, reason: 'waiting-for-existing-game-movement' };
       }
@@ -1231,6 +1329,9 @@ function pageBridgeSource() {
       }
       return removedFarmCanvases.size;
     };
+    // Party Sync: members must still receive mirrored clicks, and a visibility:hidden canvas
+    // is skipped by hit testing. In that mode hide background canvases with opacity instead.
+    let backgroundCanvasInputSafe = false;
     const setFarmCanvasBackgrounded = (enabled) => {
       if (enabled) {
         const apply = () => document.querySelectorAll('canvas').forEach((canvas) => {
@@ -1238,8 +1339,11 @@ function pageBridgeSource() {
           if (!backgroundedFarmCanvases.has(canvas)) backgroundedFarmCanvases.set(canvas, {
             visibility: canvas.style.getPropertyValue('visibility'),
             priority: canvas.style.getPropertyPriority('visibility'),
+            opacity: canvas.style.getPropertyValue('opacity'),
+            opacityPriority: canvas.style.getPropertyPriority('opacity'),
           });
-          canvas.style.setProperty('visibility', 'hidden', 'important');
+          if (backgroundCanvasInputSafe) canvas.style.setProperty('opacity', '0', 'important');
+          else canvas.style.setProperty('visibility', 'hidden', 'important');
         });
         apply();
         if (!farmCanvasBackgroundObserver && document.documentElement && typeof MutationObserver === 'function') {
@@ -1252,6 +1356,8 @@ function pageBridgeSource() {
       for (const [canvas, style] of backgroundedFarmCanvases) {
         if (style.visibility) canvas.style.setProperty('visibility', style.visibility, style.priority);
         else canvas.style.removeProperty('visibility');
+        if (style.opacity) canvas.style.setProperty('opacity', style.opacity, style.opacityPriority);
+        else canvas.style.removeProperty('opacity');
         backgroundedFarmCanvases.delete(canvas);
       }
       return { success: true, reason: 'background-canvas-visibility-restored', canvasCount: document.querySelectorAll('canvas').length };
@@ -1347,7 +1453,54 @@ function pageBridgeSource() {
         }
         if (request.action === 'farmUnlockScreenSaver') return unlockScreenSaver().then((success) => ({ success, requestId: request.requestId, action: request.action, phase: 'unlock-screen-saver', reason: success ? 'unlock-dragged' : 'unlock-control-unavailable', timestamp: new Date().toISOString() }));
         if (request.action === 'farmSetReviveMode') return { ...farmSetReviveMode(), requestId: request.requestId, action: request.action, phase: 'configure-revive', timestamp: new Date().toISOString() };
+        if (request.action === 'farmAutoBuffItems') {
+          // Buff items the game shows as chips in #status-bar. A chip with class
+          // "expired" is a fading leftover and does not count as an active buff.
+          const BUFF_ITEMS = {
+            divine_scroll: { alts: ['divine scroll'] },
+            berserk_potion: { alts: ['เร่งความเร็ว', 'haste'] },
+          };
+          const stamp = { requestId: request.requestId, action: request.action, phase: 'auto-buff-items', timestamp: new Date().toISOString() };
+          const items = (Array.isArray(request.items) ? request.items : []).filter((item) => Object.hasOwn(BUFF_ITEMS, item));
+          const name = document.getElementById('mm-player-name');
+          if (!name?.textContent?.trim()) return { success: false, reason: 'game-not-ready', used: [], ...stamp };
+          if (readCharacterLifeState().lifeState !== 'alive') return { success: false, reason: 'character-not-alive', used: [], ...stamp };
+          const bar = document.getElementById('status-bar');
+          if (!bar) return { success: false, reason: 'status-bar-unavailable', used: [], ...stamp };
+          const active = new Set();
+          for (const chip of bar.querySelectorAll('.status-chip')) {
+            if (chip.classList.contains('expired')) continue;
+            const img = chip.querySelector('img');
+            const alt = String(img?.getAttribute('alt') || '').trim().toLocaleLowerCase();
+            const src = String(img?.getAttribute('src') || '');
+            for (const [item, spec] of Object.entries(BUFF_ITEMS)) {
+              if (src.includes('/items/' + item + '.') || spec.alts.includes(alt)) active.add(item);
+            }
+          }
+          const used = [];
+          const failed = [];
+          for (const item of items) {
+            if (active.has(item)) continue;
+            if (sendAllowedPacket({ type: 'use', item })) used.push(item); else failed.push(item);
+          }
+          return { success: failed.length === 0, reason: failed.length ? 'packet-send-failed' : used.length ? 'buff-items-used' : 'buffs-active', used, failed, active: [...active], ...stamp };
+        }
         if (request.action === 'farmDash') {
+          // Same order as my-game-helper requestDashFromPage(): press the game's own Dash button
+          // (#mobile-btn-dash) when it exists; only without it fall back to the scene's dash().
+          const dashButton = document.querySelector('#mobile-btn-dash');
+          if (dashButton) {
+            if (dashButton.disabled || dashButton.getAttribute('aria-disabled') === 'true') {
+              return { success: false, requestId: request.requestId, action: request.action, phase: 'dash', reason: 'dash-button-unavailable', timestamp: new Date().toISOString() };
+            }
+            const options = { bubbles: true, cancelable: true, view: window };
+            if (typeof PointerEvent === 'function') dashButton.dispatchEvent(new PointerEvent('pointerdown', options));
+            dashButton.dispatchEvent(new MouseEvent('mousedown', options));
+            if (typeof PointerEvent === 'function') dashButton.dispatchEvent(new PointerEvent('pointerup', options));
+            dashButton.dispatchEvent(new MouseEvent('mouseup', options));
+            dashButton.dispatchEvent(new MouseEvent('click', options));
+            return { success: true, requestId: request.requestId, action: request.action, phase: 'dash', reason: 'dash-button-pressed', timestamp: new Date().toISOString() };
+          }
           const game = window[Symbol.for('lumivara.controller.visualLabGame')]?.();
           const scene = game?.scene?.getScenes?.(true)?.find((row) => row.player && typeof row.dash === 'function') || null;
           if (!scene) return { success: false, requestId: request.requestId, action: request.action, phase: 'dash', reason: 'dash-scene-unavailable', timestamp: new Date().toISOString() };
@@ -1363,6 +1516,22 @@ function pageBridgeSource() {
           const restored = restoreFarmCanvas();
           const canvasCount = document.querySelectorAll('canvas').length;
           return { success: restored.success, requestId: request.requestId, action: request.action, phase: 'canvas', reason: restored.success ? 'original-canvases-restored' : 'original-canvas-parent-unavailable', canvasCount, restoredCount: restored.restored, remainingCount: restored.remaining, timestamp: new Date().toISOString() };
+        }
+        if (request.action === 'packetCaptureStart') {
+          Object.assign(packetCapture, { enabled: true, startedAt: Date.now(), packets: [], inputs: [], dropped: 0 });
+          return { success: true, requestId: request.requestId, action: request.action, phase: 'packet-capture', reason: 'capture-started', timestamp: new Date().toISOString() };
+        }
+        if (request.action === 'packetCaptureStop') {
+          const captured = { startedAt: packetCapture.startedAt, stoppedAt: Date.now(), packets: packetCapture.packets, inputs: packetCapture.inputs, dropped: packetCapture.dropped };
+          Object.assign(packetCapture, { enabled: false, packets: [], inputs: [], dropped: 0 });
+          return { success: true, requestId: request.requestId, action: request.action, phase: 'packet-capture', reason: 'capture-stopped', captured, timestamp: new Date().toISOString() };
+        }
+        if (request.action === 'partySyncCanvasInput') {
+          const wasBackgrounded = Boolean(farmCanvasBackgroundObserver) || backgroundedFarmCanvases.size > 0;
+          if (wasBackgrounded) setFarmCanvasBackgrounded(false);
+          backgroundCanvasInputSafe = request.enabled === true;
+          const result = wasBackgrounded ? setFarmCanvasBackgrounded(true) : { success: true, reason: 'canvas-not-backgrounded' };
+          return { ...result, requestId: request.requestId, action: request.action, phase: 'canvas-input', inputSafe: backgroundCanvasInputSafe, timestamp: new Date().toISOString() };
         }
         if (request.action === 'farmSetCanvasBackgrounded') {
           const result = setFarmCanvasBackgrounded(request.enabled === true);

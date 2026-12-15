@@ -1,0 +1,279 @@
+// Stats page: RAM/CPU per process, silver ranking, farm time vs lost time, PK, activity log.
+// Data comes from desktop/stats-recorder.cjs via api.getStats(days). Local only.
+// Note: the packaged CSP blocks style attributes, so only element.style / SVG attributes are used.
+
+const SVG = 'http://www.w3.org/2000/svg';
+// Categorical slots (dark steps), fixed order, validated on #101821.
+const SERIES = ['#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b', '#0aac23', '#9887ef', '#eb6263'];
+const OTHER_COLOR = '#7d8a9c';
+const TIME_STATES = [
+  ['farming', 'ฟาร์มจริง', '#0aac23'], ['walking', 'เดินกลับ/วาป', '#d28e05'], ['dead', 'ตาย/รอฟื้น', '#eb6263'],
+  ['offline', 'หลุด/ไม่ได้เปิด', '#9887ef'], ['idle', 'ว่าง', '#5b6878'],
+];
+const CATEGORY = { pk: 'PK', death: 'ตาย', unlock: 'Save Mode', farm: 'ฟาร์ม/เดินกลับ', worldboss: 'World Boss', shortcut: 'คีย์ลัด', ram: 'RAM',
+  connection: 'โหลด/หลุด', ui: 'เปิดแท็บ', buff: 'Buff', other: 'อื่นๆ' };
+const MARKER_CATS = new Set(['unlock', 'pk', 'death', 'worldboss', 'ram']);
+
+const el = (tag, className, text) => { const node = document.createElement(tag); if (className) node.className = className; if (text !== undefined) node.textContent = text; return node; };
+const svg = (tag, attrs = {}) => { const node = document.createElementNS(SVG, tag); for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, String(v)); return node; };
+const fmt = (n) => (Number.isFinite(n) ? Math.round(n).toLocaleString('en-US') : '–');
+const hours = (sec) => (sec >= 3600 ? `${(sec / 3600).toFixed(1)} ชม.` : `${Math.round(sec / 60)} นาที`);
+const clock = (t, withDate) => new Date(t).toLocaleString('th-TH', withDate ? { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' } : { hour: '2-digit', minute: '2-digit' });
+
+function tile(label, value, note) {
+  const node = el('div', 'stats-tile');
+  node.append(el('span', 'stats-tile-label', label), el('strong', 'stats-tile-value', value));
+  if (note) node.append(el('span', 'stats-tile-note', note));
+  return node;
+}
+function section(title, hint) {
+  const node = el('section', 'stats-section');
+  const head = el('header', 'stats-section-head'); head.append(el('h3', '', title));
+  if (hint) head.append(el('p', 'stats-hint', hint));
+  node.append(head); return node;
+}
+function table(headers, rows, numericFrom = 1) {
+  const wrap = el('div', 'stats-table-wrap'); const t = el('table', 'stats-table');
+  const head = el('tr'); headers.forEach((h, i) => head.append(el('th', i >= numericFrom ? 'num' : '', h)));
+  const thead = el('thead'); thead.append(head); const tbody = el('tbody');
+  for (const row of rows) {
+    const tr = el('tr');
+    row.forEach((cell, i) => { const td = el('td', i >= numericFrom ? 'num' : ''); if (cell instanceof Node) td.append(cell); else td.textContent = cell ?? '–'; tr.append(td); });
+    tbody.append(tr);
+  }
+  if (!rows.length) { const tr = el('tr'); const td = el('td', 'stats-empty', 'ยังไม่มีข้อมูล'); td.colSpan = headers.length; tr.append(td); tbody.append(tr); }
+  t.append(thead, tbody); wrap.append(t); return wrap;
+}
+function inlineBar(value, max, color = SERIES[0]) {
+  const box = el('span', 'stats-inline-bar');
+  const s = svg('svg', { width: 90, height: 8, viewBox: '0 0 90 8', 'aria-hidden': 'true' });
+  s.append(svg('rect', { x: 0, y: 0, width: 90, height: 8, rx: 4, fill: '#1d2a38' }));
+  const w = max > 0 ? Math.max(2, (value / max) * 90) : 0;
+  if (w) s.append(svg('rect', { x: 0, y: 0, width: w, height: 8, rx: 4, fill: color }));
+  box.append(s); return box;
+}
+
+// Multi-series line chart with a crosshair tooltip and activity markers under the plot.
+function lineChart({ times, series, unit, markers = [], from, to }) {
+  const W = 900, H = 260, L = 52, R = 12, T = 12, B = 46;
+  const root = el('div', 'stats-chart');
+  if (!times.length) { root.append(el('p', 'stats-empty', 'ยังไม่มีตัวอย่าง (เก็บทุก 30 วินาทีหลังเปิดโปรแกรม)')); return root; }
+  const max = Math.max(1, ...series.flatMap((s) => s.values.filter(Number.isFinite)));
+  const niceMax = (() => { const p = 10 ** Math.floor(Math.log10(max)); return Math.ceil(max / p) * p; })();
+  const x = (t) => L + ((t - from) / Math.max(1, to - from)) * (W - L - R);
+  const y = (v) => T + (1 - v / niceMax) * (H - T - B);
+  const chart = svg('svg', { viewBox: `0 0 ${W} ${H}`, class: 'stats-svg', role: 'img', 'aria-label': `กราฟ ${unit}` });
+  for (let i = 0; i <= 4; i++) {
+    const v = (niceMax / 4) * i;
+    chart.append(svg('line', { x1: L, x2: W - R, y1: y(v), y2: y(v), stroke: '#223142', 'stroke-width': 1 }));
+    const label = svg('text', { x: L - 6, y: y(v) + 4, 'text-anchor': 'end', fill: '#8a9bb0', 'font-size': 11 }); label.textContent = fmt(v); chart.append(label);
+  }
+  const multiDay = to - from > 36 * 3600_000;
+  for (let i = 0; i <= 5; i++) {
+    const t = from + ((to - from) / 5) * i;
+    const label = svg('text', { x: x(t), y: H - B + 16, 'text-anchor': i === 0 ? 'start' : i === 5 ? 'end' : 'middle', fill: '#8a9bb0', 'font-size': 11 });
+    label.textContent = clock(t, multiDay); chart.append(label);
+  }
+  const unitLabel = svg('text', { x: 4, y: 12, fill: '#8a9bb0', 'font-size': 11 }); unitLabel.textContent = unit; chart.append(unitLabel);
+  const gap = (to - from) / Math.max(10, times.length) * 3;
+  for (const s of series) {
+    let d = ''; let prevT = null;
+    s.values.forEach((v, i) => {
+      if (!Number.isFinite(v)) { prevT = null; return; }
+      const cmd = prevT === null || times[i] - prevT > gap ? 'M' : 'L';
+      d += `${cmd}${x(times[i]).toFixed(1)},${y(v).toFixed(1)}`; prevT = times[i];
+    });
+    chart.append(svg('path', { d, fill: 'none', stroke: s.color, 'stroke-width': s.bold ? 2.5 : 2, 'stroke-linejoin': 'round', 'stroke-linecap': 'round', 'stroke-dasharray': s.dash || '' }));
+  }
+  // Activity markers: short ticks in a lane under the plot.
+  const laneY = H - B + 26;
+  for (const m of markers) {
+    if (m.t < from || m.t > to) continue;
+    const g = svg('g', { class: 'stats-marker' });
+    g.append(svg('line', { x1: x(m.t), x2: x(m.t), y1: laneY, y2: laneY + 12, stroke: m.color, 'stroke-width': 2, 'stroke-linecap': 'round' }));
+    g.append(svg('rect', { x: x(m.t) - 4, y: laneY - 2, width: 8, height: 16, fill: 'transparent' }));
+    const title = svg('title'); title.textContent = `${clock(m.t, multiDay)} · ${m.name ? `${m.name} · ` : ''}${m.text}`; g.append(title);
+    chart.append(g);
+  }
+  const cross = svg('line', { y1: T, y2: H - B, stroke: '#8a9bb0', 'stroke-width': 1, visibility: 'hidden' });
+  chart.append(cross);
+  const tip = el('div', 'stats-tooltip'); tip.hidden = true;
+  const hit = svg('rect', { x: L, y: T, width: W - L - R, height: H - T - B, fill: 'transparent' });
+  hit.addEventListener('mousemove', (event) => {
+    const box = chart.getBoundingClientRect();
+    const px = ((event.clientX - box.left) / box.width) * W;
+    const t = from + ((px - L) / (W - L - R)) * (to - from);
+    let index = 0; let best = Infinity;
+    times.forEach((time, i) => { const dist = Math.abs(time - t); if (dist < best) { best = dist; index = i; } });
+    cross.setAttribute('x1', x(times[index])); cross.setAttribute('x2', x(times[index])); cross.setAttribute('visibility', 'visible');
+    tip.replaceChildren(el('b', '', clock(times[index], multiDay)));
+    for (const s of series) {
+      const v = s.values[index]; if (!Number.isFinite(v)) continue;
+      const row = el('div', 'stats-tooltip-row'); const sw = el('i', 'stats-swatch'); sw.style.background = s.color;
+      row.append(sw, el('span', '', s.label), el('strong', '', `${fmt(v)} ${unit}`)); tip.append(row);
+    }
+    tip.hidden = false;
+    const left = ((x(times[index])) / W) * box.width;
+    tip.style.left = `${Math.min(box.width - 230, Math.max(0, left + 12))}px`;
+  });
+  hit.addEventListener('mouseleave', () => { tip.hidden = true; cross.setAttribute('visibility', 'hidden'); });
+  chart.append(hit);
+  root.append(chart, tip);
+  const legend = el('div', 'stats-legend');
+  for (const s of series) { const item = el('span', 'stats-legend-item'); const sw = el('i', 'stats-swatch'); sw.style.background = s.color; item.append(sw, el('span', '', s.label)); legend.append(item); }
+  if (markers.length) { const item = el('span', 'stats-legend-item stats-legend-note', 'ขีดใต้กราฟ = เหตุการณ์ (ชี้เพื่อดู)'); legend.append(item); }
+  root.append(legend);
+  return root;
+}
+
+export function createStatsView({ api, root, setStatus }) {
+  const body = root.querySelector('#stats-body');
+  let days = 1; let metric = 'mb'; let catFilter = ''; let data = null;
+  const colorByKey = new Map();
+  const colorFor = (key) => {
+    if (key === 'total') return '#e5edf7';
+    if (!colorByKey.has(key)) colorByKey.set(key, colorByKey.size < SERIES.length ? SERIES[colorByKey.size] : OTHER_COLOR);
+    return colorByKey.get(key);
+  };
+
+  for (const button of root.querySelectorAll('[data-stats-days]')) {
+    button.addEventListener('click', () => { days = Number(button.dataset.statsDays); void refresh(); });
+  }
+
+  function renderOverview() {
+    const ram = data.ram;
+    const lossNote = 'ตาย 1 ครั้ง = ค่าซ่อม ~4,600 · ถ้าโดน PK เสียให้คนฆ่าอีก ~4,600';
+    const row = el('div', 'stats-tiles');
+    row.append(
+      tile('Silver ที่ฟาร์มได้', fmt(data.totalSilver), 'จากตัววัดการฟาร์มในเกม'),
+      tile('เสียจากการตาย (ประมาณ)', data.totalLoss ? `−${fmt(data.totalLoss)}` : '0', lossNote),
+      tile('สุทธิ', fmt(data.totalSilver - data.totalLoss)),
+      tile('RAM ตอนนี้', ram.latest ? `${fmt(ram.latest.total)} MB` : '–', ram.peak ? `สูงสุดในช่วงนี้ ${fmt(ram.peak)} MB` : ''),
+      tile('เจอ PK', `${fmt(data.pk.encounters)} ครั้ง`, `โดนฆ่า ${fmt(data.pk.pkDeaths)} ครั้ง`),
+    );
+    return row;
+  }
+
+  function renderRam() {
+    const ram = data.ram;
+    const node = section('RAM และ CPU แต่ละส่วนของโปรแกรม', 'เก็บทุก 30 วินาที · "เกม: ชื่อ" คือหน้าเกมของแต่ละบัญชี · ขีดใต้กราฟคือเหตุการณ์ เช่น ปลด Save Mode, PK, ตาย');
+    const toggle = el('div', 'stats-segment');
+    for (const [key, label] of [['mb', 'RAM (MB)'], ['cpu', 'CPU (%)']]) {
+      const b = el('button', `icon-action text-action${metric === key ? ' active' : ''}`, label); b.type = 'button';
+      b.addEventListener('click', () => { metric = key; render(); }); toggle.append(b);
+    }
+    node.querySelector('header').append(toggle);
+    const series = ram.series.slice().sort((a, b) => (a.kind === 'game' ? 0 : 1) - (b.kind === 'game' ? 0 : 1) || a.label.localeCompare(b.label))
+      .map((s) => ({ label: s.label, color: colorFor(s.key), values: s[metric] }));
+    if (metric === 'mb') series.unshift({ label: 'รวมทั้งหมด', color: colorFor('total'), values: ram.total, bold: true, dash: '6 4' });
+    const markers = data.activity.recent.filter((a) => MARKER_CATS.has(a.cat)).map((a) => ({ t: a.t, name: a.name, text: `${CATEGORY[a.cat] || a.cat}: ${a.text}`,
+      color: a.cat === 'unlock' ? '#d28e05' : a.cat === 'ram' ? '#e76624' : a.cat === 'death' ? '#eb6263' : a.cat === 'pk' ? '#e24d8b' : '#9887ef' }));
+    node.append(lineChart({ times: ram.times, series, unit: metric === 'mb' ? 'MB' : '% CPU', markers, from: data.from, to: data.to }));
+    const rows = ram.byAccount.map((a) => [a.label, fmt(a.lockedAvg), fmt(a.lockedMax), fmt(a.unlockedAvg), fmt(a.unlockedMax),
+      Number.isFinite(a.lockedAvg) && Number.isFinite(a.unlockedAvg) ? `+${fmt(a.unlockedAvg - a.lockedAvg)}` : '–']);
+    node.append(el('h4', 'stats-subhead', 'หน้าเกมแต่ละบัญชี: Save Mode เปิด vs ปลดล็อก'));
+    node.append(table(['บัญชี', 'Save Mode เฉลี่ย', 'สูงสุด', 'ปลดล็อกเฉลี่ย', 'สูงสุด', 'ปลดล็อกแล้วเพิ่ม'], rows));
+    if (ram.latest) {
+      const latest = ram.latest.procs.slice().sort((a, b) => b.mb - a.mb).map((p) => [p.label, fmt(p.mb), Number.isFinite(p.cpu) ? p.cpu.toFixed(1) : '–']);
+      node.append(el('h4', 'stats-subhead', `ตอนนี้ (${clock(ram.latest.t)})`));
+      node.append(table(['ส่วนของโปรแกรม', 'RAM (MB)', 'CPU (%)'], latest));
+    }
+    return node;
+  }
+
+  function renderSilver() {
+    const node = section('Silver: อันดับบัญชีและจุดฟาร์ม', 'นับจาก "Silver รวม" ของตัววัดการฟาร์มในเกม (ต้องเปิดตัววัดไว้) · รีเซ็ตตัววัดได้ ไม่ทำให้สถิติหาย');
+    const maxA = Math.max(0, ...data.accounts.map((a) => a.silver));
+    node.append(el('h4', 'stats-subhead', 'ต่อบัญชี'));
+    node.append(table(['#', 'บัญชี', 'Silver', '', 'ต่อชั่วโมงฟาร์ม', 'ตาย (PK)', 'เสียจากการตาย', 'สุทธิ'],
+      data.accounts.map((a, i) => [String(i + 1), a.name || a.accountId, fmt(a.silver), inlineBar(a.silver, maxA), fmt(a.silverPerHour), `${a.deaths} (${a.pkDeaths})`, (a.deathLoss ? `−${fmt(a.deathLoss)}` : '0'), fmt(a.net)]), 2));
+    const maxS = Math.max(0, ...data.spots.map((s) => s.silver));
+    node.append(el('h4', 'stats-subhead', 'ต่อจุดฟาร์ม (แมพ)'));
+    node.append(table(['#', 'จุดฟาร์ม', 'Silver', '', 'ต่อชั่วโมง', 'เวลาฟาร์ม', 'บัญชีที่ฟาร์ม'],
+      data.spots.map((s, i) => [String(i + 1), s.spot, fmt(s.silver), inlineBar(s.silver, maxS, SERIES[2]), fmt(s.silverPerHour), hours(s.sec), s.accounts.join(', ')]), 2));
+    return node;
+  }
+
+  function renderTime() {
+    const node = section('เวลาฟาร์มจริง เทียบเวลาที่เสียไป', 'ฟาร์มจริง = ตัววัดในเกมทำงานหรืออยู่ที่จุดฟาร์ม · เดินกลับ = ระบบพากลับจุดฟาร์ม · หลุด = หน้าเกมไม่พร้อมหรืออ่านข้อมูลไม่ได้');
+    const legend = el('div', 'stats-legend');
+    for (const [, label, color] of TIME_STATES) { const item = el('span', 'stats-legend-item'); const sw = el('i', 'stats-swatch'); sw.style.background = color; item.append(sw, el('span', '', label)); legend.append(item); }
+    node.append(legend);
+    const list = el('div', 'stats-time-list');
+    for (const a of data.accounts) {
+      const total = TIME_STATES.reduce((sum, [key]) => sum + (a.time[key] || 0), 0);
+      if (!total) continue;
+      const row = el('div', 'stats-time-row');
+      row.append(el('span', 'stats-time-name', a.name || a.accountId));
+      const bar = svg('svg', { viewBox: '0 0 600 16', preserveAspectRatio: 'none', class: 'stats-time-bar', role: 'img' });
+      let x = 0;
+      for (const [key, label, color] of TIME_STATES) {
+        const w = ((a.time[key] || 0) / total) * 600; if (w <= 0) continue;
+        const rect = svg('rect', { x: x + (x > 0 ? 1 : 0), y: 0, width: Math.max(0.5, w - (x > 0 ? 1 : 0)), height: 16, fill: color });
+        const title = svg('title'); title.textContent = `${label}: ${hours(a.time[key])} (${Math.round(((a.time[key] || 0) / total) * 100)}%)`; rect.append(title);
+        bar.append(rect); x += w;
+      }
+      row.append(bar, el('span', 'stats-time-pct', `ฟาร์มจริง ${Math.round(((a.time.farming || 0) / total) * 100)}% ของ ${hours(total)}`));
+      list.append(row);
+    }
+    if (!list.children.length) list.append(el('p', 'stats-empty', 'ยังไม่มีข้อมูล'));
+    node.append(list);
+    return node;
+  }
+
+  function renderPk() {
+    const pk = data.pk;
+    const node = section('PK', 'นับ 1 ครั้งต่อการเจอคนในรายชื่อเฝ้าดู · "ทัน" = สลับอาชีพสำเร็จก่อนตาย');
+    const row = el('div', 'stats-tiles');
+    row.append(
+      tile('เจอ PK', fmt(pk.encounters)),
+      tile('สลับอาชีพทัน', `${fmt(pk.switchedInTime)} / ${fmt(pk.encounters)}`),
+      tile('ใช้เวลาสลับเฉลี่ย', Number.isFinite(pk.avgSwitchMs) ? `${(pk.avgSwitchMs / 1000).toFixed(1)} วินาที` : '–'),
+      tile('โดน PK ฆ่า', fmt(pk.pkDeaths), `เสียประมาณ ${fmt(pk.pkDeaths * 9200)} silver`),
+      tile('ตายก่อนสลับ', fmt(pk.diedWithoutSwitch)),
+    );
+    node.append(row);
+    node.append(el('h4', 'stats-subhead', 'ใครมาบ่อย'));
+    node.append(table(['ผู้เล่น', 'ฆ่าเรา', 'เจอ'], pk.killers.map((k) => [k.name, fmt(k.kills), fmt(k.seen)])));
+    node.append(el('h4', 'stats-subhead', 'ล่าสุด'));
+    node.append(table(['เวลา', 'บัญชี', 'เจอใคร', 'สลับอาชีพ', 'ผล'], pk.recent.map((e) => [clock(e.t, days > 1), e.name, (e.foes || []).join(', '),
+      Number.isFinite(e.switchMs) ? `${(e.switchMs / 1000).toFixed(1)} วิ` : 'ไม่ได้สลับ', e.died ? `ตาย${e.killer ? ` (${e.killer})` : ''}` : 'รอด']), 5));
+    return node;
+  }
+
+  function renderActivity() {
+    const act = data.activity;
+    const node = section('Activity ที่มีผลในเกม', 'สิ่งที่โปรแกรมทำกับเกม เช่น สลับอาชีพ PK, ปลด Save Mode หลังตาย, World Boss, เดินกลับจุดฟาร์ม');
+    const chips = el('div', 'stats-chips');
+    const allChip = el('button', `stats-chip${catFilter ? '' : ' active'}`, `ทั้งหมด ${fmt(act.recent.length)}`); allChip.type = 'button';
+    allChip.addEventListener('click', () => { catFilter = ''; render(); }); chips.append(allChip);
+    for (const [cat, count] of Object.entries(act.counts).sort((a, b) => b[1] - a[1])) {
+      const chip = el('button', `stats-chip${catFilter === cat ? ' active' : ''}`, `${CATEGORY[cat] || cat} ${fmt(count)}`); chip.type = 'button';
+      chip.addEventListener('click', () => { catFilter = cat; render(); }); chips.append(chip);
+    }
+    node.append(chips);
+    const rows = act.recent.filter((a) => !catFilter || a.cat === catFilter).slice(0, 200)
+      .map((a) => [clock(a.t, days > 1), a.name || '', CATEGORY[a.cat] || a.cat, a.text]);
+    node.append(table(['เวลา', 'บัญชี', 'ประเภท', 'รายละเอียด'], rows, 9));
+    return node;
+  }
+
+  function render() {
+    for (const button of root.querySelectorAll('[data-stats-days]')) button.classList.toggle('active', Number(button.dataset.statsDays) === days);
+    if (!data) { body.replaceChildren(el('p', 'stats-empty', 'ยังไม่มีข้อมูลสถิติ')); return; }
+    const scroll = body.scrollTop;
+    body.replaceChildren(renderOverview(), renderRam(), renderSilver(), renderTime(), renderPk(), renderActivity());
+    body.scrollTop = scroll;
+  }
+
+  async function refresh() {
+    setStatus('กำลังโหลดสถิติ…');
+    try {
+      data = await api.getStats(days);
+      setStatus(data ? `ข้อมูลเก็บในเครื่องนี้เท่านั้น · อัปเดต ${clock(Date.now())}` : 'อ่านสถิติไม่ได้');
+    } catch (error) { setStatus(`อ่านสถิติไม่ได้: ${error.message || error}`); }
+    render();
+  }
+
+  return { refresh };
+}

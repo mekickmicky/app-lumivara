@@ -208,3 +208,80 @@ test('Farm effects pause during travel while dashboard Auto remains on through a
   await controller.stop();
   assert.equal(current.auto, 'true');
 });
+
+test('Auto Farm stops waiting for game Auto at the warp and walks to the farm spot on the farm map', async () => {
+  let clock = 0; let scheduled; const actions = []; const travelStates = [];
+  const current = { mapKey: 'prontera', x: 2, y: 2, sceneX: 64, sceneY: 64, channel: point.channel, channelType: point.channelType,
+    auto: 'true', lock: 'false', lifeState: 'alive', sceneMovementActive: false, appMovementActive: false };
+  const controller = createAutoFarmController({
+    now: () => clock,
+    onTraveling: async (value) => { travelStates.push(value); if (value) current.auto = 'false'; },
+    request: async (request) => {
+      actions.push(request.action);
+      if (request.action === 'farmState') return { success: true, state: { ...current } };
+      if (request.action === 'farmTravelStep') return { success: true, arrived: false, command: 'scene-navigation-move', reason: 'move-requested' };
+      return { success: true };
+    },
+    setTimer: (callback) => { scheduled = callback; return 1; }, clearTimer: () => {},
+  });
+  controller.start(point);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(controller.snapshot().phase, 'WAITING_FOR_GAME_RETURN');
+  clock = 1000; await scheduled();
+  assert.equal(actions.includes('farmTravelStep'), false);
+  clock = 2600; await scheduled();
+  assert.equal(actions.includes('farmTravelStep'), true);
+  assert.equal(travelStates.at(-1), true);
+  assert.equal(controller.snapshot().phase, 'MOVING_TO_POINT');
+  // Auto stays off while walking (traveling stays true) until the farm coordinates are reached.
+  clock = 3000; current.x = 20; current.y = 25; await scheduled();
+  assert.equal(travelStates.at(-1), true);
+  clock = 3400; current.x = point.x; current.y = point.y; await scheduled();
+  assert.equal(travelStates.at(-1), false);
+  assert.equal(controller.snapshot().phase, 'AT_FARM');
+  await controller.stop();
+});
+
+test('Auto Farm leaves normal game Auto farming near the farm spot alone', async () => {
+  let clock = 0; let scheduled; const actions = [];
+  const current = { mapKey: 'prontera', x: point.x + 1, y: point.y, sceneX: 800, sceneY: 960, channel: point.channel, channelType: point.channelType,
+    auto: 'true', lock: 'false', lifeState: 'alive', sceneMovementActive: true, appMovementActive: false };
+  const controller = createAutoFarmController({
+    now: () => clock,
+    request: async (request) => {
+      actions.push(request.action);
+      if (request.action === 'farmState') return { success: true, state: { ...current } };
+      return { success: true };
+    },
+    setTimer: (callback) => { scheduled = callback; return 1; }, clearTimer: () => {},
+  });
+  controller.start(point);
+  await new Promise((resolve) => setImmediate(resolve));
+  for (let step = 1; step <= 10; step += 1) { clock = step * 3000; await scheduled(); }
+  assert.equal(actions.includes('farmTravelStep'), false);
+  await controller.stop();
+});
+
+test('Auto Farm walks to the farm spot on the first target-map tick even if the game turned Auto back on after the warp', async () => {
+  let clock = 0; let scheduled; const steps = [];
+  const current = { mapKey: 'geffen', x: 50, y: 50, sceneX: 1600, sceneY: 1600, channel: point.channel, channelType: point.channelType,
+    auto: 'false', lock: null, lifeState: 'alive', sceneMovementActive: false, appMovementActive: false };
+  const controller = createAutoFarmController({
+    now: () => clock,
+    request: async (request) => {
+      if (request.action === 'farmState') return { success: true, state: { ...current } };
+      if (request.action === 'farmTravelStep') { steps.push(current.mapKey); return { success: true, arrived: false, command: current.mapKey === 'geffen' ? 'town-trip' : 'scene-navigation-move', reason: 'move-requested' }; }
+      return { success: true };
+    },
+    setTimer: (callback) => { scheduled = callback; return 1; }, clearTimer: () => {},
+  });
+  controller.start(point);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(steps, ['geffen']);
+  // Warp lands on the farm map next to the portal and the game resumes Auto by itself.
+  Object.assign(current, { mapKey: 'prontera', x: 2, y: 2, auto: 'true' });
+  clock = 500; await scheduled();
+  assert.deepEqual(steps, ['geffen', 'prontera']);
+  assert.equal(controller.snapshot().phase, 'MOVING_TO_POINT');
+  await controller.stop();
+});

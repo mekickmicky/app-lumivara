@@ -107,3 +107,82 @@ const swallowEscapeFollowUp = (event) => {
 };
 window.addEventListener('keypress', swallowEscapeFollowUp, true);
 window.addEventListener('keyup', swallowEscapeFollowUp, true);
+
+// ---- Party Sync: while this account is the sync leader, forward its clicks (by position)
+// and game key presses to the main process, which replays them on the party members.
+let partySyncLeader = false;
+let partySyncBadge = null;
+const partySyncForwardedKeys = new Set();
+let partySyncLastMoveAt = 0;
+const renderPartySyncBadge = (state) => {
+  if (!document.body) return;
+  if (!partySyncBadge) {
+    partySyncBadge = document.createElement('div');
+    partySyncBadge.id = 'lumivara-party-sync-badge';
+    Object.assign(partySyncBadge.style, {
+      position: 'fixed', top: '6px', left: '50%', transform: 'translateX(-50%)', zIndex: '2147483647',
+      padding: '3px 10px', borderRadius: '10px', font: '600 12px system-ui, sans-serif', color: '#fff',
+      pointerEvents: 'none', boxShadow: '0 1px 4px rgba(0,0,0,.4)',
+    });
+    document.body.appendChild(partySyncBadge);
+  }
+  if (state?.leader) {
+    partySyncBadge.style.background = 'rgba(22, 140, 70, .9)';
+    partySyncBadge.textContent = `SYNC เปิด · ${state.count} ตัว${state.names?.length ? ` (${state.names.join(', ')})` : ''}`;
+    partySyncBadge.style.display = 'block';
+  } else if (state?.error) {
+    partySyncBadge.style.background = 'rgba(170, 40, 40, .9)';
+    partySyncBadge.textContent = `SYNC เปิดไม่ได้ · ${state.error}`;
+    partySyncBadge.style.display = 'block';
+    setTimeout(() => { if (!partySyncLeader && partySyncBadge) partySyncBadge.style.display = 'none'; }, 3000);
+  } else {
+    partySyncBadge.style.display = 'none';
+  }
+};
+ipcRenderer.on('accounts:party-sync:state', (_event, state) => {
+  partySyncLeader = state?.leader === true;
+  if (!partySyncLeader) partySyncForwardedKeys.clear();
+  renderPartySyncBadge(state);
+});
+const partySyncEditable = (event) => {
+  const path = typeof event.composedPath === 'function' ? event.composedPath() : [event.target];
+  return path.some((node) => node && node.nodeType === 1 && (
+    node.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(node.tagName)
+    || node.closest?.('input, textarea, select, [contenteditable="true"]')
+  ));
+};
+const partySyncMods = (event) => ({ alt: event.altKey, ctrl: event.ctrlKey, meta: event.metaKey, shift: event.shiftKey });
+const partySyncMouse = (type) => (event) => {
+  if (!partySyncLeader || !event.isTrusted) return;
+  // Clicking a text box (chat) on members would leave their chat focused, so never mirror it.
+  if (type === 'down' && partySyncEditable(event)) return;
+  if (type === 'move') {
+    if (!event.buttons) return;
+    const now = Date.now();
+    if (now - partySyncLastMoveAt < 50) return;
+    partySyncLastMoveAt = now;
+  }
+  ipcRenderer.send('accounts:party-sync:input', {
+    kind: 'mouse', type, x: event.clientX, y: event.clientY, width: window.innerWidth, height: window.innerHeight,
+    button: event.button, buttons: event.buttons, ...partySyncMods(event),
+  });
+};
+window.addEventListener('mousedown', partySyncMouse('down'), true);
+window.addEventListener('mouseup', partySyncMouse('up'), true);
+window.addEventListener('mousemove', partySyncMouse('move'), true);
+// Registered after the shortcut listener: shortcut keys stop propagation there and never get here.
+window.addEventListener('keydown', (event) => {
+  if (!partySyncLeader || !event.isTrusted || event.repeat || event.isComposing || event.key === 'Process') return;
+  if (event.key === 'Escape' || event.ctrlKey || event.metaKey || partySyncEditable(event)) return;
+  partySyncForwardedKeys.add(event.code);
+  ipcRenderer.send('accounts:party-sync:input', {
+    kind: 'key', type: 'down', key: event.key, code: event.code, keyCode: event.keyCode, location: event.location, ...partySyncMods(event),
+  });
+}, true);
+window.addEventListener('keyup', (event) => {
+  if (!partySyncLeader || !event.isTrusted || !partySyncForwardedKeys.has(event.code)) return;
+  partySyncForwardedKeys.delete(event.code);
+  ipcRenderer.send('accounts:party-sync:input', {
+    kind: 'key', type: 'up', key: event.key, code: event.code, keyCode: event.keyCode, location: event.location, ...partySyncMods(event),
+  });
+}, true);

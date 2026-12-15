@@ -1,7 +1,7 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 const listeners = new Map();
-const allowedEvents = new Set(['accounts:list', 'accounts:state', 'accounts:info', 'accounts:readiness', 'accounts:buff-overlay', 'accounts:entry-status', 'accounts:dashboard', 'accounts:dashboard-maintenance', 'accounts:layout-request', 'accounts:farm-shortcut', 'telegram:status']);
+const allowedEvents = new Set(['accounts:list', 'accounts:state', 'accounts:info', 'accounts:readiness', 'accounts:buff-overlay', 'accounts:entry-status', 'accounts:dashboard', 'accounts:dashboard-maintenance', 'accounts:layout-request', 'accounts:farm-shortcut', 'accounts:party-sync', 'telegram:status']);
 
 contextBridge.exposeInMainWorld('lumivaraApp', {
   getAppVersion: () => ipcRenderer.invoke('app:get-version'),
@@ -15,8 +15,15 @@ contextBridge.exposeInMainWorld('lumivaraApp', {
   runFarmShortcut: (accountId, action) => ipcRenderer.invoke('accounts:farm-shortcut', accountId, action),
   getFarmShortcuts: () => ipcRenderer.invoke('accounts:farm-shortcuts:get'),
   saveFarmShortcuts: (bindings) => ipcRenderer.invoke('accounts:farm-shortcuts:save', bindings),
+  getPartySync: () => ipcRenderer.invoke('accounts:party-sync:get'),
+  savePartySync: (config) => ipcRenderer.invoke('accounts:party-sync:save', config),
+  togglePartySync: () => ipcRenderer.invoke('accounts:party-sync:toggle'),
+  packetCapture: (command) => ipcRenderer.invoke('accounts:packet-capture', command),
+  runDungeonSetup: (restore, amount) => ipcRenderer.invoke('accounts:dungeon-setup', { restore: restore === true, amount }),
+  setPartySyncView: (open) => ipcRenderer.send('accounts:party-sync:view', open === true),
   setGameAuto: (accountId, enabled) => ipcRenderer.invoke('accounts:set-game-auto', accountId, enabled),
   setWorldBoss: (accountId, enabled) => ipcRenderer.invoke('accounts:set-world-boss', accountId, enabled),
+  setPkEnabled: (accountId, enabled) => ipcRenderer.invoke('accounts:set-pk-enabled', accountId, enabled),
   setDashboardMode: (show, selectedAccountId) => ipcRenderer.send('accounts:dashboard-mode', { show, selectedAccountId }),
   activateAccount: (accountId) => ipcRenderer.invoke('accounts:activate', accountId),
   addAccount: () => ipcRenderer.invoke('accounts:add'),
@@ -24,6 +31,7 @@ contextBridge.exposeInMainWorld('lumivaraApp', {
   reloadAccount: (accountId) => ipcRenderer.invoke('accounts:reload', accountId),
   getMemoryUsage: () => ipcRenderer.invoke('accounts:memory-usage'),
   trimMemory: (accountId) => ipcRenderer.invoke('accounts:trim-memory', accountId || null),
+  getStats: (days) => ipcRenderer.invoke('stats:summary', days),
   listInventory: () => ipcRenderer.invoke('inventory:list'),
   syncInventory: (accountId) => ipcRenderer.invoke('inventory:sync', accountId || null),
   readGear: (accountId) => ipcRenderer.invoke('inventory:read-gear', accountId),

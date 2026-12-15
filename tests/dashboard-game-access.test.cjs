@@ -80,3 +80,21 @@ test('a new action rechecks the saver even while a farm lease remains active', a
   await auto.release(); await farm.release();
 });
 
+
+test('a swipe that stops short is retried until Save Mode turns off', async () => {
+  let screenSaver = true; let unlocks = 0; let clock = 0;
+  const access = createDashboardGameAccess({
+    waitForMaintenance: async () => ({ success: true }),
+    readState: async () => ({ success: true, gameReady: !screenSaver, state: { sceneAvailable: true, screenSaver } }),
+    // The first two swipes do not reach the end of the slider.
+    unlock: async () => { unlocks += 1; if (unlocks >= 3) screenSaver = false; return { success: true }; },
+    restore: async () => ({ success: true }),
+    isWantedSave: () => false,
+    now: () => clock,
+    sleep: async (ms) => { clock += ms; },
+  });
+  const lease = await access.acquire('acct', 'selected-tab');
+  assert.equal(lease.success, true);
+  assert.equal(unlocks, 3);
+  await lease.release();
+});

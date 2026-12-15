@@ -54,6 +54,8 @@ function createFarmEffectsController({ request, report = () => {}, initialConfig
     try {
       const result = await call('farmDash');
       if (token !== dashGeneration || stopped || traveling || !config.dashEnabled) return;
+      // Dash button on cooldown: not an error, just try again shortly (like my-game-helper).
+      if (result && !result.success && result.reason === 'dash-button-unavailable') { scheduleDash(token, DASH_RETRY_MS); return; }
       if (result.success) {
         dashFailures = 0; dashError = ''; dashStatus = 'REQUEST_SENT'; publish();
         scheduleDash(token, DASH_INTERVAL_MS);
@@ -130,7 +132,10 @@ function createFarmEffectsController({ request, report = () => {}, initialConfig
   };
   // "Disable canvas" only applies while the account is in the background: the
   // account whose tab is open must always show its game canvas.
-  const targetCanvas = () => config.canvasDisabled === true && !traveling && backgrounded;
+  // Ctrl+C on the open tab: a temporary canvas off/on for that tab only (not saved), reset when
+  // the tab goes to the background. Background tabs follow the saved canvasDisabled setting.
+  let foregroundCanvasOff = false;
+  const targetCanvas = () => !traveling && (backgrounded ? config.canvasDisabled === true : foregroundCanvasOff);
   const targetBackgrounded = () => backgrounded || backgroundSuppressionTokens.size > 0;
   const setBackgroundSuppression = (token, enabled) => {
     if (typeof token !== 'string' || !token) return Promise.resolve({ success: false, reason: 'invalid-background-suppression-token' });
@@ -164,7 +169,10 @@ function createFarmEffectsController({ request, report = () => {}, initialConfig
     } else if (config.dashEnabled !== true && previousDash) {
       dashGeneration += 1; clearDashTimer(); dashStatus = 'OFF'; dashError = ''; dashFailures = 0;
     }
-    if (config.canvasDisabled !== previousCanvas || appliedCanvas !== targetCanvas()) await applyCanvas(targetCanvas());
+    // A Canvas toggle (Ctrl+C) always re-syncs the page, so a canvas left hidden by an
+    // earlier background/foreground race comes back.
+    const canvasToggled = config.canvasDisabled !== previousCanvas;
+    if (canvasToggled || appliedCanvas !== targetCanvas()) await applyCanvas(targetCanvas(), canvasToggled, canvasToggled);
     if (rangeConfigured && (previousRangeEnabled !== rangeEnabled() || previousRangeRadius !== rangeRadius() || !rangeApplied || rangeApplied.rangeEnabled !== rangeEnabled() || rangeApplied.rangeRadius !== rangeRadius())) {
       rangeGeneration += 1; rangeAttempts = 0; clearRangeTimer(); rangeApplied = null;
       if (pageReady) await applyRange(rangeGeneration); else rangeStatus = 'WAITING_FOR_PAGE';
@@ -191,9 +199,12 @@ function createFarmEffectsController({ request, report = () => {}, initialConfig
   };
   const setBackgrounded = async (value) => {
     const next = value === true;
-    if (backgrounded === next) return applyCanvas(targetCanvas());
+    // Foreground again (tab selected): always reconcile the page even if the cached state says
+    // it is already shown, so a canvas hidden out of step with this controller is restored.
+    if (backgrounded === next) return applyCanvas(targetCanvas(), !next, !next);
     const wasBackgrounded = backgrounded;
     backgrounded = next;
+    if (next) foregroundCanvasOff = false;
     // Background suppression uses reversible CSS and keeps game canvas nodes
     // connected; force a DOM reconciliation when the selected account returns.
     return applyCanvas(targetCanvas(), wasBackgrounded && !next, wasBackgrounded && !next);
@@ -230,7 +241,12 @@ function createFarmEffectsController({ request, report = () => {}, initialConfig
     }
     pageReady = false; publish();
   };
-  return { configure, setTraveling, setBackgrounded, setBackgroundSuppression, pageAvailable, pageUnavailable, dispose, snapshot };
+  const toggleForegroundCanvas = async () => {
+    foregroundCanvasOff = !foregroundCanvasOff;
+    const result = await applyCanvas(targetCanvas(), true, true);
+    return { ...result, enabled: foregroundCanvasOff };
+  };
+  return { configure, setTraveling, setBackgrounded, toggleForegroundCanvas, setBackgroundSuppression, pageAvailable, pageUnavailable, dispose, snapshot };
 }
 
 module.exports = { createFarmEffectsController, DASH_INTERVAL_MS, DASH_RETRY_MS, DASH_MAX_BACKOFF_MS };

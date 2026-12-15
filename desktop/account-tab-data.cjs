@@ -33,8 +33,9 @@ const accountTabDataScript = String.raw`(() => {
     level: text('mm-player-level'),
     silver: silver?.textContent?.trim() || '',
     silverFull: silver?.parentElement?.getAttribute('data-tip') || '',
-    hp: primaryVital('mm-val-hp') || saverVital('.bs-hp', 'HP'),
-    sp: primaryVital('mm-val-sp') || saverVital('.bs-sp', 'SP'),
+    // In Save Mode the main HUD stops updating, so prefer the live Save Mode card values.
+    hp: saverVital('.bs-hp', 'HP') || primaryVital('mm-val-hp'),
+    sp: saverVital('.bs-sp', 'SP') || primaryVital('mm-val-sp'),
     saveMode: saverVisible
   };
 })()`;

@@ -3,6 +3,7 @@ import { createAccountTabs, classIconFor } from './account-tabs.js';
 import { dashboardWarning } from './dashboard-warning.mjs';
 import { createInventoryView } from './inventory-view.js';
 import { createSellView } from './sell-view.js';
+import { createStatsView } from './stats-view.js';
 
 const api = window.lumivaraApp;
 const addButton = document.getElementById('add-account');
@@ -41,6 +42,9 @@ const dashboardWorldBossDesiredByAccount = new Map();
 const dashboardWorldBossRequestByAccount = new Map();
 const dashboardWorldBossInFlight = new Set();
 const dashboardWorldBossErrorByAccount = new Map();
+const dashboardPkDesiredByAccount = new Map();
+const dashboardPkInFlight = new Set();
+const dashboardPkErrorByAccount = new Map();
 const dashboardCardNodes = new Map();
 const dashboardDetailsStateByAccount = new Map();
 const memoryByAccount = new Map();
@@ -68,7 +72,12 @@ function syncDashboardNode(existing, next) {
   }
   const nextAttrs = new Map([...next.attributes].map((attribute) => [attribute.name, attribute.value]));
   for (const attribute of [...existing.attributes]) if (!nextAttrs.has(attribute.name)) existing.removeAttribute(attribute.name);
-  for (const [name, value] of nextAttrs) if (existing.getAttribute(name) !== value) existing.setAttribute(name, value);
+  // The packaged app's CSP blocks setAttribute('style'), so copy inline styles through CSSOM (dev server allows both).
+  for (const [name, value] of nextAttrs) {
+    if (existing.getAttribute(name) === value) continue;
+    if (name === 'style') existing.style.cssText = next.style.cssText;
+    else existing.setAttribute(name, value);
+  }
   if (existing instanceof HTMLSelectElement && document.activeElement === existing) return;
   syncDashboardChildren(existing, next);
   if (existing instanceof HTMLInputElement && existing.type === 'checkbox') existing.checked = next.checked;
@@ -147,6 +156,23 @@ const inventoryView = createInventoryView({
 const sellDialog = document.getElementById('sell-dialog');
 const sellStatus = document.getElementById('sell-status');
 const sellView = createSellView({ api, root: sellDialog, setStatus: (message) => { sellStatus.textContent = message; } });
+const statsDialog = document.getElementById('stats-dialog');
+const statsStatus = document.getElementById('stats-status');
+const statsView = createStatsView({ api, root: statsDialog, setStatus: (message) => { statsStatus.textContent = message; } });
+let statsRefreshTimer = null;
+async function openStats() {
+  statsDialog.showModal();
+  api.setRendererOverlay(true);
+  await statsView.refresh();
+  window.clearInterval(statsRefreshTimer);
+  statsRefreshTimer = window.setInterval(() => { if (statsDialog.open) void statsView.refresh(); }, 60_000);
+}
+function closeStats() {
+  window.clearInterval(statsRefreshTimer); statsRefreshTimer = null;
+  if (statsDialog.open) statsDialog.close();
+  api?.setRendererOverlay(false);
+  requestLayout();
+}
 async function openSell() {
   sellDialog.showModal();
   api.setRendererOverlay(true);
@@ -185,6 +211,7 @@ const farmShortcutRows = [
   ['previousChannel', 'Channel ก่อนหน้า'], ['nextChannel', 'Channel ถัดไป'], ['toggleDash', 'เปิด/ปิด Dash'],
   ['openCharacter', 'เปลี่ยนตัวละคร'], ['toggleCanvas', 'เปิด/ปิด Canvas render'], ['commandPreset', 'เดินไป Preset ที่เลือก'],
   ['savePoint', 'บันทึกจุดฟาร์มปัจจุบัน'], ['toggleScreenSaver', 'กด Screen Saver'], ['toggleGameAuto', 'เปิด/ปิด Auto'],
+  ['togglePartySync', 'เปิด/ปิด Sync ปาร์ตี้ (คลิก+คีย์ตามตัวนี้)'],
 ];
 let farmShortcutBindings = {};
 let farmShortcutCapture = null;
@@ -351,10 +378,148 @@ function accountState(accountId) {
   return stateByAccount.get(accountId) || { state: 'loading', label: 'กำลังเริ่ม' };
 }
 
-function renderTabs() {
-  accountTabs.render(profiles, activeAccountId, accountState, infoByAccount, buffOverlayByAccount);
-  syncAccountTabAutoStates();
+// ---- Sidebar mode: บัญชี / ปาร์ตี้ sync ----
+let sidebarMode = localStorage.getItem('lumivara.sidebarMode') === 'party' ? 'party' : 'accounts';
+let partySyncState = { members: [], leaderId: '', active: false, activeLeaderId: null, activeMembers: [] };
+let partySyncMessage = '';
+const partySyncReasons = {
+  'no-open-party-accounts': 'ไม่มีบัญชีใน list ที่เปิดแท็บเกมอยู่',
+  'party-sync-busy': 'กำลังเปิด/ปิดอยู่',
+  'no-party-sync-leader': 'ยังไม่ได้เลือกตัวบังคับหลัก',
+  'toggled-off': 'ปิดแล้ว',
+};
+function partySyncName(id) {
+  const profile = profiles.find((item) => item.id === id);
+  return profile ? (profile.characterName || profile.name) : '';
 }
+function renderPartySyncBar() {
+  const bar = document.getElementById('party-sync-bar');
+  bar.hidden = sidebarMode !== 'party';
+  document.getElementById('sidebar-mode-accounts').setAttribute('aria-selected', String(sidebarMode === 'accounts'));
+  document.getElementById('sidebar-mode-party').setAttribute('aria-selected', String(sidebarMode === 'party'));
+  const toggle = document.getElementById('party-sync-toggle');
+  toggle.dataset.active = String(partySyncState.active);
+  toggle.textContent = partySyncState.active ? 'หยุด Sync' : 'เริ่ม Sync';
+  const select = document.getElementById('party-sync-add');
+  const options = [new Option('+ เพิ่มบัญชี…', '')];
+  for (const profile of profiles) {
+    if (!partySyncState.members.includes(profile.id)) options.push(new Option(profile.characterName || profile.name, profile.id));
+  }
+  select.replaceChildren(...options);
+  select.disabled = options.length <= 1;
+  const lanternBox = document.getElementById('lantern-boons-enabled');
+  lanternBox.checked = partySyncState.lanternEnabled === true;
+  const lanternRows = Object.values(partySyncState.lantern || {});
+  document.getElementById('lantern-boons-status').textContent = !partySyncState.lanternEnabled ? ''
+    : lanternRows.length ? lanternRows.map((row) => `${row.name}: ${row.inLantern ? 'อยู่ในดัน' : 'นอกดัน'} · เลือก ${row.count}${row.lastChoice ? ` (ล่าสุด ${row.lastChoice})` : ''}`).join(' | ')
+      : 'รอเปิดแท็บเกมของบัญชีใน list';
+  const status = document.getElementById('party-sync-status');
+  const leaderName = partySyncName(partySyncState.active ? partySyncState.activeLeaderId : partySyncState.leaderId);
+  status.textContent = partySyncState.active
+    ? `กำลัง Sync · ตัวหลัก ${leaderName || '-'} · ตาม ${partySyncState.activeMembers.length} ตัว`
+    : partySyncMessage || (leaderName ? `ตัวหลัก ${leaderName} · กดคีย์ลัด (ค่าเริ่มต้น Ctrl+B) ในเกมหรือปุ่มด้านบน` : 'กด 👑 เพื่อเลือกตัวบังคับหลัก');
+}
+async function savePartySync(next) {
+  if (!api?.savePartySync) return;
+  const result = await api.savePartySync(next);
+  if (result?.success) partySyncState = result;
+  renderTabs();
+}
+function setPartySyncState(state) {
+  if (state && Array.isArray(state.members)) partySyncState = state;
+  renderTabs();
+}
+
+function renderTabs() {
+  const partyMode = sidebarMode === 'party';
+  const list = partyMode
+    ? partySyncState.members.map((id) => profiles.find((profile) => profile.id === id)).filter(Boolean)
+    : profiles;
+  accountTabs.render(list, activeAccountId, accountState, infoByAccount, buffOverlayByAccount, partyMode ? {
+    mode: 'party',
+    leaderId: partySyncState.leaderId,
+    activeIds: new Set(partySyncState.active ? [partySyncState.activeLeaderId, ...partySyncState.activeMembers] : []),
+    onSetLeader: (leaderId) => { void savePartySync({ members: partySyncState.members, leaderId }); },
+    onRemoveFromParty: (accountId) => {
+      void savePartySync({ members: partySyncState.members.filter((id) => id !== accountId),
+        leaderId: partySyncState.leaderId === accountId ? '' : partySyncState.leaderId });
+    },
+  } : { onReorder: reorderAccounts });
+  syncAccountTabAutoStates();
+  renderPartySyncBar();
+  api?.setPartySyncView?.(partyMode);
+}
+document.getElementById('sidebar-mode-accounts').addEventListener('click', () => {
+  sidebarMode = 'accounts'; localStorage.setItem('lumivara.sidebarMode', sidebarMode); renderTabs();
+});
+document.getElementById('sidebar-mode-party').addEventListener('click', () => {
+  sidebarMode = 'party'; localStorage.setItem('lumivara.sidebarMode', sidebarMode); renderTabs();
+});
+document.getElementById('party-sync-add').addEventListener('change', (event) => {
+  const id = event.target.value;
+  if (!id) return;
+  void savePartySync({ members: [...partySyncState.members, id], leaderId: partySyncState.leaderId });
+});
+const dungeonTicketInput = document.getElementById('dungeon-ticket-amount');
+dungeonTicketInput.value = localStorage.getItem('lumivara.dungeonTicketAmount') || '1';
+dungeonTicketInput.addEventListener('change', () => localStorage.setItem('lumivara.dungeonTicketAmount', dungeonTicketInput.value));
+async function runDungeonSetup(restore) {
+  if (!api?.runDungeonSetup) return;
+  const buttons = [document.getElementById('dungeon-prepare'), document.getElementById('dungeon-restore')];
+  const status = document.getElementById('dungeon-setup-status');
+  buttons.forEach((button) => { button.disabled = true; });
+  status.textContent = restore ? 'กำลังคืนค่าทีละตัว…' : 'กำลังเตรียมเข้าดันทีละตัว…';
+  try {
+    const result = await api.runDungeonSetup(restore, Number(dungeonTicketInput.value));
+    if (!Array.isArray(result?.results)) { status.textContent = result?.reason || 'ตั้งค่าไม่สำเร็จ'; return; }
+    // Only failures are listed; a fully successful run leaves the status empty.
+    status.replaceChildren(...result.results.filter((row) => !row.success).map((row) => {
+      const line = document.createElement('div');
+      line.className = 'fail';
+      line.textContent = `✗ ${row.name}: ${row.message}`;
+      return line;
+    }));
+  } catch (error) {
+    status.textContent = error?.message || 'ตั้งค่าไม่สำเร็จ';
+  } finally { buttons.forEach((button) => { button.disabled = false; }); }
+}
+document.getElementById('lantern-boons-enabled').addEventListener('change', (event) => {
+  void savePartySync({ members: partySyncState.members, leaderId: partySyncState.leaderId, lanternEnabled: event.target.checked });
+});
+const packetCaptureButton = document.getElementById('packet-capture-toggle');
+let packetCaptureActive = false;
+packetCaptureButton.addEventListener('click', async () => {
+  if (!api?.packetCapture) return;
+  const status = document.getElementById('packet-capture-status');
+  packetCaptureButton.disabled = true;
+  try {
+    const result = await api.packetCapture(packetCaptureActive ? 'stop' : 'start');
+    if (!result?.success) { status.textContent = result?.reason || 'ไม่สำเร็จ'; if (packetCaptureActive && !result?.active) packetCaptureActive = false; return; }
+    packetCaptureActive = result.active === true;
+    status.textContent = packetCaptureActive
+      ? `กำลังดัก ${result.name || ''} · ทำ action ที่ต้องการ แล้วกดหยุด`
+      : `บันทึกแล้ว · ${result.totals.packets} packet · action ${result.totals.actionPackets} · ${result.file}`;
+  } catch (error) { status.textContent = error?.message || 'ไม่สำเร็จ'; }
+  finally {
+    packetCaptureButton.disabled = false;
+    packetCaptureButton.textContent = packetCaptureActive ? 'หยุดดัก + บันทึก' : 'เริ่มดัก packet';
+    packetCaptureButton.dataset.active = String(packetCaptureActive);
+  }
+});
+document.getElementById('dungeon-prepare').addEventListener('click', () => { void runDungeonSetup(false); });
+document.getElementById('dungeon-restore').addEventListener('click', () => { void runDungeonSetup(true); });
+document.getElementById('party-sync-toggle').addEventListener('click', async () => {
+  if (!api?.togglePartySync) return;
+  const toggle = document.getElementById('party-sync-toggle');
+  toggle.disabled = true;
+  try {
+    const result = await api.togglePartySync();
+    if (result && Array.isArray(result.members)) partySyncState = { ...partySyncState, members: result.members, leaderId: result.leaderId,
+      active: result.active, activeLeaderId: result.activeLeaderId, activeMembers: result.activeMembers,
+      lanternEnabled: result.lanternEnabled === true, lantern: result.lantern || {} };
+    partySyncMessage = result?.success ? '' : `เปิดไม่ได้ · ${partySyncReasons[result?.reason] || result?.reason || 'ไม่ทราบสาเหตุ'}`;
+  } finally { toggle.disabled = false; renderTabs(); }
+});
 
 function syncAccountTabAutoStates() {
   for (const profile of profiles) {
@@ -477,7 +642,10 @@ function renderDashboard() {
     const card = document.createElement('article');
     card.className = 'dashboard-card';
     card.dataset.accountId = profile.id;
-    const state = accountState(profile.id);
+    // The page-load state can lag behind (e.g. stuck at "กำลังโหลด") while the game already reports live data,
+    // so a fresh in-game sample counts as connected and the label is hidden.
+    const inGame = Boolean(data?.characterName);
+    const state = inGame ? { state: 'connected', label: '' } : accountState(profile.id);
     const identity = document.createElement('div'); identity.className = 'dashboard-identity'; identity.dataset.dashboardKey = 'identity';
     const portrait = document.createElement('span'); portrait.className = 'dashboard-portrait';
     const avatar = document.createElement('img'); avatar.alt = ''; if (profile.avatar) avatar.src = profile.avatar; avatar.hidden = !profile.avatar;
@@ -525,7 +693,21 @@ function renderDashboard() {
     title.setAttribute('aria-label', `เปิดเกมบัญชี ${title.textContent}`);
     title.addEventListener('click', () => selectAccount(profile.id));
     const status = document.createElement('span'); status.className = `dashboard-state ${state.state || 'loading'}`; status.dataset.dashboardKey = 'account-state'; status.textContent = state.label || 'กำลังเริ่ม';
-    heading.append(title, status); card.append(heading);
+    status.hidden = inGame;
+    heading.append(title);
+    const premiumHours = data?.premiumHours;
+    if (Number.isFinite(premiumHours) || data?.premiumText) {
+      const premium = document.createElement('span'); premium.dataset.dashboardKey = 'premium';
+      const tone = !Number.isFinite(premiumHours) ? '' : premiumHours >= 240 ? ' good' : premiumHours >= 72 ? ' warning' : ' danger';
+      premium.className = `dashboard-premium${tone}`;
+      if (Number.isFinite(premiumHours)) {
+        const days = Math.floor(premiumHours / 24), hours = Math.floor(premiumHours % 24);
+        premium.textContent = `👑 ${[days ? `${days} วัน` : '', hours || !days ? `${hours} ชม.` : ''].filter(Boolean).join(' ')}`;
+      } else premium.textContent = `👑 ${data.premiumText}`;
+      premium.title = `Premium เหลือ ${data.premiumText || premium.textContent}`;
+      heading.append(premium);
+    }
+    heading.append(status); card.append(heading);
     const metrics = document.createElement('div'); metrics.className = 'dashboard-metrics'; metrics.dataset.dashboardKey = 'metrics';
     const storageMaxValue = Number.isFinite(data?.storageMax) && data.storageMax > 0 ? data.storageMax : 600;
     const bagMaxValue = Number.isFinite(data?.bagMax) && data.bagMax > 0 ? data.bagMax : 300;
@@ -635,6 +817,16 @@ function renderDashboard() {
     worldBossToggle.setAttribute('aria-label', `World Boss อัตโนมัติของ ${title.textContent}`);
     worldBossToggle.title = `World Boss อัตโนมัติ: ${worldBossOn ? 'เปิด' : 'ปิด'} (กดเพื่อ${worldBossOn ? 'ปิด' : 'เปิด'})`;
     worldBossToggle.addEventListener('click', (event) => { void setDashboardWorldBoss(profile.id, event.currentTarget.getAttribute('aria-pressed') !== 'true'); });
+    const pkWatch = snapshot.pkWatch || { enabled: false, warning: '' };
+    const pkOn = dashboardPkDesiredByAccount.has(profile.id) ? dashboardPkDesiredByAccount.get(profile.id) : pkWatch.enabled === true;
+    const pkWarning = dashboardPkErrorByAccount.get(profile.id) || (pkOn && !dashboardPkDesiredByAccount.has(profile.id) ? pkWatch.warning || '' : '');
+    const pkToggle = document.createElement('button'); pkToggle.type = 'button'; pkToggle.className = `dashboard-action toggle${pkWarning ? ' warning' : ''}`; pkToggle.dataset.dashboardKey = 'pk-toggle';
+    pkToggle.textContent = '☠';
+    pkToggle.setAttribute('aria-pressed', String(pkOn));
+    pkToggle.disabled = dashboardPkInFlight.has(profile.id) || !api;
+    pkToggle.setAttribute('aria-label', `สลับอาชีพ PK ของ ${title.textContent}`);
+    pkToggle.title = `สลับอาชีพ PK: ${pkOn ? 'เปิด' : 'ปิด'} (กดเพื่อ${pkOn ? 'ปิด' : 'เปิด'})${pkWarning ? `\n⚠ ${pkWarning}` : ''}`;
+    pkToggle.addEventListener('click', (event) => { void setDashboardPk(profile.id, event.currentTarget.getAttribute('aria-pressed') !== 'true'); });
     const observedAuto = autoControl.actual === true ? 'เปิด' : autoControl.actual === false ? 'ปิด' : 'ยังอ่านไม่ได้';
     const autoStatus = document.createElement('span');
     const autoError = dashboardAutoErrorByAccount.get(profile.id);
@@ -673,7 +865,7 @@ function renderDashboard() {
     const worldBossPhases = { OFF: 'ปิด', CHECKING: 'กำลังตรวจสอบ', WAITING_FOR_EVENT: 'รอ World Boss', WAITING_FOR_QUOTA: 'รอโควตา',
       WAITING_FOR_EXIT_CONTROL: 'รอปุ่มออกจากห้องบอส', WAITING_FOR_EXIT: 'กำลังยืนยันการออกจากห้องบอส',
       WAITING_FOR_FARM_POINT: 'รอจุดฟาร์มที่พร้อม', PREPARING: 'กำลังเตรียม',
-      CONFIGURING: 'กำลังตั้งค่าก่อนเข้า', ENTERING: 'กำลังเข้า World Boss', FIGHTING: 'กำลังต่อสู้', QUALIFYING: 'กำลังยืนยันสิทธิ์รับรางวัล',
+      CONFIGURING: 'กำลังตั้งค่าในห้องบอส', ENTERING: 'กำลังเข้า World Boss', FIGHTING: 'กำลังต่อสู้', QUALIFYING: 'กำลังยืนยันสิทธิ์รับรางวัล',
       REVIVING: 'กำลังฟื้น', EXITING: 'กำลังออกจากห้อง', RETURNING: 'กำลังกลับจุดฟาร์ม', COMPLETE: 'กลับจุดฟาร์มแล้ว', ERROR: 'เกิดข้อผิดพลาด',
       WAITING_FOR_NEXT_EVENT: 'ทำรอบนี้แล้ว รอรอบถัดไป', WAITING_FOR_BREACH: 'รอเข้าห้องบอส', WAITING_FOR_ROOM_READBACK: 'รอยืนยันว่าอยู่ในห้องบอส',
       STOPPED_WAITING_FOR_RETURN: 'หยุดแล้ว', STOPPING: 'กำลังหยุด', RECOVERING: 'กำลังลองใหม่' };
@@ -736,13 +928,14 @@ function renderDashboard() {
     const sampleText = maintenanceLabel || (snapshot.error ? `อ่านข้อมูลไม่สำเร็จ: ${snapshot.error}`
       : data ? `อัปเดต ${new Date(data.sampledAt).toLocaleTimeString()}` : 'กำลังรอข้อมูลจากหน้าเกม');
     const actions = document.createElement('div'); actions.className = 'dashboard-actions'; actions.dataset.dashboardKey = 'actions';
-    actions.append(farmMeterResetButton, worldBossToggle, farmButton);
+    actions.append(farmMeterResetButton, worldBossToggle, pkToggle, farmButton);
     // Activity list: one row per automated action (Auto, World Boss, farm, ...). Add future actions (e.g. selling) as more rows.
     const activity = document.createElement('div'); activity.className = 'dashboard-activity'; activity.dataset.dashboardKey = 'activity';
     const worldBossActive = Boolean(worldBossState.phase) && !['OFF', 'ERROR'].includes(worldBossState.phase);
     const activityRows = [
       ['activity-auto', 'Auto', autoStatus.textContent, autoStatus.classList.contains('error') ? 'error' : autoControl.actual === true ? 'active' : ''],
       ['activity-world-boss', 'World Boss', worldBossError || worldBossPhase, worldBossError || worldBossState.phase === 'ERROR' ? 'error' : worldBossActive ? 'active' : ''],
+      ['activity-pk', 'PK', pkWarning ? `⚠ ${pkWarning}` : pkOn ? 'เปิดสลับอาชีพ' : '', pkWarning ? 'error' : pkOn ? 'active' : ''],
       ['activity-farm', 'ฟาร์ม', farmCommandText, farmCommandError ? 'error' : liveFarm.enabled ? 'active' : ''],
       ['activity-farm-meter', 'วัดฟาร์ม', farmMeterResetResult?.message || '', farmMeterResetResult?.error === true ? 'error' : ''],
       ['activity-deaths', 'บันทึกตาย', (death.log || []).slice(0, 3).join(' · '), ''],
@@ -764,6 +957,10 @@ function renderDashboard() {
       dashboardAccounts.append(card);
     }
   }
+  // Keep dashboard cards in the same (drag-sorted) order as the sidebar.
+  const orderedCards = profiles.map((profile) => dashboardCardNodes.get(profile.id)).filter(Boolean);
+  const currentCards = [...dashboardAccounts.children].filter((node) => orderedCards.includes(node));
+  if (orderedCards.some((card, index) => currentCards[index] !== card)) for (const card of orderedCards) dashboardAccounts.append(card);
   syncAccountTabAutoStates();
   const silverBox = document.createElement('div'); silverBox.className = 'dashboard-silver-total';
   const silverLabel = document.createElement('span'); silverLabel.textContent = `Silver รวม${silverAccounts < profiles.length ? ` (${silverAccounts}/${profiles.length} ตัว)` : ''}`;
@@ -814,6 +1011,26 @@ async function setDashboardGameAuto(accountId, enabled) {
       dashboardAutoInFlight.delete(accountId);
       dashboardAutoDesiredByAccount.delete(accountId);
     }
+    renderDashboard();
+  }
+}
+
+async function setDashboardPk(accountId, enabled) {
+  if (!accountId || !api?.setPkEnabled) return;
+  dashboardPkDesiredByAccount.set(accountId, enabled === true);
+  dashboardPkErrorByAccount.delete(accountId);
+  dashboardPkInFlight.add(accountId);
+  renderDashboard();
+  try {
+    const result = await api.setPkEnabled(accountId, enabled === true);
+    if (!result?.success) throw new Error(result?.reason === 'buff-controller-active' ? 'หยุดระบบบัพก่อนเปิด PK' : `ตั้งค่า PK ไม่สำเร็จ (${result?.reason || 'unknown'})`);
+    const current = dashboardByAccount.get(accountId) || { accountId };
+    setDashboard({ ...current, pkWatch: result.pkWatch });
+  } catch (error) {
+    dashboardPkErrorByAccount.set(accountId, error.message || 'ตั้งค่า PK ไม่สำเร็จ');
+  } finally {
+    dashboardPkInFlight.delete(accountId);
+    dashboardPkDesiredByAccount.delete(accountId);
     renderDashboard();
   }
 }
@@ -961,8 +1178,23 @@ function setDashboardMaintenance(status) {
   renderDashboard();
 }
 
+const ACCOUNT_ORDER_KEY = 'lumivara.accountOrder';
+function readAccountOrder() {
+  try { const ids = JSON.parse(localStorage.getItem(ACCOUNT_ORDER_KEY) || '[]'); return Array.isArray(ids) ? ids : []; } catch { return []; }
+}
+// Sort by the order saved from dragging; accounts not in it keep their place at the end.
+function applyAccountOrder(list) {
+  const rank = new Map(readAccountOrder().map((id, index) => [id, index]));
+  return list.map((profile, index) => ({ profile, index }))
+    .sort((a, b) => (rank.get(a.profile.id) ?? rank.size + a.index) - (rank.get(b.profile.id) ?? rank.size + b.index))
+    .map((item) => item.profile);
+}
+function reorderAccounts(ids) {
+  localStorage.setItem(ACCOUNT_ORDER_KEY, JSON.stringify(ids));
+  renderAccounts(profiles);
+}
 function renderAccounts(nextProfiles) {
-  profiles = Array.isArray(nextProfiles) ? nextProfiles : [];
+  profiles = applyAccountOrder(Array.isArray(nextProfiles) ? nextProfiles : []);
   const ids = new Set(profiles.map((profile) => profile.id));
   for (const id of stateByAccount.keys()) if (!ids.has(id)) stateByAccount.delete(id);
   for (const id of infoByAccount.keys()) if (!ids.has(id)) infoByAccount.delete(id);
@@ -987,6 +1219,8 @@ function renderAccounts(nextProfiles) {
   for (const id of dashboardWorldBossRequestByAccount.keys()) if (!ids.has(id)) dashboardWorldBossRequestByAccount.delete(id);
   for (const id of dashboardWorldBossInFlight) if (!ids.has(id)) dashboardWorldBossInFlight.delete(id);
   for (const id of dashboardWorldBossErrorByAccount.keys()) if (!ids.has(id)) dashboardWorldBossErrorByAccount.delete(id);
+  for (const map of [dashboardPkDesiredByAccount, dashboardPkErrorByAccount]) for (const id of map.keys()) if (!ids.has(id)) map.delete(id);
+  for (const id of dashboardPkInFlight) if (!ids.has(id)) dashboardPkInFlight.delete(id);
   if (!ids.has(activeAccountId)) activeAccountId = profiles[0]?.id || null;
   accountCount.textContent = `${profiles.length} บัญชี`;
   renderTabs();
@@ -1011,6 +1245,7 @@ function setAccountState(message) {
   if (message.sequence < (stateByAccount.get(message.accountId)?.sequence || 0)) return;
   const labels = {
     loading: 'กำลังโหลด',
+    offline: 'ออฟไลน์ · กดแท็บเพื่อเข้าเกม',
     'page-loaded': 'เอกสารโหลดแล้ว · สถานะเกมยังไม่ยืนยัน',
     auth: 'กำลัง login',
     error: `ผิดพลาด: ${message.error || 'ไม่ทราบสาเหตุ'}`,
@@ -1124,6 +1359,10 @@ if (!api) {
   document.getElementById('inventory-close').addEventListener('click', closeInventory);
   document.getElementById('sell-open').addEventListener('click', () => { closeInventory(); void openSell(); });
   document.getElementById('sell-close').addEventListener('click', closeSell);
+  document.getElementById('stats-open-dashboard').addEventListener('click', () => { void openStats(); });
+  document.getElementById('stats-close').addEventListener('click', closeStats);
+  document.getElementById('stats-refresh').addEventListener('click', () => { void statsView.refresh(); });
+  statsDialog.addEventListener('cancel', () => { window.clearInterval(statsRefreshTimer); statsRefreshTimer = null; api.setRendererOverlay(false); requestLayout(); });
   sellDialog.addEventListener('cancel', () => { api.setRendererOverlay(false); requestLayout(); });
   document.getElementById('inventory-sync').addEventListener('click', () => { void syncInventory(); });
   inventoryDialog.addEventListener('cancel', () => { api.setRendererOverlay(false); requestLayout(); });
@@ -1170,6 +1409,8 @@ if (!api) {
   api.on('accounts:dashboard', setDashboard);
   api.on('accounts:dashboard-maintenance', setDashboardMaintenance);
   api.on('accounts:layout-request', requestLayout);
+  api.on('accounts:party-sync', setPartySyncState);
+  void api.getPartySync?.().then((state) => { if (state?.success) setPartySyncState(state); });
   api.on('accounts:farm-shortcut', async ({ accountId, action, presetId } = {}) => {
     if (!accountId || accountId !== activeAccountId || !['previousChannel', 'nextChannel', 'toggleDash', 'openCharacter', 'toggleCanvas', 'commandPreset', 'savePoint', 'toggleScreenSaver'].includes(action)) return;
     if (action === 'commandPreset') {

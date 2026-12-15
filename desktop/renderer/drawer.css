@@ -91,3 +91,31 @@ button.primary { border-color: #347bd8; background: #2468c4; color: #fff; }
 .drawer-tabs { display: flex; flex: none; flex-direction: column; gap: 5px; width: 50px; padding: 10px 4px; border-left: 1px solid #334357; background: #111a25; }
 .drawer-tabs button { min-height: 50px; padding: 5px 2px; font-size: 10px; }
 .drawer-tabs button[aria-expanded="true"] { border-color: #347bd8; background: #2468c4; color: #fff; }
+
+.pk-nearby-title { margin: 10px 0 4px; color: #c9d7e6; font-size: 12px; font-weight: 600; }
+.pk-foe-row .pk-foe-name { font-weight: 600; }
+.pk-foe-row .pk-foe-job { flex: none; color: #8fa3ba; }
+.pk-foe-row .pk-foe-watched { flex: none; color: #ffb4a8; }
+.pk-foe-state { flex: none; padding: 2px 7px; border-radius: 999px; font-size: 10px; font-weight: 600; }
+.pk-foe-state.safe { background: #123d24; color: #6fe39a; border: 1px solid #2c8a52; }
+.pk-foe-state.pk { background: #4a1216; color: #ff8a8a; border: 1px solid #b3343c; }
+
+.farm-group { margin: 10px 0 12px; border: 1px solid #35506b; border-radius: 10px; background: #0b131b; overflow: hidden; }
+.farm-group > summary { display: flex; align-items: center; gap: 8px; padding: 10px 12px; cursor: pointer; list-style: none; color: #e5edf7; font-size: 13px; font-weight: 600; background: #111d29; user-select: none; }
+.farm-group > summary::-webkit-details-marker { display: none; }
+.farm-group > summary::before { content: '▸'; color: #9cc4ff; transition: transform 0.15s ease; }
+.farm-group[open] > summary::before { transform: rotate(90deg); }
+.farm-group[open] > summary { border-bottom: 1px solid #263443; }
+.farm-group-body { padding: 4px 12px 10px; }
+.farm-group-body .drawer-state:last-of-type { margin-bottom: 6px; }
+.farm-status-card { display: grid; gap: 6px; padding: 10px 12px; }
+.farm-status-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.farm-status-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: #5b6b7d; }
+.farm-status-row.good .farm-status-dot { background: #4fd17f; box-shadow: 0 0 6px #4fd17f88; }
+.farm-status-row.wait .farm-status-dot { background: #f2c14e; }
+.farm-status-row.bad .farm-status-dot { background: #ff6b6b; }
+.farm-status-label { flex: none; min-width: 84px; color: #8fa3ba; font-size: 11px; }
+.farm-status-value { flex: 1; min-width: 0; color: #e5edf7; font-size: 12px; overflow-wrap: anywhere; }
+.farm-status-row.off .farm-status-value { color: #7d8ea3; }
+.farm-status-row.bad .farm-status-value { color: #ffb0b0; }
+.farm-status-note { margin: -2px 0 2px 16px; color: #f2c99a; font-size: 11px; }

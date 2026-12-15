@@ -1,4 +1,4 @@
-function createDashboardGameAccess({ waitForMaintenance, readState, unlock, restore, isWantedSave, onStatus = () => {}, sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), now = Date.now, timeoutMs = 12_000 }) {
+function createDashboardGameAccess({ waitForMaintenance, readState, unlock, restore, isWantedSave, onStatus = () => {}, sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), now = Date.now, timeoutMs = 12_000, maxUnlockAttempts = 4, retryUnlockAfterMs = 2_300 }) {
   const leases = new Map();
   const publish = (accountId, phase, error = '', evidence = null) => onStatus({ accountId, phase, error, evidence });
 
@@ -11,8 +11,12 @@ function createDashboardGameAccess({ waitForMaintenance, readState, unlock, rest
     const initialEvidence = state.state?.diagnostics || null;
     if (state.state.screenSaver === true) {
       publish(accountId, 'unlocking');
-      const response = await unlock(accountId);
+      // A swipe can stop short (slider still bouncing from a key event, view resized mid-drag,
+      // another drag racing it). Re-swipe while Save Mode stays on instead of failing the tab.
+      let unlockAttempts = 1;
+      let response = await unlock(accountId, { attempt: unlockAttempts });
       if (!response?.success) throw new Error(response?.reason || 'save-mode-unlock-failed');
+      let lastUnlockAt = now();
       const deadline = now() + timeoutMs;
       let saverTurnedOff = false;
       let saverOffWasStable = false;
@@ -36,7 +40,17 @@ function createDashboardGameAccess({ waitForMaintenance, readState, unlock, rest
             return;
           }
           publish(accountId, 'waiting-for-game-readiness', '', lastEvidence);
-        } else { consecutiveReadyReads = 0; consecutiveSaverOffReads = 0; }
+        } else {
+          consecutiveReadyReads = 0; consecutiveSaverOffReads = 0;
+          if (state?.success && state.state?.screenSaver === true && !saverTurnedOff
+            && unlockAttempts < maxUnlockAttempts && now() - lastUnlockAt >= retryUnlockAfterMs) {
+            unlockAttempts += 1;
+            publish(accountId, 'unlocking', '', { unlockAttempt: unlockAttempts });
+            response = await unlock(accountId, { attempt: unlockAttempts });
+            lastUnlockAt = now();
+            if (!response?.success && unlockAttempts >= maxUnlockAttempts) throw new Error(response?.reason || 'save-mode-unlock-failed');
+          }
+        }
         await sleep(100);
       }
       const failure = new Error(!lastStateReadSucceeded ? 'game-readiness-unconfirmed'

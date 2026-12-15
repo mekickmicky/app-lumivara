@@ -707,3 +707,52 @@ test('Farm range defers during a source-identifiable world boss and rejects miss
   const invalid = await bridge.handle({ requestId: 'range-invalid', action: 'farmSetRange', rangeEnabled: true, rangeRadius: 305 });
   assert.equal(invalid.reason, 'farm-range-radius-invalid');
 });
+
+test('Auto buff items reads #status-bar chips and sends use packets only for missing buffs', () => {
+  const chip = (src, alt, expired = false) => ({
+    classList: { contains: (name) => name === 'expired' && expired },
+    querySelector: () => ({ getAttribute: (name) => ({ src, alt })[name] ?? null }),
+  });
+  let chips = [chip('/items/divine_scroll.webp', 'Divine Scroll'), chip('/items/berserk_potion.webp', 'เร่งความเร็ว', true)];
+  const statusBar = { querySelectorAll: (selector) => (selector === '.status-chip' ? chips : []) };
+  const hp = { textContent: '1,000 / 2,000' };
+  const name = { textContent: 'Hero' };
+  const document = { querySelector: () => null, querySelectorAll: () => [],
+    getElementById: (id) => ({ 'status-bar': statusBar, 'mm-val-hp': hp, 'mm-player-name': name })[id] || null };
+  const { window } = pageContext('lumivaraonline.com', document);
+  const packets = [];
+  window[Symbol.for('lumivara.controller.sendPacket')] = (payload) => { packets.push(payload); return true; };
+  const bridge = window[Symbol.for('app-lumivara.pageBridge')];
+  const first = bridge.handle({ requestId: 'buff-1', action: 'farmAutoBuffItems', items: ['divine_scroll', 'berserk_potion', 'unknown_item'] });
+  assert.equal(first.success, true);
+  assert.deepEqual([...first.used], ['berserk_potion']);
+  assert.deepEqual(JSON.parse(JSON.stringify(packets)), [{ type: 'use', item: 'berserk_potion' }]);
+  chips = [chip('/items/divine_scroll.webp', 'Divine Scroll'), chip('/items/berserk_potion.webp', 'เร่งความเร็ว')];
+  const second = bridge.handle({ requestId: 'buff-2', action: 'farmAutoBuffItems', items: ['divine_scroll', 'berserk_potion'] });
+  assert.equal(second.reason, 'buffs-active');
+  assert.equal(packets.length, 1);
+  hp.textContent = '0 / 2,000';
+  const dead = bridge.handle({ requestId: 'buff-3', action: 'farmAutoBuffItems', items: ['divine_scroll'] });
+  assert.notEqual(dead.reason, 'buff-items-used');
+  assert.equal(packets.length, 1);
+});
+
+test('nearby player cache learns job from full player rows and PK flag from outlaw status', () => {
+  const { window } = pageContext();
+  const listeners = [];
+  const Base = Object.getPrototypeOf(window.WebSocket);
+  Base.prototype.addEventListener = (type, listener) => { if (type === 'message') listeners.push(listener); };
+  new window.WebSocket('wss://lumivaraonline.com/api/ws');
+  const feed = (packet) => listeners.forEach((listener) => listener({ data: JSON.stringify(packet) }));
+  feed({ type: 'snapshot', players: [{ id: 'google:1', name: 'Sayor', classId: 'merchant', level: 112, n: 1, statuses: [{ id: 'overthrust', until: Date.now() + 9000 }] }] });
+  const info = window[Symbol.for('lumivara.controller.playerInfo')];
+  const record = info.byId.get('google:1');
+  assert.equal(record.classId, 'merchant');
+  assert.equal(info.byName.get('sayor'), record);
+  assert.equal(record.pkUntil > Date.now(), false);
+  feed({ type: 'snapshot', players: [{ n: 1, statuses: [{ id: 'outlaw', until: Date.now() + 36000 }] }] });
+  assert.equal(record.pkUntil > Date.now(), true);
+  feed({ type: 'snapshot', players: [{ id: 'google:2', name: 'Other', classId: 'mage', n: 1 }] });
+  assert.equal(info.byId.get('google:2').classId, 'mage');
+  assert.equal(info.byId.get('google:2').pkUntil, 0);
+});

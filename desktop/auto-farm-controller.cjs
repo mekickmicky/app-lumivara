@@ -1,9 +1,15 @@
 const { randomUUID } = require('node:crypto');
 
+// On the farm map, stop waiting for the game's own Auto movement after this long without progress
+// (character standing at the warp) or this long in total (Auto fighting away from the farm spot).
+const ON_FARM_MAP_IDLE_MS = 2500;
+const ON_FARM_MAP_NATIVE_MAX_MS = 15_000;
+
 function createAutoFarmController({ request, report = () => {}, onTraveling = async () => {}, now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout }) {
   let generation = 0; let enabled = false; let stopping = false; let phase = 'OFF'; let error = ''; let timer = null; let running = false;
   let point = null; let config = {}; let deadHandled = false; let reviveWaitSince = 0; let lifeUnknownSince = 0; let retries = 0; let mapTravelRequested = ''; let mapTravelStartedAt = 0; let travelAttempts = 0; let lastProgress = null; let missingLocationSince = 0; let nextPollDelay = 1000;
   let exactFarmCellArrival = false;
+  let awayOnFarmMapSince = 0;
   let readyMapKey = '';
   let nativeReviveManaged = false; let nativeMovementSince = null; let nativeMovementProgressAt = null; let nativeMovementLast = null; let nativeObserveUntil = 0;
   const mapMatchesPoint = (value) => {
@@ -126,7 +132,22 @@ function createAutoFarmController({ request, report = () => {}, onTraveling = as
         nextPollDelay = 1000;
         return;
       }
-      const nativeMovement = current.auto === 'true' && current.sceneMovementActive === true
+      // Already on the farm map but away from the farm spot (e.g. standing or fighting at the warp): give the
+      // game's own Auto movement a short grace period only, then walk to the farm coordinates ourselves.
+      // Near the spot nothing changes, so normal Auto farming around the spot is left alone.
+      const onFarmMap = coordsValid && [current.mapKey, current.location?.mapKey, current.location?.mapName].some(mapMatchesPoint);
+      const nearFarmPoint = onFarmMap
+        && Math.abs(Number(current.x) - Number(point.x)) <= Number(config.arrivalTolerance ?? 3)
+        && Math.abs(Number(current.y) - Number(point.y)) <= Number(config.arrivalTolerance ?? 3);
+      if (!onFarmMap || nearFarmPoint) awayOnFarmMapSince = 0;
+      else if (!awayOnFarmMapSince) awayOnFarmMapSince = now();
+      const takeOverNativeMovement = () => onFarmMap && !nearFarmPoint && nativeMovementSince !== null
+        && (now() - nativeMovementProgressAt >= ON_FARM_MAP_IDLE_MS || now() - awayOnFarmMapSince >= ON_FARM_MAP_NATIVE_MAX_MS);
+      // While the app itself is driving the trip back (not the game's own death return), Auto being on is
+      // leftover (e.g. the game resumes Auto after a town trip/warp). Do not hand control back to it on
+      // arrival; go straight to the farm coordinates in this same tick.
+      const appDrivenTrip = traveling && !deadHandled && !nativeReviveManaged && !(nativeObserveUntil && now() < nativeObserveUntil);
+      const nativeMovement = !appDrivenTrip && current.auto === 'true' && current.sceneMovementActive === true
         && current.sceneMovementStalled !== true && current.appMovementActive !== true;
       if (nativeMovement) {
         const position = { map: current.sceneMapKey || current.mapKey || '', x: current.sceneX, y: current.sceneY };
@@ -136,14 +157,16 @@ function createAutoFarmController({ request, report = () => {}, onTraveling = as
           && Math.hypot(position.x - nativeMovementLast.x, position.y - nativeMovementLast.y) >= 1) {
           nativeMovementLast = position; nativeMovementProgressAt = now();
         }
-        nextPollDelay = 350;
-        await setTraveling(false, token);
-        if (!active(token)) return;
-        lastProgress = null; travelAttempts = 0;
-        emit('WAITING_FOR_GAME_RETURN', 'game-auto-movement-in-progress');
-        return;
+        if (!takeOverNativeMovement()) {
+          nextPollDelay = 350;
+          await setTraveling(false, token);
+          if (!active(token)) return;
+          lastProgress = null; travelAttempts = 0;
+          emit('WAITING_FOR_GAME_RETURN', 'game-auto-movement-in-progress');
+          return;
+        }
       }
-      const nativeCoordinateProgress = current.auto === 'true' && current.sceneMovementActive !== true
+      const nativeCoordinateProgress = !appDrivenTrip && current.auto === 'true' && current.sceneMovementActive !== true
         && current.sceneMovementStalled !== true && current.appMovementActive !== true
         && Number.isFinite(current.sceneX) && Number.isFinite(current.sceneY);
       if (nativeCoordinateProgress) {
@@ -152,7 +175,7 @@ function createAutoFarmController({ request, report = () => {}, onTraveling = as
         else if (position.map !== nativeMovementLast?.map || Math.hypot(position.x - nativeMovementLast.x, position.y - nativeMovementLast.y) >= 1) {
           nativeMovementLast = position; nativeMovementProgressAt = now();
         }
-        if (now() - nativeMovementSince < 3000 || now() - nativeMovementProgressAt < 10_000) {
+        if ((now() - nativeMovementSince < 3000 || now() - nativeMovementProgressAt < 10_000) && !takeOverNativeMovement()) {
           await setTraveling(false, token);
           if (!active(token)) return;
           lastProgress = null; travelAttempts = 0; nextPollDelay = 350;
@@ -254,7 +277,8 @@ function createAutoFarmController({ request, report = () => {}, onTraveling = as
       await setTraveling(true, token);
       if (!active(token)) return;
       if (!mapMatches || !coordsValid) await releaseMovement(token, current.walkKeysHeld);
-      if (current.lock !== 'false') await setControl('lock', false, token);
+      // Only switch Lock off when it is actually on; an unreadable Lock right after a warp must not stall the walk.
+      if (current.lock === 'true') await setControl('lock', false, token);
       if (!mapMatches) {
         exactFarmCellArrival = false;
         nextPollDelay = 200;
@@ -319,7 +343,7 @@ function createAutoFarmController({ request, report = () => {}, onTraveling = as
     if (!farmPoint) return { success: false, reason: 'farm-point-not-saved' };
     if (stopping) return { success: false, reason: 'auto-farm-stopping' };
     if (enabled) return { success: true, reason: 'already-running' };
-    generation += 1; enabled = true; point = { ...farmPoint }; config = { ...farmConfig }; deadHandled = false; nativeReviveManaged = false; nativeMovementSince = null; nativeObserveUntil = 0; retries = 0; mapTravelRequested = ''; mapTravelStartedAt = 0; travelAttempts = 0; lastProgress = null; missingLocationSince = 0; nextPollDelay = 1000; exactFarmCellArrival = false; readyMapKey = '';
+    generation += 1; enabled = true; point = { ...farmPoint }; config = { ...farmConfig }; deadHandled = false; nativeReviveManaged = false; nativeMovementSince = null; nativeObserveUntil = 0; retries = 0; mapTravelRequested = ''; mapTravelStartedAt = 0; travelAttempts = 0; lastProgress = null; missingLocationSince = 0; nextPollDelay = 1000; exactFarmCellArrival = false; readyMapKey = ''; awayOnFarmMapSince = 0;
     const token = generation; emit('STARTING'); void tick(token).finally(() => schedule(token));
     return { success: true, reason: 'auto-farm-started' };
   };

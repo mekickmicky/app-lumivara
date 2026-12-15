@@ -21,8 +21,9 @@
             <img id="farm-minimap-preview" alt="แผนที่ย่อในเกม คลิกเพื่อเดิน" role="button" tabindex="0" hidden />
             <p id="farm-minimap-status" class="farm-minimap-status" role="status">เปิดหน้าเกมเพื่อแสดงแผนที่</p>
           </div>
-          <details id="farm-point-details" open>
+          <details id="farm-point-details" class="farm-group" open>
           <summary>จุดฟาร์มของบัญชีนี้</summary>
+          <div class="farm-group-body">
           <form id="farm-point-form">
             <label class="field-label" for="farm-point-map">Map</label>
             <select id="farm-point-map" required><option value="">เลือก Map ฟาร์ม</option></select>
@@ -39,11 +40,15 @@
           <p id="farm-point-message" class="action-status" role="status" hidden></p>
           <div class="option-row"><label for="farm-range-enabled">จำกัดพื้นที่</label><label class="switch"><input id="farm-range-enabled" type="checkbox" /><span class="switch-track"></span></label></div>
           <div class="option-row"><label for="farm-range-radius">รัศมี</label><div class="number-with-unit"><input id="farm-range-radius" type="number" min="50" max="2000" step="10" value="300" /><span>px</span></div></div>
+          </div>
           </details>
-          <div id="auto-farm-state" class="drawer-state">สถานะ: ปิด</div>
+          <div id="auto-farm-state" class="drawer-state farm-status-card" aria-live="polite">สถานะ: ปิด</div>
           <div class="option-row"><label for="toggle-auto-farm">กลับจุดฟาร์ม</label><label class="switch"><input id="toggle-auto-farm" type="checkbox" /><span class="switch-track"></span></label></div>
           <div id="world-boss-state" class="drawer-state">World Boss: ปิด</div>
           <div class="option-row"><label for="toggle-world-boss">World Boss อัตโนมัติ</label><label class="switch"><input id="toggle-world-boss" type="checkbox" /><span class="switch-track"></span></label></div>
+          <label class="field-label" for="world-boss-class">อาชีพตอนเข้าบอส</label><select id="world-boss-class"><option value="">ไม่เปลี่ยนอาชีพ</option></select>
+          <label class="field-label" for="world-boss-return-class">อาชีพหลังออกจากบอส</label><select id="world-boss-return-class"><option value="">อาชีพเดิมก่อนเข้าบอส</option></select>
+          <p class="drawer-state">หลังออกจากห้องบอส จะเดินกลับ Preset จุดฟาร์มที่เลือกไว้บน Dashboard ล่าสุด</p>
           <div class="option-row"><label for="farm-dash-enabled">Auto Dash</label><label class="switch"><input id="farm-dash-enabled" type="checkbox" /><span class="switch-track"></span></label></div>
           <div class="option-row"><label for="farm-canvas-disabled">ปิด Canvas render</label><label class="switch"><input id="farm-canvas-disabled" type="checkbox" /><span class="switch-track"></span></label></div>
           <div class="subsection-heading"><h3>Preset จุดฟาร์ม</h3></div>
@@ -100,8 +105,11 @@
           <div class="option-row"><label for="pk-enabled">สลับอาชีพอัตโนมัติ</label><label class="switch"><input id="pk-enabled" type="checkbox" /><span class="switch-track"></span></label></div>
           <label class="field-label" for="pk-threat-class">อาชีพเมื่อพบผู้เล่นที่เฝ้าดู</label><select id="pk-threat-class"></select>
           <label class="field-label" for="pk-safe-class">อาชีพเมื่อพื้นที่ปลอดภัย</label><select id="pk-safe-class"></select>
+          <div class="option-row"><label for="pk-use-divine-scroll">ใช้ Divine Scroll เมื่อคนในรายชื่อ PK มาใกล้</label><label class="switch"><input id="pk-use-divine-scroll" type="checkbox" /><span class="switch-track"></span></label></div>
+          <div class="option-row"><label for="pk-use-berserk">ใช้ Berserk (ยาเร่ง) เมื่อคนในรายชื่อ PK มาใกล้</label><label class="switch"><input id="pk-use-berserk" type="checkbox" /><span class="switch-track"></span></label></div>
           <p id="pk-status" class="drawer-state">รออ่านสถานะ PK</p>
           <div id="pk-diagnostics" class="drawer-state" aria-live="polite">สถานะเซฟโหมด/รายชื่อ: รอข้อมูล</div>
+          <h3 class="pk-nearby-title">คนใกล้เคียง</h3>
           <div id="pk-nearby-list" class="preset-list"><p class="empty-state">ยังไม่มีตัวอย่างจากแผงศัตรู</p></div>
         </section>
         <section class="drawer-panel" data-function-panel="pk-list" hidden>

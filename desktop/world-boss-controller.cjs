@@ -13,7 +13,7 @@ function normalizeWorldBossQuota(mine) {
   return { count, limit, remaining: Math.max(0, limit - Math.min(count, limit)) };
 }
 
-function createWorldBossController({ request, report = () => {}, log = () => {}, prepare = async () => null, restore = async () => {}, initialState = {}, now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout }) {
+function createWorldBossController({ request, report = () => {}, log = () => {}, configureInRoom = async () => {}, restoreInRoom = async () => {}, prepare = async () => null, restore = async () => {}, initialState = {}, now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout }) {
   let enabled = initialState.enabled === true;
   let disposed = false;
   let generation = 0;
@@ -111,10 +111,13 @@ function createWorldBossController({ request, report = () => {}, log = () => {},
       if (eventKey && eventKey === completedEventKey) { publish('WAITING_FOR_NEXT_EVENT'); return; }
       if (!eventKey && completedEventKey === 'latch:completed') { publish('WAITING_FOR_NEXT_EVENT'); return; }
       if (state.exitCapability !== true) { publish('WAITING_FOR_EXIT_CONTROL', 'world-boss-exit-control-unverified'); return; }
-      if (state.sceneReady !== true || state.room === true) {
+      // Only the boss room itself blocks here. An unreadable scene (e.g. Save Mode) is fine: prepare()
+      // unlocks Save Mode first and the bridge re-checks the scene before clicking enter.
+      if (state.room === true) {
         publish('WAITING_FOR_FARM_POINT', 'world-boss-origin-not-confirmed');
         return;
       }
+      if (state.sceneReady !== true) log('scene not readable (save mode?) · continuing to prepare');
 
       publish('PREPARING');
       const prepared = await prepare(event);
@@ -136,8 +139,7 @@ function createWorldBossController({ request, report = () => {}, log = () => {},
       }
       qualifyingSince = 0;
       qualifyingLastReadAt = 0;
-      publish('CONFIGURING');
-      await action('worldBossSetRange', token, { rangeEnabled: false, rangeRadius: transaction.rangeRadius });
+      // Enter first; range and job are changed inside the boss room (see advanceTransaction).
       publish('ENTERING');
       transaction.entryRequestedAt = now();
       transaction.entryAttempts = 1;
@@ -159,6 +161,16 @@ function createWorldBossController({ request, report = () => {}, log = () => {},
     }
   };
 
+  // Put the farm range and job back while still inside the boss room, once, right before leaving.
+  const exitRoom = async (token) => {
+    if (transaction && transaction.roomSettingsRestored !== true) {
+      transaction.roomSettingsRestored = true;
+      const range = await call('worldBossSetRange', { rangeEnabled: transaction.rangeEnabled === true, rangeRadius: transaction.rangeRadius || 300 }, token);
+      if (!range?.success) log(`range restore in room failed: ${range?.reason || 'unknown'}`);
+      try { await restoreInRoom(transaction); } catch (failure) { log(`restore in room failed: ${failure?.message || failure}`); }
+    }
+    return action('worldBossExit', token, {});
+  };
   const advanceTransaction = async (state, token) => {
     const inRoom = state.room === true;
     if (!state.success || state.localReadAvailable === false || state.sceneReady !== true || !state.statusAvailable || !state.quotaAvailable) {
@@ -171,7 +183,7 @@ function createWorldBossController({ request, report = () => {}, log = () => {},
     }
     if (transaction.stage === 'EXITING') {
       if (inRoom) {
-        const exited = await action('worldBossExit', token, {});
+        const exited = await exitRoom(token);
         if (exited.room === true || exited.exited !== true) {
           publish('WAITING_FOR_EXIT', exited.reason || 'world-boss-exit-unconfirmed');
           return;
@@ -193,7 +205,7 @@ function createWorldBossController({ request, report = () => {}, log = () => {},
         qualifyingLastReadAt = 0;
         transaction.stage = 'EXITING';
         publish('EXITING');
-        const exited = await action('worldBossExit', token, {});
+        const exited = await exitRoom(token);
         if (exited.room === true || exited.exited !== true) {
           publish('WAITING_FOR_EXIT', exited.reason || 'world-boss-exit-unconfirmed');
           return;
@@ -207,7 +219,7 @@ function createWorldBossController({ request, report = () => {}, log = () => {},
         qualifyingLastReadAt = 0;
         transaction.stage = 'EXITING';
         publish('EXITING', 'world-boss-stop-requested');
-        const exited = await action('worldBossExit', token, {});
+        const exited = await exitRoom(token);
         if (exited.room === true || exited.exited !== true) {
           publish('WAITING_FOR_EXIT', exited.reason || 'world-boss-exit-unconfirmed');
           return;
@@ -230,6 +242,12 @@ function createWorldBossController({ request, report = () => {}, log = () => {},
       reviveRequested = false;
       if (transaction.stage === 'ENTRY') {
         transaction.stage = 'FIGHTING';
+      }
+      if (transaction.roomConfigured !== true) {
+        transaction.roomConfigured = true;
+        publish('CONFIGURING');
+        try { await configureInRoom(transaction); } catch (failure) { log(`configure in room failed: ${failure?.message || failure}`); }
+        if (!live(token)) return;
       }
       // Reassert combat policy after a revive or UI interruption.
       await action('worldBossEnsureAuto', token, {});
@@ -265,7 +283,7 @@ function createWorldBossController({ request, report = () => {}, log = () => {},
         qualifyingLastReadAt = 0;
         transaction.stage = 'EXITING';
         publish('EXITING');
-        const exited = await action('worldBossExit', token, {});
+        const exited = await exitRoom(token);
         if (exited.room === true || exited.exited !== true) {
           publish('WAITING_FOR_EXIT', exited.reason || 'world-boss-exit-unconfirmed');
           return;
@@ -290,7 +308,7 @@ function createWorldBossController({ request, report = () => {}, log = () => {},
       }
       transaction.stage = 'EXITING';
       publish('EXITING');
-      const exited = await action('worldBossExit', token, {});
+      const exited = await exitRoom(token);
       if (exited.room === true || exited.exited !== true) {
         publish('WAITING_FOR_EXIT', exited.reason || 'world-boss-exit-unconfirmed');
         return;

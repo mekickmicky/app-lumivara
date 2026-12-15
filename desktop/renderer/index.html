@@ -19,7 +19,29 @@
           <span id="account-count" class="account-count">0 บัญชี</span>
         </div>
 
-        <div class="tabs-heading">บัญชีทั้งหมด</div>
+        <div class="sidebar-mode" role="tablist" aria-label="มุมมองรายการบัญชี">
+          <button id="sidebar-mode-accounts" class="sidebar-mode-button" type="button" role="tab" aria-selected="true">บัญชี</button>
+          <button id="sidebar-mode-party" class="sidebar-mode-button" type="button" role="tab" aria-selected="false">ปาร์ตี้ sync</button>
+        </div>
+        <div id="party-sync-bar" class="party-sync-bar" hidden>
+          <div class="party-sync-controls">
+            <button id="party-sync-toggle" class="party-sync-toggle" type="button">เริ่ม Sync</button>
+            <select id="party-sync-add" class="party-sync-add" aria-label="เพิ่มบัญชีเข้าปาร์ตี้ sync"></select>
+          </div>
+          <p id="party-sync-status" class="party-sync-status" role="status"></p>
+          <div class="dungeon-setup">
+            <label class="dungeon-setup-amount">ใบดัน <input id="dungeon-ticket-amount" type="number" min="1" max="999" step="1" value="1" inputmode="numeric" /></label>
+            <button id="dungeon-prepare" class="dungeon-setup-button" type="button" title="ทุกตัวใน list: เปิดตีทุกอย่าง, ดึงใบดันจากคลัง, ปิดจำกัดระยะตี">เตรียมเข้าดัน</button>
+            <button id="dungeon-restore" class="dungeon-setup-button secondary" type="button" title="ทุกตัวใน list: ปิดตีทุกอย่าง, เปิดจำกัดระยะตี">คืนค่า</button>
+          </div>
+          <div id="dungeon-setup-status" class="party-sync-status" role="status"></div>
+          <label class="lantern-toggle"><input id="lantern-boons-enabled" type="checkbox" /> เลือกพรตะเกียงอัตโนมัติ (The Last Lantern)</label>
+          <div id="lantern-boons-status" class="party-sync-status" role="status"></div>
+          <div class="dungeon-setup">
+            <button id="packet-capture-toggle" class="dungeon-setup-button" type="button" title="ดัก packet ขาออกของแท็บเกมที่เปิดอยู่ (หรือตัว 👑) แล้วบันทึกเป็นไฟล์ JSON">เริ่มดัก packet</button>
+          </div>
+          <div id="packet-capture-status" class="party-sync-status" role="status"></div>
+        </div>
         <div class="account-nav-frame">
           <nav id="account-tabs" class="account-tabs" aria-label="เลือกบัญชี"></nav>
         </div>
@@ -33,7 +55,7 @@
         <section id="dashboard-panel" class="dashboard-panel" aria-label="ภาพรวมทุกบัญชี">
           <header class="dashboard-header">
             <div id="dashboard-totals" class="dashboard-totals"></div>
-            <div class="panel-actions"><button id="inventory-open-dashboard" class="icon-action text-action" type="button" aria-label="ดูของทั้งหมด" title="ดูของทั้งหมด">คลังของ</button><button id="dashboard-farm-meter-reset-all" class="icon-action text-action" type="button">รีเซ็ตวัดการฟาร์มทั้งหมด</button><button id="pk-list-open-dashboard" class="icon-action text-action" type="button" aria-label="รายชื่อ PK ร่วมกัน" title="รายชื่อ PK">รายชื่อ PK</button><button id="telegram-settings-open-dashboard" class="icon-action text-action" type="button" aria-label="ตั้งค่าการแจ้งเตือน Telegram" title="ตั้งค่าการแจ้งเตือน Telegram">Telegram</button><button id="farm-shortcuts-open-dashboard" class="icon-action text-action" type="button" aria-label="ตั้งค่าคีย์ลัด" title="ตั้งค่าคีย์ลัด">คีย์ลัด</button><button id="trim-memory-dashboard" class="icon-action text-action" type="button" aria-label="ลด RAM ของทุกบัญชีโดยไม่โหลดเกมใหม่" title="ลด RAM ของทุกบัญชีโดยไม่โหลดเกมใหม่">ลด RAM</button><select id="trim-memory-auto" class="memory-auto-select" aria-label="ลด RAM อัตโนมัติ" title="ลด RAM อัตโนมัติ"><option value="0">ลด RAM อัตโนมัติ: ปิด</option><option value="15">ทุก 15 นาที</option><option value="30">ทุก 30 นาที</option><option value="60">ทุก 60 นาที</option></select><button id="check-update-dashboard" class="icon-action text-action" type="button" aria-label="ตรวจสอบอัปเดต" title="ตรวจสอบอัปเดต">อัปเดต</button></div>
+            <div class="panel-actions"><button id="stats-open-dashboard" class="icon-action text-action" type="button" aria-label="สถิติ" title="สถิติ RAM, Silver, PK และ Activity">สถิติ</button><button id="inventory-open-dashboard" class="icon-action text-action" type="button" aria-label="ดูของทั้งหมด" title="ดูของทั้งหมด">คลังของ</button><button id="dashboard-farm-meter-reset-all" class="icon-action text-action" type="button">รีเซ็ตวัดการฟาร์มทั้งหมด</button><button id="pk-list-open-dashboard" class="icon-action text-action" type="button" aria-label="รายชื่อ PK ร่วมกัน" title="รายชื่อ PK">รายชื่อ PK</button><button id="telegram-settings-open-dashboard" class="icon-action text-action" type="button" aria-label="ตั้งค่าการแจ้งเตือน Telegram" title="ตั้งค่าการแจ้งเตือน Telegram">Telegram</button><button id="farm-shortcuts-open-dashboard" class="icon-action text-action" type="button" aria-label="ตั้งค่าคีย์ลัด" title="ตั้งค่าคีย์ลัด">คีย์ลัด</button><button id="trim-memory-dashboard" class="icon-action text-action" type="button" aria-label="ลด RAM ของทุกบัญชีโดยไม่โหลดเกมใหม่" title="ลด RAM ของทุกบัญชีโดยไม่โหลดเกมใหม่">ลด RAM</button><select id="trim-memory-auto" class="memory-auto-select" aria-label="ลด RAM อัตโนมัติ" title="ลด RAM อัตโนมัติ"><option value="0">ลด RAM อัตโนมัติ: ปิด</option><option value="15">ทุก 15 นาที</option><option value="30">ทุก 30 นาที</option><option value="60">ทุก 60 นาที</option></select><button id="check-update-dashboard" class="icon-action text-action" type="button" aria-label="ตรวจสอบอัปเดต" title="ตรวจสอบอัปเดต">อัปเดต</button></div>
           </header>
           <div id="dashboard-accounts" class="dashboard-accounts"></div>
         </section>
@@ -111,6 +133,11 @@
       <p id="sell-status" class="settings-status" role="status"></p>
       <p id="sell-summary" class="sell-summary" role="status"></p>
       <div id="sell-list" class="sell-list"></div>
+    </dialog>
+    <dialog id="stats-dialog" class="settings-dialog stats-dialog" aria-labelledby="stats-title">
+      <header><div><span class="eyebrow">STATISTICS</span><h2 id="stats-title">สถิติ</h2></div><div class="panel-actions"><button class="icon-action text-action" type="button" data-stats-days="1">วันนี้</button><button class="icon-action text-action" type="button" data-stats-days="7">7 วัน</button><button class="icon-action text-action" type="button" data-stats-days="30">30 วัน</button><button id="stats-refresh" class="icon-action text-action" type="button">รีเฟรช</button><button id="stats-close" class="icon-action" type="button" aria-label="ปิด" title="ปิด">×</button></div></header>
+      <p id="stats-status" class="settings-status" role="status"></p>
+      <div id="stats-body" class="stats-body"></div>
     </dialog>
     <script type="module" src="/renderer.js"></script>
   </body>

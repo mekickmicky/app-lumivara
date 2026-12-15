@@ -97,10 +97,59 @@ export function createAccountTabs(tabs, onSelect, onRemove, onToggleAuto) {
         : `คลิกเพื่อ${desired ? 'ปิด' : 'เปิด'} Auto เกม`;
   }
 
-  function render(nextProfiles, activeAccountId, stateFor, infos) {
+  // Drag a row onto another to move it there (accounts mode). onReorder gets the new id order.
+  let dragId = '';
+  function clearDropMarks() {
+    for (const item of rows.values()) delete item.dataset.drop;
+  }
+  function enableDrag(row, id, onReorder) {
+    row.draggable = true;
+    row.dataset.draggable = 'true';
+    row.addEventListener('dragstart', (event) => {
+      dragId = id;
+      row.dataset.dragging = 'true';
+      event.dataTransfer.effectAllowed = 'move';
+      event.dataTransfer.setData('text/plain', id);
+    });
+    row.addEventListener('dragend', () => { dragId = ''; delete row.dataset.dragging; clearDropMarks(); });
+    row.addEventListener('dragover', (event) => {
+      if (!dragId || dragId === id) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = 'move';
+      const rect = row.getBoundingClientRect();
+      const position = event.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+      if (row.dataset.drop !== position) { clearDropMarks(); row.dataset.drop = position; }
+    });
+    row.addEventListener('dragleave', (event) => {
+      if (!row.contains(event.relatedTarget)) delete row.dataset.drop;
+    });
+    row.addEventListener('drop', (event) => {
+      event.preventDefault();
+      const position = row.dataset.drop;
+      clearDropMarks();
+      const moving = dragId;
+      dragId = '';
+      if (!moving || moving === id || !position) return;
+      const ids = profiles.map((item) => item.id).filter((item) => item !== moving);
+      const at = ids.indexOf(id);
+      ids.splice(position === 'before' ? at : at + 1, 0, moving);
+      onReorder(ids);
+    });
+  }
+
+  // options.mode 'party': the ปาร์ตี้ sync list — rows get a leader (👑) toggle and a "−" that
+  // only takes the account out of the list, instead of the delete-account button.
+  function render(nextProfiles, activeAccountId, stateFor, infos, _buffOverlays, options = {}) {
+    const partyMode = options.mode === 'party';
     profiles = nextProfiles;
     tabs.replaceChildren();
     rows.clear();
+    if (partyMode && !profiles.length) {
+      const empty = document.createElement('p');
+      empty.className = 'party-empty';
+      empty.textContent = 'ยังไม่มีบัญชีใน Sync · เลือกจาก "+ เพิ่มบัญชี" ด้านบน แล้วกด 👑 ที่ตัวที่จะบังคับ';
+      tabs.append(empty);
+    }
     for (const profile of profiles) {
       const state = stateFor(profile.id);
       const displayName = profile.characterName || profile.name;
@@ -169,7 +218,36 @@ export function createAccountTabs(tabs, onSelect, onRemove, onToggleAuto) {
       removeButton.setAttribute('aria-label', `ลบบัญชี ${displayName}`);
       removeButton.title = `ลบบัญชี ${displayName}`;
       removeButton.addEventListener('click', () => onRemove(profile.id));
-      row.append(button, autoButton, removeButton);
+      if (partyMode) {
+        const isLeader = options.leaderId === profile.id;
+        row.dataset.synced = String(Boolean(options.activeIds?.has(profile.id)));
+        const leaderButton = document.createElement('button');
+        leaderButton.type = 'button';
+        leaderButton.className = 'party-leader-toggle';
+        leaderButton.textContent = '👑';
+        leaderButton.setAttribute('aria-pressed', String(isLeader));
+        leaderButton.setAttribute('aria-label', isLeader ? `${displayName} เป็นตัวบังคับหลัก` : `ตั้ง ${displayName} เป็นตัวบังคับหลัก`);
+        leaderButton.title = isLeader ? 'ตัวบังคับหลัก (คลิกเพื่อยกเลิก)' : 'ตั้งเป็นตัวบังคับหลัก';
+        leaderButton.addEventListener('click', (event) => { event.stopPropagation(); options.onSetLeader?.(isLeader ? '' : profile.id); });
+        const minusButton = document.createElement('button');
+        minusButton.type = 'button';
+        minusButton.className = 'party-remove';
+        minusButton.textContent = '−';
+        minusButton.setAttribute('aria-label', `เอา ${displayName} ออกจาก Sync`);
+        minusButton.title = 'เอาออกจาก Sync (ไม่ลบบัญชี)';
+        minusButton.addEventListener('click', (event) => { event.stopPropagation(); options.onRemoveFromParty?.(profile.id); });
+        row.dataset.mode = 'party';
+        const actions = document.createElement('div');
+        actions.className = 'party-row-actions';
+        actions.append(autoButton, leaderButton, minusButton);
+        row.append(button, actions);
+      } else {
+        const actions = document.createElement('div');
+        actions.className = 'account-row-actions';
+        actions.append(autoButton, removeButton);
+        row.append(button, actions);
+        if (options.onReorder) enableDrag(row, profile.id, options.onReorder);
+      }
       tabs.append(row);
       updateInfo(profile.id, infos.get(profile.id));
     }

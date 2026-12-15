@@ -46,9 +46,17 @@ const DASHBOARD_POLL_SCRIPT = `(() => {
   const deathCauseHidden = deathCauseElement ? ([deathCauseElement.querySelector('strong')?.textContent?.trim(), deathCauseElement.querySelector('b')?.textContent?.trim()]
     .filter(Boolean).join(' · ') || (deathCauseElement.textContent || '').replace(/\\s+/g, ' ').trim()) : '';
   const deathKillerHidden = deathCauseElement?.querySelector('strong')?.textContent?.trim() || '';
-  const nearbyFoes = [...document.querySelectorAll('#foe-panel .foe-list .foe-row')].slice(0, 100).map((row) => ({
-    id: row.getAttribute('data-id') || '', name: row.querySelector('.foe-who b')?.textContent?.trim() || ''
-  })).filter((row) => row.id && row.name);
+  const playerInfo = window[Symbol.for('lumivara.controller.playerInfo')] || null;
+  const nearbyFoes = [...document.querySelectorAll('#foe-panel .foe-list .foe-row')].slice(0, 100).map((row) => {
+    const id = row.getAttribute('data-id') || '';
+    const name = row.querySelector('.foe-who b')?.textContent?.trim() || '';
+    const info = playerInfo?.byId?.get(id) || playerInfo?.byName?.get(name.toLocaleLowerCase()) || null;
+    const rowClasses = String(row.className || '');
+    const domPk = /(^|[\s_-])(pk|outlaw|hostile|attacking|aggro|danger)([\s_-]|$)/i.test(rowClasses)
+      || Boolean(row.querySelector('.pk, .outlaw, .foe-pk, [data-pk="true"], [data-pk="1"]'));
+    return { id, name, job: info?.classId || row.getAttribute('data-class') || '',
+      pk: domPk || (Number(info?.pkUntil) || 0) > Date.now() };
+  }).filter((row) => row.id && row.name);
   const foePanel = document.getElementById('foe-panel');
   const foeList = foePanel?.querySelector('.foe-list') || null;
   const foeSignature = JSON.stringify(nearbyFoes);
@@ -144,6 +152,15 @@ const DASHBOARD_POLL_SCRIPT = `(() => {
   try { const url = new URL(pageSocket?.url || ''); socketHost = (url.host + url.pathname).slice(0, 120); } catch { socketHost = ''; }
   const socketRegionMatch = socketHost.match(/(?:^|[^a-z])(sea|ea|eu|na|au)(?:[^a-z]|$)/i);
   const region = regionMatch ? regionMatch[1].toUpperCase() : socketRegionMatch ? socketRegionMatch[1].toUpperCase() : null;
+  // Premium time left: the crown chip in #status-bar (e.g. "20 วัน"); its tooltip may carry hours too.
+  const premiumChip = [...(document.getElementById('status-bar')?.querySelectorAll('.status-chip') || [])].find((chip) => {
+    const img = chip.querySelector('img');
+    const hint = [chip.textContent, chip.getAttribute('title'), chip.getAttribute('data-tip'), chip.getAttribute('aria-label'), chip.className,
+      img?.getAttribute('alt'), img?.getAttribute('src')].filter(Boolean).join(' ');
+    return /premium|พรีเมียม|👑/i.test(hint);
+  }) || null;
+  const premiumTexts = premiumChip ? [premiumChip.textContent, premiumChip.getAttribute('data-tip'), premiumChip.getAttribute('title'), premiumChip.getAttribute('aria-label')]
+    .filter(Boolean).map((value) => String(value).replace(/\s+/g, ' ').trim().slice(0, 160)) : [];
   return { storage: storageCurrent,
     storageMax: storage ? Number(storage[2].replace(/,/g, '')) : null,
     weight: weight ? Number(weight[1]) : null,
@@ -163,8 +180,26 @@ const DASHBOARD_POLL_SCRIPT = `(() => {
     townReviveVisible, reviveHereVisible,
     location: mapName && coords && [x, y].every((value) => Number.isFinite(value) && value >= 0 && value <= 100)
       ? { mapName, mapTip, mapKey: rawMapKey && rawMapKey !== '-' ? rawMapKey : mapName, x, y, channel, channelType } : null,
-    farmMeter, statusDerived, sampledAt: new Date().toISOString() };
+    premiumTexts, farmMeter, statusDerived, sampledAt: new Date().toISOString() };
 })()`;
+
+// Hours of Premium left from the chip texts; the most detailed text wins (chip "20 วัน" vs tooltip "20 วัน 5 ชั่วโมง").
+function parsePremiumRemaining(texts) {
+  let best = null;
+  for (const text of Array.isArray(texts) ? texts : []) {
+    if (typeof text !== 'string') continue;
+    const unit = (pattern) => { const match = text.match(pattern); return match ? Number(match[1]) : null; };
+    let days = unit(/(\d+)\s*(?:วัน|days?\b|d\b)/i);
+    let hours = unit(/(\d+)\s*(?:ชั่วโมง|ชม|hours?\b|hrs?\b|h\b)/i);
+    let minutes = unit(/(\d+)\s*(?:นาที|minutes?\b|mins?\b|m\b)/i);
+    const clock = text.match(/(\d{1,3}):(\d{2})(?::\d{2})?/);
+    if (clock && hours === null && minutes === null) { hours = Number(clock[1]); minutes = Number(clock[2]); }
+    const parts = [days, hours, minutes].filter((value) => value !== null).length;
+    if (!parts || (best && best.parts >= parts)) continue;
+    best = { parts, hours: (days || 0) * 24 + (hours || 0) + (minutes || 0) / 60 };
+  }
+  return best ? best.hours : null;
+}
 
 function normalizeDashboardData(data, now = Date.now()) {
   if (!data || typeof data !== 'object') return null;
@@ -184,6 +219,8 @@ function normalizeDashboardData(data, now = Date.now()) {
   })) : null;
   return {
     storage: numericOrNull(data.storage), storageMax: numericOrNull(data.storageMax),
+    premiumText: Array.isArray(data.premiumTexts) && typeof data.premiumTexts[0] === 'string' ? data.premiumTexts[0].slice(0, 60) : '',
+    premiumHours: numericOrNull(parsePremiumRemaining(data.premiumTexts)),
     weight: numericOrNull(data.weight), bagCount: numericOrNull(data.bagCount), bagMax: numericOrNull(data.bagMax),
     hp: numericOrNull(data.hp), dead: data.dead === true,
     deathCause: typeof data.deathCause === 'string' ? data.deathCause.slice(0, 160) : '',
@@ -191,7 +228,7 @@ function normalizeDashboardData(data, now = Date.now()) {
     socketHost: typeof data.socketHost === 'string' ? data.socketHost.slice(0, 120) : '',
     deathCauseHidden: typeof data.deathCauseHidden === 'string' ? data.deathCauseHidden.slice(0, 160) : '',
     deathKillerHidden: typeof data.deathKillerHidden === 'string' ? data.deathKillerHidden.trim().slice(0, 80) : '',
-    nearbyFoes: Array.isArray(data.nearbyFoes) ? data.nearbyFoes.slice(0, 100).map((foe) => ({ id: String(foe?.id || '').slice(0, 100), name: String(foe?.name || '').trim().slice(0, 80) })).filter((foe) => foe.id && foe.name) : [],
+    nearbyFoes: Array.isArray(data.nearbyFoes) ? data.nearbyFoes.slice(0, 100).map((foe) => ({ id: String(foe?.id || '').slice(0, 100), name: String(foe?.name || '').trim().slice(0, 80), job: String(foe?.job || '').slice(0, 40), pk: foe?.pk === true })).filter((foe) => foe.id && foe.name) : [],
     foePanelPresent: data.foePanelPresent === true, foeListPresent: data.foeListPresent === true,
     foePanelVisible: data.foePanelVisible === true, foeListVisible: data.foeListVisible === true,
     characterSelectorVisible: data.characterSelectorVisible === true,

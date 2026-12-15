@@ -41,7 +41,7 @@ const featureLabels = {
   RETRYING: 'ลองสั่งใหม่', WAITING_FOR_LOCATION: 'รออ่านตำแหน่ง',
   AT_FARM_CHANNEL_MISMATCH: 'ถึงจุดแล้ว แต่ Channel ไม่ตรง', RECONFIGURING: 'กำลังปรับจุดฟาร์ม',
   STOPPING: 'กำลังหยุด Auto Farm',
-  CHECKING: 'กำลังตรวจสอบ World Boss', WAITING_FOR_QUOTA: 'รอข้อมูลโควตา', WAITING_FOR_EVENT: 'รอ World Boss',
+  CHECKING: 'กำลังตรวจสอบ World Boss', WAITING_FOR_FARM_POINT: 'รอตำแหน่งพร้อมเข้าบอส', WAITING_FOR_QUOTA: 'รอข้อมูลโควตา', WAITING_FOR_EVENT: 'รอ World Boss',
   WAITING_FOR_NEXT_EVENT: 'รอรอบ World Boss ถัดไป', WAITING_FOR_EXIT_CONTROL: 'ปุ่มออกจากห้องบอสยังไม่พร้อม', WAITING_FOR_EXIT: 'กำลังยืนยันการออกจากห้องบอส',
   QUALIFYING: 'คะแนนถึงเกณฑ์ กำลังจับเวลา', FIGHTING: 'กำลังต่อสู้', REVIVE_REQUIRED: 'รอฟื้นที่จุดเกิด',
   READY: 'พร้อม', REQUEST_SENT: 'ส่งคำสั่งแล้ว', PAUSED_FOR_TRAVEL: 'หยุดชั่วคราวระหว่างเดินทาง',
@@ -133,7 +133,7 @@ function renderEvents() {
   const events = eventsByAccount.get(activeAccountId) || [];
   activityCount.textContent = String(events.length);
   activityList.replaceChildren();
-  for (const event of events.slice(-30).reverse()) {
+  for (const event of events.slice(-MAX_ACCOUNT_EVENTS).reverse()) {
     const item = document.createElement('li');
     item.dataset.level = event.level;
     const time = document.createElement('time');
@@ -149,13 +149,14 @@ function renderEvents() {
   renderBuffLog();
 }
 
+const MAX_ACCOUNT_EVENTS = 500;
 function addEvent(event) {
   if (!event?.accountId || !Number.isInteger(event.sequence)) return;
   const events = eventsByAccount.get(event.accountId) || [];
   if (events.some((item) => item.sequence === event.sequence)) return;
   events.push(event);
   events.sort((a, b) => a.sequence - b.sequence);
-  if (events.length > 80) events.splice(0, events.length - 80);
+  if (events.length > MAX_ACCOUNT_EVENTS) events.splice(0, events.length - MAX_ACCOUNT_EVENTS);
   eventsByAccount.set(event.accountId, events);
   if (event.accountId === activeAccountId) renderEvents();
 }
@@ -199,6 +200,58 @@ function automationFailureLabel(reason) {
   return labels[reason] || reason || 'สั่งงานไม่สำเร็จ';
 }
 
+// Plain-Thai wording for farm effect errors shown in the status card.
+const farmEffectErrorLabels = {
+  'dash-scene-unavailable': 'ยังกด Dash ไม่ได้ (รอเกมพร้อม)', 'dash-unavailable': 'ยังกด Dash ไม่ได้', 'dash-request-failed': 'สั่ง Dash ไม่สำเร็จ จะลองใหม่',
+  'farm-range-controls-unavailable': 'ยังไม่เจอตัวตั้งค่าพื้นที่ในเกม', 'farm-range-apply-failed': 'ตั้งพื้นที่ไม่สำเร็จ จะลองใหม่',
+  'farm-range-readback-failed': 'ตั้งพื้นที่แล้วแต่ยังยืนยันไม่ได้', 'farm-range-radius-invalid': 'รัศมีไม่ถูกต้อง', 'farm-range-enabled-invalid': 'ค่าจำกัดพื้นที่ไม่ถูกต้อง',
+  'world-boss-room-active': 'อยู่ในห้อง World Boss', 'world-boss-transaction-active': 'กำลังทำ World Boss',
+  'canvas-setting-failed': 'ปิด Canvas ไม่สำเร็จ', 'background-canvas-setting-failed': 'ปิด Canvas เบื้องหลังไม่สำเร็จ',
+  'original-canvas-parent-unavailable': 'คืนภาพเกมไม่สำเร็จ', 'game-not-ready': 'รอเกมพร้อม',
+  'game-page-unavailable': 'ยังไม่ได้เปิดหน้าเกม', 'bridge-unavailable': 'ยังเชื่อมต่อหน้าเกมไม่ได้', 'page-changed-during-command': 'หน้าเกมโหลดใหม่ระหว่างสั่งงาน',
+};
+const farmEffectErrorLabel = (reason) => farmEffectErrorLabels[reason] || reason;
+const farmStatusTone = (status, error) => {
+  if (error || status === 'ERROR') return 'bad';
+  if (!status || status === 'OFF') return 'off';
+  if (['ACTIVE', 'AT_FARM', 'READY', 'REQUEST_SENT', 'ON'].includes(status)) return 'good';
+  return 'wait';
+};
+function renderAutoFarmStatus(autoFarm, effects, farmConfig) {
+  const container = document.getElementById('auto-farm-state');
+  const rows = [];
+  const farmStatus = autoFarm.phase || autoFarm.status || 'OFF';
+  rows.push({ label: 'กลับจุดฟาร์ม', value: autoFarm.status === 'OFF' ? 'ปิด' : (featureLabels[farmStatus] || farmStatus), tone: autoFarm.status === 'OFF' ? 'off' : farmStatusTone(farmStatus, autoFarm.error),
+    note: autoFarm.error ? automationFailureLabel(autoFarm.error) : '' });
+  const rangeOn = effects.rangeEnabled === true || farmConfig.rangeEnabled === true;
+  rows.push({ label: 'จำกัดพื้นที่', value: rangeOn ? `เปิด · รัศมี ${effects.rangeRadius || farmConfig.rangeRadius || 300} px${effects.rangeStatus && !['ACTIVE', 'OFF'].includes(effects.rangeStatus) ? ` · ${featureLabels[effects.rangeStatus] || effects.rangeStatus}` : ''}` : 'ปิด',
+    tone: rangeOn ? farmStatusTone(effects.rangeStatus === 'OFF' ? 'ACTIVE' : effects.rangeStatus, effects.rangeError && effects.rangeStatus === 'ERROR') : 'off',
+    note: effects.rangeError ? farmEffectErrorLabel(effects.rangeError) : '' });
+  const dashOn = effects.dashEnabled === true;
+  rows.push({ label: 'Auto Dash', value: !dashOn ? 'ปิด' : ['READY', 'REQUEST_SENT'].includes(effects.dashStatus) ? 'ทำงาน' : (featureLabels[effects.dashStatus] || effects.dashStatus || 'รอ'),
+    tone: dashOn ? farmStatusTone(effects.dashStatus) : 'off', note: dashOn && effects.dashError ? farmEffectErrorLabel(effects.dashError) : '' });
+  const canvasOn = effects.canvasDisabled === true;
+  rows.push({ label: 'ปิด Canvas', value: !canvasOn ? 'ปิด' : effects.canvasStatus === 'OFF' ? 'เปิด (ทำงานเมื่อบัญชีอยู่เบื้องหลัง)' : (featureLabels[effects.canvasStatus] || effects.canvasStatus || 'รอ'),
+    tone: canvasOn ? farmStatusTone(effects.canvasStatus === 'OFF' ? 'READY' : effects.canvasStatus, effects.canvasError) : 'off', note: canvasOn && effects.canvasError ? farmEffectErrorLabel(effects.canvasError) : '' });
+  container.replaceChildren();
+  container.classList.add('farm-status-card');
+  for (const row of rows) {
+    const line = document.createElement('div'); line.className = `farm-status-row ${row.tone}`;
+    const dot = document.createElement('span'); dot.className = 'farm-status-dot'; dot.setAttribute('aria-hidden', 'true');
+    const label = document.createElement('span'); label.className = 'farm-status-label'; label.textContent = row.label;
+    const value = document.createElement('span'); value.className = 'farm-status-value'; value.textContent = row.value;
+    line.append(dot, label, value);
+    container.append(line);
+    if (row.note) { const note = document.createElement('div'); note.className = 'farm-status-note'; note.textContent = row.note; container.append(note); }
+  }
+}
+
+const WORLD_BOSS_FALLBACK_JOBS = ['swordman', 'mage', 'archer', 'acolyte', 'merchant', 'thief', 'mamushi', 'nekobaku', 'kensei', 'ironfist', 'king', 'sinister', 'harvestknight'];
+let worldBossJobsAccountId = null;
+let worldBossJobsTriedAccountId = null;
+let worldBossJobsTriedAt = 0;
+let worldBossJobsLoading = false;
+let lastWorldBossConfig = null;
 function renderAutomation() {
   const snapshot = automationByAccount.get(activeAccountId) || {};
   document.getElementById('save-mode-on-switch').checked = snapshot.saveModeOnTabSwitch !== false;
@@ -230,7 +283,8 @@ function renderAutomation() {
     effects.dashEnabled ? `Dash ${featureLabels[effects.dashStatus] || effects.dashStatus || 'รอ'}` : '',
     effects.canvasDisabled ? `Canvas ${featureLabels[effects.canvasStatus] || effects.canvasStatus || 'รอ'}` : '',
   ].filter(Boolean).join(' · ');
-  document.getElementById('auto-farm-state').textContent = `สถานะ: ${featureLabels[autoFarm.phase] || autoFarm.phase || featureLabels[autoFarm.status] || autoFarm.status}${autoFarm.error ? ` · ${automationFailureLabel(autoFarm.error)}` : ''}${effectsSummary ? ` · ${effectsSummary}` : ''}${effects.rangeError ? ` · พื้นที่: ${effects.rangeError}` : ''}${effects.dashError ? ` · Dash: ${effects.dashError}` : ''}${effects.canvasError ? ` · Canvas: ${effects.canvasError}` : ''}`;
+  void effectsSummary;
+  renderAutoFarmStatus(autoFarm, effects, snapshot.farmConfig || {});
   const buffPhase = featureLabels[buff.phase] || buff.phase;
   document.getElementById('buff-state').textContent = `สถานะ: ${featureLabels[buff.status] || buff.status}${buff.status === 'ON' && buffPhase ? ` · ${buffPhase}` : ''}${buff.error ? ` · ${automationFailureLabel(buff.error)}` : ''}`;
   renderBuffCountdown();
@@ -240,9 +294,12 @@ function renderAutomation() {
   const bossQuota = worldBoss.quota ? ` · โควตา ${worldBoss.quota.count}/${worldBoss.quota.limit}` : '';
   const worldBossErrorLabel = worldBoss.error === 'world-boss-exit-control-unavailable' ? 'ปุ่มออกจากห้องบอสยังไม่พร้อม'
     : worldBoss.error === 'world-boss-exit-window-unavailable' ? 'เปิดหน้าต่าง World Boss ไม่ได้'
-      : worldBoss.error === 'world-boss-exit-unconfirmed' ? 'ยังยืนยันการออกจากห้องไม่ได้' : '';
+      : worldBoss.error === 'world-boss-exit-unconfirmed' ? 'ยังยืนยันการออกจากห้องไม่ได้'
+        : worldBoss.error && worldBoss.phase === 'WAITING_FOR_FARM_POINT' ? worldBoss.error : '';
   document.getElementById('world-boss-state').textContent = `World Boss: ${featureLabels[worldBoss.phase] || worldBoss.phase || 'ปิด'}${worldBossErrorLabel ? ` · ${worldBossErrorLabel}` : ''}${bossQuota}${worldBoss.phase === 'QUALIFYING' ? bossCountdown : ''}`;
   document.getElementById('toggle-world-boss').checked = worldBoss.enabled === true;
+  lastWorldBossConfig = snapshot.worldBossConfig || lastWorldBossConfig;
+  void refreshWorldBossJobs();
   document.getElementById('toggle-buff').checked = buff.status !== 'OFF';
   const secondsInput = document.getElementById('buff-seconds');
   if (document.activeElement !== secondsInput) secondsInput.value = String(snapshot.buffSeconds || 50);
@@ -421,11 +478,16 @@ function setAccount(payload) {
   if (previousAccountId !== activeAccountId) syncFarmMinimapPreview();
 }
 
+let lastPkEntries = [];
 async function refreshPkState() {
   const accountId = activeAccountId;
   try {
     const state = await api.getPkState(accountId); if (activeAccountId !== accountId || !state) return;
     const enabled = document.getElementById('pk-enabled'); enabled.checked = state.settings.enabled === true;
+    for (const [id, key] of [['pk-use-divine-scroll', 'useDivineScroll'], ['pk-use-berserk', 'useBerserk']]) {
+      const input = document.getElementById(id); if (document.activeElement !== input) input.checked = state.settings[key] === true;
+    }
+    lastPkEntries = state.entries || [];
     const threatSelect = document.getElementById('pk-threat-class'); const safeSelect = document.getElementById('pk-safe-class');
     const sameAccount = pkFormAccountId === accountId; const previousThreat = sameAccount ? threatSelect.value : '';
     const previousSafe = sameAccount ? safeSelect.value : '';
@@ -441,7 +503,7 @@ async function refreshPkState() {
     }
     pkFormAccountId = accountId;
     const draftStatus = document.getElementById('pk-status');
-    if (state.settings.legacyClassKeys) draftStatus.textContent = 'การตั้งค่าเดิมใช้ F6–F9 · กรุณาเลือกอาชีพเตือนและปลอดภัยใหม่';
+    if (state.settings.legacyClassKeys) draftStatus.textContent = 'กรุณาเลือกอาชีพเตือนและอาชีพปลอดภัยใหม่';
     else if (!state.jobCatalogAvailable && !hasSavedClassPair) draftStatus.textContent = 'ยังไม่มีรายการอาชีพ · เปิดเมนูเลือกอาชีพในเกมหนึ่งครั้ง';
     else if (threat && safe && threat === safe) draftStatus.textContent = 'เลือกอาชีพเตือนและปลอดภัยให้ต่างกัน';
     for (const option of threatSelect.options) option.disabled = Boolean(option.value && option.value === safe);
@@ -483,7 +545,9 @@ function renderPkDiagnostics(diagnostic, jobs, runtime = {}) {
   const reasonLabel = (reason) => ({ 'class-id-unresolved': 'หา class ID ไม่พบ', 'class-id-unavailable': 'อาชีพนี้ไม่พร้อมในบัญชี', 'class-id-unsupported': 'อาชีพนี้ยังไม่รองรับ packet', 'class-packet-unavailable': 'ส่ง packet ไม่ได้', 'game-page-unavailable': 'หน้าเกมไม่พร้อม', 'class-readback-retries-exhausted': 'ส่งแล้วแต่ยังอ่านอาชีพกลับไม่ตรง', 'character-dead': 'ตัวละครล้มอยู่', 'class-switch-not-ready': 'เกมยังไม่พร้อมสลับอาชีพ' }[reason] || reason || 'ไม่ทราบเหตุผล');
   const sendLine = attempt ? `ส่ง ${attempt.sent ? 'packet แล้ว' : `ไม่สำเร็จ: ${reasonLabel(attempt.sentReason || runtime.blockedReason)}`} · ${classNames.get(attempt.target) || attempt.target}${attempt.classId ? ` (${attempt.classId})` : ''}` : `ยังไม่ส่ง · ${reasonLabel(runtime.blockedReason || 'รอเป้าหมาย')}`;
   const readbackLine = attempt?.sent ? `อ่านกลับ ${attempt.actualClass || (attempt.verifiedAt ? 'ยืนยันแล้ว' : 'รอ')} · ${timestamp(attempt.verifiedAt)}` : `อ่านกลับ —${runtime.retryStatus ? ' · ลองครบ 3 ครั้ง' : ''}`;
-  output.textContent = `ใกล้เคียง: ${foes} · ${timestamp(diagnostic.sampledAt)}${ageSeconds === null ? '' : ` (${ageSeconds}s)`}\nอาชีพปัจจุบัน: ${currentName} (${diagnostic.classId || 'ID ไม่ทราบ'}) · ตัวละคร ${lifeState} · Save Mode ${saver}\nเป้าหมาย: ${targetName} · ${sendLine}\n${readbackLine}`;
+  void foes;
+  void ageSeconds;
+  output.textContent = `อาชีพปัจจุบัน: ${currentName} (${diagnostic.classId || 'ID ไม่ทราบ'}) · ตัวละคร ${lifeState} · Save Mode ${saver}\nเป้าหมาย: ${targetName} · ${sendLine}\n${readbackLine}`;
   const container = document.getElementById('pk-nearby-list'); container.replaceChildren();
   const rows = Array.isArray(diagnostic.nearbyFoes) ? diagnostic.nearbyFoes : [];
   if (!rows.length) {
@@ -491,11 +555,17 @@ function renderPkDiagnostics(diagnostic, jobs, runtime = {}) {
     empty.textContent = diagnostic.foesAvailable ? 'ไม่มีแถวใน DOM ขณะสุ่ม · DOM เปลี่ยนล่าสุดไม่ยืนยันว่าเซิร์ฟเวอร์ส่งข้อมูลใหม่' : 'ไม่มีแถวใน DOM ที่อ่านได้ · ตรวจสถานะเกมก่อนถือว่าไม่มีผู้เล่น';
     container.append(empty); return;
   }
+  const watchedKeys = new Set(lastPkEntries.filter((entry) => entry.watched).map((entry) => entry.key));
   for (const foe of rows) {
-    const row = document.createElement('div'); row.className = 'preset-row';
-    const name = document.createElement('span'); name.textContent = `${foe.name} · ${foe.id}`;
-    const watched = document.createElement('span'); watched.textContent = 'ใกล้เคียง';
-    row.append(name, watched); container.append(row);
+    const row = document.createElement('div'); row.className = 'preset-row pk-foe-row';
+    const name = document.createElement('span'); name.className = 'pk-foe-name'; name.textContent = foe.name;
+    row.append(name);
+    if (watchedKeys.has(String(foe.name).toLocaleLowerCase())) {
+      const watched = document.createElement('span'); watched.className = 'pk-foe-watched'; watched.textContent = 'รายชื่อ PK'; row.append(watched);
+    }
+    const job = document.createElement('span'); job.className = 'pk-foe-job'; job.textContent = foe.job ? (classNames.get(foe.job) || foe.job) : 'ไม่ทราบอาชีพ';
+    const status = document.createElement('span'); status.className = `pk-foe-state ${foe.pk ? 'pk' : 'safe'}`; status.textContent = foe.pk ? 'ตี PK อยู่' : 'ปลอดภัย';
+    row.append(job, status); container.append(row);
   }
 }
 
@@ -509,6 +579,41 @@ function renderPkList(entries) {
     remove.addEventListener('click', async () => { await api.deletePkName(entry.key); void refreshPkState(); });
     row.append(summary, remove); list.append(row);
   }
+}
+
+async function refreshWorldBossJobs(force = false) {
+  const accountId = activeAccountId;
+  if (!accountId || worldBossJobsLoading || (!force && worldBossJobsAccountId === accountId)) return;
+  if (!force && worldBossJobsTriedAccountId === accountId && Date.now() - worldBossJobsTriedAt < 5000) return;
+  worldBossJobsTriedAccountId = accountId; worldBossJobsTriedAt = Date.now();
+  const bossSelect = document.getElementById('world-boss-class'); const returnSelect = document.getElementById('world-boss-return-class');
+  if (document.activeElement === bossSelect || document.activeElement === returnSelect) return;
+  worldBossJobsLoading = true;
+  try {
+    const state = await api.getPkState(accountId); if (activeAccountId !== accountId || !state) return;
+    const config = lastWorldBossConfig || {};
+    for (const [select, emptyLabel, selected] of [[bossSelect, 'ไม่เปลี่ยนอาชีพ', config.bossClassId || ''], [returnSelect, 'อาชีพเดิมก่อนเข้าบอส', config.returnClassId || '']]) {
+      select.replaceChildren(new Option(emptyLabel, ''));
+      // Always offer every job, even before the in-game job menu has been read (World Boss off or tab not opened yet).
+      const liveJobs = state.jobs || [];
+      const jobs = liveJobs.length ? liveJobs : WORLD_BOSS_FALLBACK_JOBS.map((classId) => ({ classId, label: classId.charAt(0).toUpperCase() + classId.slice(1) }));
+      for (const job of jobs) select.add(new Option(`${job.label} · ${job.classId}`, job.classId));
+      if (selected && ![...select.options].some((option) => option.value === selected)) select.add(new Option(`${selected} · ไม่มีในรายการนี้`, selected));
+      select.value = selected;
+    }
+    // Keep retrying until the real job list from the game is available.
+    worldBossJobsAccountId = (state.jobs || []).length ? accountId : null;
+  } catch {} finally { worldBossJobsLoading = false; }
+}
+for (const id of ['world-boss-class', 'world-boss-return-class']) {
+  document.getElementById(id).addEventListener('focus', () => { worldBossJobsAccountId = null; });
+  document.getElementById(id).addEventListener('change', async () => {
+    if (!activeAccountId) return;
+    const result = await api.saveWorldBossJobs(activeAccountId, { bossClassId: document.getElementById('world-boss-class').value,
+      returnClassId: document.getElementById('world-boss-return-class').value }).catch(() => null);
+    if (!result?.success) document.getElementById('world-boss-state').textContent = 'World Boss: บันทึกอาชีพไม่สำเร็จ';
+    else lastWorldBossConfig = { ...(lastWorldBossConfig || {}), bossClassId: result.bossClassId, returnClassId: result.returnClassId };
+  });
 }
 
 async function savePkSettings() {
@@ -532,6 +637,12 @@ async function savePkSettings() {
 }
 
 document.getElementById('pk-enabled').addEventListener('change', () => { void savePkSettings(); });
+for (const id of ['pk-use-divine-scroll', 'pk-use-berserk']) document.getElementById(id).addEventListener('change', async () => {
+  if (!activeAccountId) return;
+  const result = await api.savePkBuffItems(activeAccountId, { useDivineScroll: document.getElementById('pk-use-divine-scroll').checked,
+    useBerserk: document.getElementById('pk-use-berserk').checked }).catch(() => null);
+  if (!result?.success) document.getElementById('pk-status').textContent = 'บันทึกการใช้ไอเทมไม่สำเร็จ';
+});
 for (const id of ['pk-threat-class', 'pk-safe-class']) document.getElementById(id).addEventListener('change', () => { void savePkSettings(); });
 document.getElementById('pk-add-form').addEventListener('submit', async (event) => {
   event.preventDefault(); const input = document.getElementById('pk-add-name');
@@ -653,7 +764,9 @@ async function applyLowResourceSettings() {
     const changed = Number(result?.changedCount || 0);
     const alreadySet = Number(result?.alreadySetCount || 0);
     const skipped = (result?.missing?.length || 0) + (result?.unsupported?.length || 0);
-    const suffix = skipped ? ` · ข้าม ${skipped} รายการ` : '';
+    const languageNote = result?.language === 'changed' ? ' · เปลี่ยนภาษาเป็นไทยแล้ว'
+      : result?.language === 'already' ? ' · ภาษาไทยอยู่แล้ว' : ' · ไม่พบตัวเลือกภาษาในหน้าตั้งค่า';
+    const suffix = `${skipped ? ` · ข้าม ${skipped} รายการ` : ''}${languageNote}`;
     setLowResourceStatus(accountId,
       `ส่งค่าประหยัดให้เกมแล้ว ${changed + alreadySet} รายการ (เปลี่ยน ${changed})${suffix}`,
       skipped > 0);
