@@ -1,9 +1,8 @@
 name: Release Windows build
 
+# Manual only: releases are built locally and the zip is uploaded to
+# GitHub Releases by hand. Run from the Actions tab if a CI build is needed.
 on:
-  push:
-    tags:
-      - 'v*'
   workflow_dispatch:
 
 permissions:
