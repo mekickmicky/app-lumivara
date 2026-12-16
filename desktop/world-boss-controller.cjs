@@ -5,6 +5,31 @@ const QUALIFY_MS = 10_000;
 // A completed-event latch older than this is never treated as the same event. Protects against
 // servers that reuse the same event id for every daily spawn.
 const COMPLETED_EVENT_TTL_MS = 3 * 60 * 60 * 1000;
+// Never sit outside the room holding the account: give up entering after this long and go back to farming.
+const ENTRY_GIVE_UP_MS = 150_000;
+const MAX_ENTRY_ATTEMPTS = 6;
+// While the game is loading a map (likely the boss room) the entry give-up waits, up to this much longer.
+const ENTRY_LOADING_GRACE_MS = 60_000;
+// An event whose entry failed (never got into the room) is tried this many more times before it is latched as done.
+const ENTRY_RETRY_ROUNDS = 1;
+const ENTRY_METHOD_LABELS = { packet: 'packet ของเกม', socket: 'ส่ง packet ตรงทาง websocket', button: 'กดปุ่มในหน้าต่าง World Boss', pointer: 'กดปุ่มแบบ pointer event', trusted: 'คลิกเมาส์จริง' };
+// In the breach scene but the room cannot be confirmed: leave instead of standing idle.
+const ROOM_CONFIRM_GIVE_UP_MS = 30_000;
+// Dead in the boss room: press revive again this long after the previous attempt finished, rotating the press method.
+const REVIVE_RETRY_MS = 8_000;
+// Room state unreadable (Save Mode re-locked, page loading) or the screen cannot be unlocked: stop waiting after this
+// long so the account is not held (Auto/F locked) forever. Outside the room -> return; in the room -> leave.
+const READBACK_GIVE_UP_MS = 90_000;
+
+// The game's range input only takes 50..2000 in steps of 10 (the bridge rejects anything else), so a value
+// read in Save Mode or from an old preset (e.g. 255) is snapped to the nearest valid one.
+function normalizeRangeRadius(value, fallback = 300) {
+  let radius = Number(value);
+  if (!Number.isFinite(radius)) radius = Number(fallback);
+  if (!Number.isFinite(radius)) radius = 300;
+  radius = Math.min(2000, Math.max(50, radius));
+  return 50 + Math.round((radius - 50) / 10) * 10;
+}
 
 function normalizeWorldBossQuota(mine) {
   const count = mine?.count;
@@ -13,7 +38,7 @@ function normalizeWorldBossQuota(mine) {
   return { count, limit, remaining: Math.max(0, limit - Math.min(count, limit)) };
 }
 
-function createWorldBossController({ request, report = () => {}, log = () => {}, configureInRoom = async () => {}, restoreInRoom = async () => {}, step = () => {}, prepare = async () => null, restore = async () => {}, initialState = {}, now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout }) {
+function createWorldBossController({ request, report = () => {}, log = () => {}, configureInRoom = async () => {}, restoreInRoom = async () => {}, step = () => {}, entryOrder = () => ['socket', 'packet', 'button', 'pointer', 'trusted'], recordEntry = () => {}, ensureAccess = async () => ({ success: true }), prepare = async () => null, restore = async () => {}, initialState = {}, now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout }) {
   let enabled = initialState.enabled === true;
   let disposed = false;
   let generation = 0;
@@ -38,7 +63,10 @@ function createWorldBossController({ request, report = () => {}, log = () => {},
   };
   let lastEventLogged = '';
   let eventWasActive = initialState.eventWasActive === true;
-  let reviveRequested = false;
+  // eventKey -> rounds that ended without getting into the room (in memory only).
+  const failedEntryRounds = new Map();
+  let lastReviveAt = 0;
+  let reviveAttempts = 0;
   // Qualification must be continuous within this live process. Reloads start a fresh timer.
   let qualifyingSince = 0;
   let qualifyingLastReadAt = 0;
@@ -146,7 +174,7 @@ function createWorldBossController({ request, report = () => {}, log = () => {},
         publish('STOPPING', 'world-boss-stop-requested');
         return;
       }
-      transaction = { ...prepared, eventKey: eventKey || 'latch:active', event, stage: 'ENTRY', entryRequestedAt: 0, entryAttempts: 0 };
+      transaction = { ...prepared, eventKey: eventKey || 'latch:active', event, stage: 'ENTRY', entryRequestedAt: 0, entryAttempts: 0, entryStartedAt: now() };
       if (!enabled) {
         transaction.stage = 'RETURNING';
         return;
@@ -155,12 +183,7 @@ function createWorldBossController({ request, report = () => {}, log = () => {},
       qualifyingLastReadAt = 0;
       // Enter first; range and job are changed inside the boss room (see advanceTransaction).
       publish('ENTERING');
-      transaction.entryRequestedAt = now();
-      transaction.entryAttempts = 1;
-      const entered = await action('worldBossEnter', token, {});
-      log(`enter: ${entered.reason || 'sent'}`);
-      stepOnce('enter-1', entered.reason === 'world-boss-enter-packet-sent-unconfirmed' ? 'warning' : 'info',
-        entered.reason === 'world-boss-enter-packet-sent-unconfirmed' ? 'ส่งคำสั่งเข้าห้องบอสแล้ว แต่ยังไม่เห็นแมพเปลี่ยน (ไม่แน่ใจ)' : 'ส่งคำสั่งเข้าห้องบอสแล้ว');
+      await tryEnter(token);
       transaction.stage = 'ENTRY';
     } catch (failure) {
       if (live(token)) {
@@ -178,13 +201,83 @@ function createWorldBossController({ request, report = () => {}, log = () => {},
     }
   };
 
+  // Continuous-wait timer for WAITING_FOR_ROOM_READBACK. A gap of a few ticks without waiting restarts it.
+  const readbackWaitExpired = () => {
+    if (!transaction.readbackWaitLastAt || now() - transaction.readbackWaitLastAt > INTERVAL_MS * 5) transaction.readbackWaitSince = now();
+    transaction.readbackWaitLastAt = now();
+    return now() - transaction.readbackWaitSince >= READBACK_GIVE_UP_MS;
+  };
+
+  // Dead in the boss room: press revive, and again every REVIVE_RETRY_MS while still dead (the bridge rotates
+  // the press method per attempt). A failed press is not an error: the next tick simply tries again.
+  const reviveInRoom = async (token) => {
+    if (lastReviveAt && now() - lastReviveAt < REVIVE_RETRY_MS) {
+      publish('REVIVING', `waiting-for-revive attempt=${reviveAttempts}`);
+      return;
+    }
+    const attempt = reviveAttempts;
+    reviveAttempts += 1;
+    publish('REVIVING', `revive-attempt=${reviveAttempts}`);
+    if (attempt === 0) stepOnce('', 'warning', 'ตัวละครตายในห้องบอส · กดฟื้น');
+    const result = await call('worldBossRevive', { attempt }, token).catch((failure) => ({ success: false, reason: failure?.message || 'world-boss-revive-failed' }));
+    if (!live(token)) return;
+    lastReviveAt = now();
+    if (result?.success) {
+      if (attempt > 0) stepOnce('', 'info', `ฟื้นในห้องบอสสำเร็จ (ครั้งที่ ${reviveAttempts})`);
+      publish('REVIVING', result.reason || 'world-boss-revived');
+      return;
+    }
+    const reason = result?.reason || 'world-boss-revive-failed';
+    try { log(`revive attempt ${reviveAttempts} failed: ${reason}`); } catch {}
+    if (reviveAttempts === 1 || reviveAttempts % 5 === 0) stepOnce('', 'warning', `กดฟื้นยังไม่ติด (ครั้งที่ ${reviveAttempts}: ${reason}) · จะกดซ้ำทุก ${Math.round(REVIVE_RETRY_MS / 1000)} วินาที`);
+    publish('REVIVING', `${reason} attempt=${reviveAttempts}`);
+  };
+
+  // One entry attempt. Attempts rotate through the methods (best one first) and every result is recorded.
+  const tryEnter = async (token) => {
+    let order = [];
+    try { order = (entryOrder() || []).filter((method) => ENTRY_METHOD_LABELS[method]); } catch {}
+    if (!order.length) order = ['socket', 'packet', 'button', 'pointer', 'trusted'];
+    if (transaction.entryMethod && transaction.entryResultRecorded !== true && transaction.entryAttempts > 0) {
+      try { recordEntry(transaction.entryMethod, false, 'no-room-after-send'); } catch {}
+      stepOnce(`enter-noroom-${transaction.entryAttempts}`, 'warning', `วิธี "${ENTRY_METHOD_LABELS[transaction.entryMethod]}" ส่งแล้วแต่ไม่ได้เข้าห้อง · ลองวิธีถัดไป`);
+    }
+    transaction.entryAttempts = (transaction.entryAttempts || 0) + 1;
+    transaction.entryResultRecorded = false;
+    const method = order[(transaction.entryAttempts - 1) % order.length];
+    transaction.entryMethod = method;
+    transaction.entryRequestedAt = now();
+    publish('ENTERING', method);
+    if (['button', 'pointer', 'trusted'].includes(method)) {
+      // Window-button methods need the game screen, so Save Mode is unlocked only for them.
+      const access = await ensureAccess('ใช้วิธีกดปุ่มเข้าห้อง');
+      if (!access?.success) {
+        transaction.entryResultRecorded = true;
+        transaction.entryRequestedAt = now() - 15_000;
+        stepOnce(`enter-${transaction.entryAttempts}`, 'warning', `ครั้งที่ ${transaction.entryAttempts}: ปลด Save Mode ไม่ได้ (${access?.reason || 'unknown'}) · ข้ามวิธี "${ENTRY_METHOD_LABELS[method]}"`);
+        return;
+      }
+    }
+    const result = await call('worldBossEnter', { method }, token);
+    log(`enter attempt ${transaction.entryAttempts} via ${method}: ${result?.reason || 'no-result'}`);
+    if (!result?.success) {
+      try { recordEntry(method, false, result?.reason || 'not-sent'); } catch {}
+      transaction.entryResultRecorded = true;
+      // Could not even send: move on to the next method soon instead of waiting the full window.
+      transaction.entryRequestedAt = now() - 15_000;
+      stepOnce(`enter-${transaction.entryAttempts}`, 'warning', `ครั้งที่ ${transaction.entryAttempts}: วิธี "${ENTRY_METHOD_LABELS[method]}" ใช้ไม่ได้ (${result?.reason || 'unknown'})`);
+      return;
+    }
+    stepOnce(`enter-${transaction.entryAttempts}`, result.moved ? 'info' : 'warning', `ครั้งที่ ${transaction.entryAttempts}: เข้าห้องด้วยวิธี "${ENTRY_METHOD_LABELS[method]}"${result.moved ? ' · เกมเริ่มย้ายแมพ' : ' · ส่งแล้วแต่ยังไม่เห็นแมพเปลี่ยน (ไม่แน่ใจ)'}`);
+  };
+
   // Put the farm range and job back while still inside the boss room, once, right before leaving.
   const exitRoom = async (token) => {
     // Only put back what was actually changed inside the confirmed boss room.
     if (transaction && transaction.roomSettingsRestored !== true && (transaction.rangeChanged === true || transaction.roomConfigured === true)) {
       transaction.roomSettingsRestored = true;
       log('restoring range and job inside the boss room before leaving');
-      const range = await call('worldBossSetRange', { rangeEnabled: transaction.rangeEnabled === true, rangeRadius: transaction.rangeRadius || 300 }, token);
+      const range = await call('worldBossSetRange', { rangeEnabled: transaction.rangeEnabled === true, rangeRadius: normalizeRangeRadius(transaction.rangeRadius) }, token);
       if (!range?.success) log(`range restore in room failed: ${range?.reason || 'unknown'}`);
       stepOnce('range-restored', range?.success ? 'info' : 'error', range?.success
         ? `คืนระยะในห้องบอสแล้ว (${transaction.rangeEnabled === true ? `เปิด ${transaction.rangeRadius}` : 'ปิด'})` : `คืนระยะไม่สำเร็จ: ${range?.reason || 'unknown'}`);
@@ -201,6 +294,15 @@ function createWorldBossController({ request, report = () => {}, log = () => {},
       qualifyingLastReadAt = 0;
     }
     if (transaction.stage === 'RETURNING') {
+      if (inRoom) {
+        // Gave up entering but the game put the character in the boss room after all: leave it before walking back.
+        stepOnce('returning-in-room', 'warning', 'พบว่าอยู่ในห้องบอสระหว่างกลับจุดฟาร์ม · ออกจากห้องก่อน');
+        transaction.stage = 'EXITING';
+        publish('EXITING', 'world-boss-in-room-while-returning');
+        const exited = await exitRoom(token);
+        if (exited.room === true || exited.exited !== true) { publish('WAITING_FOR_EXIT', exited.reason || 'world-boss-exit-unconfirmed'); return; }
+        transaction.stage = 'RETURNING';
+      }
       await restoreTransaction(token);
       return;
     }
@@ -219,8 +321,42 @@ function createWorldBossController({ request, report = () => {}, log = () => {},
       await restoreTransaction(token);
       return;
     }
+    if (!inRoom && transaction.stage === 'ENTRY' && transaction.enteredRoom !== true) {
+      if (!Number.isFinite(transaction.entryStartedAt)) transaction.entryStartedAt = now();
+      const entryElapsed = now() - transaction.entryStartedAt;
+      if (entryElapsed >= ENTRY_GIVE_UP_MS && state.mapLoading === true && entryElapsed < ENTRY_GIVE_UP_MS + ENTRY_LOADING_GRACE_MS) {
+        // The game is loading a map right now (most likely the boss room): do not give up mid-load.
+        publish('WAITING_FOR_BREACH', 'world-boss-map-loading');
+        return;
+      }
+      if (entryElapsed >= ENTRY_GIVE_UP_MS) {
+        stepOnce('enter-timeout', 'error', `ไม่ได้เข้าห้องบอสภายใน ${Math.round(ENTRY_GIVE_UP_MS / 1000)} วินาที · ยกเลิกและกลับไปฟาร์ม (ไม่ได้เปลี่ยนระยะ/อาชีพ)`);
+        transaction.stage = 'RETURNING';
+        await restoreTransaction(token);
+        return;
+      }
+    }
     if (inRoom) {
+      // Save Mode stayed on for the packet entry; the room needs the game screen (range, job, revive, fighting).
+      const access = await ensureAccess('อยู่ในห้องบอสแล้ว');
+      if (!access?.success) {
+        if (readbackWaitExpired()) {
+          stepOnce('room-unlock-timeout', 'error', `ปลด Save Mode ในห้องบอสไม่ได้นาน ${Math.round(READBACK_GIVE_UP_MS / 1000)} วินาที · ออกจากห้องและกลับจุดฟาร์ม`);
+          transaction.stage = 'EXITING';
+          publish('EXITING', 'world-boss-room-unlock-timeout');
+          return;
+        }
+        publish('WAITING_FOR_ROOM_READBACK', `save-mode-unlock-failed ${access?.reason || ''}`.trim());
+        return;
+      }
+      if (access.acquired) return; // read the room again on the next tick with the screen unlocked
       transaction.enteredRoom = true;
+      if (!Number.isFinite(transaction.roomSeenAt)) transaction.roomSeenAt = now();
+      if (transaction.entryMethod && transaction.entryResultRecorded !== true) {
+        transaction.entryResultRecorded = true;
+        try { recordEntry(transaction.entryMethod, true, ''); } catch {}
+        stepOnce('enter-ok', 'info', `เข้าห้องบอสสำเร็จด้วยวิธี "${ENTRY_METHOD_LABELS[transaction.entryMethod] || transaction.entryMethod}" (ครั้งที่ ${transaction.entryAttempts}) · จำวิธีนี้ไว้ใช้ก่อนรอบหน้า`);
+      }
       const eventEnded = state.statusAvailable && (state.status?.on === false
         || state.status?.current?.fell === true || Boolean(state.status?.current?.outcome));
       if (eventEnded) {
@@ -252,27 +388,33 @@ function createWorldBossController({ request, report = () => {}, log = () => {},
         return;
       }
       // Safety: only touch range/job when both the game scene and the map name in the UI say "boss room".
-      if (state.roomConfirmed !== true) {
+      if (state.roomConfirmed !== true && transaction.rangeChanged !== true && now() - transaction.roomSeenAt >= ROOM_CONFIRM_GIVE_UP_MS) {
+        stepOnce('room-unconfirmed-exit', 'error', `ยืนยันห้องบอสไม่ได้ภายใน ${Math.round(ROOM_CONFIRM_GIVE_UP_MS / 1000)} วินาที (ui=${state.uiMap || '-'}) · ออกจากห้องโดยไม่เปลี่ยนระยะ/อาชีพ`);
+        transaction.stage = 'EXITING';
+        publish('EXITING', 'world-boss-room-unconfirmed');
+        const exited = await exitRoom(token);
+        if (exited.room === true || exited.exited !== true) { publish('WAITING_FOR_EXIT', exited.reason || 'world-boss-exit-unconfirmed'); return; }
+        transaction.stage = 'RETURNING';
+        await restoreTransaction(token);
+        return;
+      }
+      if (state.roomConfirmed !== true && transaction.rangeChanged !== true) {
         stepOnce('room-unconfirmed', 'warning', `อยู่ในฉากห้องบอส แต่ชื่อแมพบนจอยังไม่ใช่ห้องบอส (ui=${state.uiMap || '-'}) · ยังไม่เปลี่ยนระยะ/อาชีพ`);
         publish('WAITING_FOR_ROOM_READBACK', `world-boss-map-name-unconfirmed ui=${state.uiMap || '-'}`);
         return;
       }
       stepOnce('room-confirmed', 'info', 'ยืนยันแล้วว่าอยู่ในห้องบอส (ฉากเกม + ชื่อแมพ)');
-      await action('worldBossSetRange', token, { rangeEnabled: false, rangeRadius: transaction.rangeRadius });
+      await action('worldBossSetRange', token, { rangeEnabled: false, rangeRadius: normalizeRangeRadius(transaction.rangeRadius) });
       if (transaction.rangeChanged !== true) stepOnce('range-off', 'info', 'ปิดระยะในห้องบอสแล้ว');
       transaction.rangeChanged = true;
       if (state.lifeState === 'dead') {
         qualifyingSince = 0;
         qualifyingLastReadAt = 0;
-        if (!reviveRequested) {
-          publish('REVIVING');
-          stepOnce('', 'warning', 'ตัวละครตายในห้องบอส · กดฟื้น');
-          await action('worldBossRevive', token, {});
-          reviveRequested = true;
-        } else publish('REVIVING', 'waiting-for-revive');
+        await reviveInRoom(token);
         return;
       }
-      reviveRequested = false;
+      lastReviveAt = 0;
+      reviveAttempts = 0;
       if (transaction.stage === 'ENTRY') {
         transaction.stage = 'FIGHTING';
       }
@@ -297,9 +439,7 @@ function createWorldBossController({ request, report = () => {}, log = () => {},
       if (fresh.lifeState === 'dead') {
         qualifyingSince = 0;
         qualifyingLastReadAt = 0;
-        publish('REVIVING');
-        await action('worldBossRevive', token, {});
-        reviveRequested = true;
+        await reviveInRoom(token);
         return;
       }
       if (!fresh.statusAvailable || !fresh.quotaAvailable) {
@@ -348,17 +488,14 @@ function createWorldBossController({ request, report = () => {}, log = () => {},
         publish('WAITING_FOR_EXIT', exited.reason || 'world-boss-exit-unconfirmed');
         return;
       }
-    } else if (transaction.stage === 'ENTRY' && enabled && state.sceneReady === true && state.statusAvailable && state.status?.on === true) {
+    } else if (transaction.stage === 'ENTRY' && enabled && state.statusAvailable && state.status?.on === true) {
       // Avoid spending quota on repeated clicks while the scene transition is pending.
-      if (now() - transaction.entryRequestedAt >= 20_000 && transaction.entryAttempts < 3) {
-        publish('ENTERING');
-        transaction.entryRequestedAt = now();
-        transaction.entryAttempts += 1;
-        const retried = await action('worldBossEnter', token, {});
-        log(`enter: ${retried.reason || 'sent'}`);
-        stepOnce(`enter-${transaction.entryAttempts}`, 'warning', `ยังไม่เข้าห้อง · ส่งคำสั่งเข้าใหม่ครั้งที่ ${transaction.entryAttempts}`);
-      } else if (now() - transaction.entryRequestedAt >= 20_000 && transaction.entryAttempts >= 3) {
-        stepOnce('enter-failed', 'error', 'เข้าห้องบอสไม่สำเร็จหลังลอง 3 ครั้ง · ยกเลิกและกลับจุดฟาร์ม (ไม่ได้เปลี่ยนระยะ/อาชีพ)');
+      if (state.mapLoading === true) publish('WAITING_FOR_BREACH', 'world-boss-map-loading');
+      else if (now() - transaction.entryRequestedAt >= 20_000 && transaction.entryAttempts < MAX_ENTRY_ATTEMPTS) {
+        await tryEnter(token);
+      } else if (now() - transaction.entryRequestedAt >= 20_000 && transaction.entryAttempts >= MAX_ENTRY_ATTEMPTS) {
+        if (transaction.entryMethod && transaction.entryResultRecorded !== true) { try { recordEntry(transaction.entryMethod, false, 'no-room-after-send'); } catch {} transaction.entryResultRecorded = true; }
+        stepOnce('enter-failed', 'error', `เข้าห้องบอสไม่สำเร็จหลังลอง ${MAX_ENTRY_ATTEMPTS} ครั้ง (ทุกวิธี) · ยกเลิกและกลับจุดฟาร์ม (ไม่ได้เปลี่ยนระยะ/อาชีพ)`);
         transaction.stage = 'RETURNING';
         await restoreTransaction(token);
         return;
@@ -370,7 +507,7 @@ function createWorldBossController({ request, report = () => {}, log = () => {},
       await restoreTransaction(token);
       return;
     } else if (transaction.stage === 'ENTRY' && enabled && state.sceneReady === true
-      && now() - transaction.entryRequestedAt >= 20_000 && transaction.entryAttempts >= 3) {
+      && now() - transaction.entryRequestedAt >= 20_000 && transaction.entryAttempts >= MAX_ENTRY_ATTEMPTS) {
       transaction.stage = 'RETURNING';
       await restoreTransaction(token);
       return;
@@ -383,6 +520,12 @@ function createWorldBossController({ request, report = () => {}, log = () => {},
       transaction.stage = 'RETURNING';
     } else if (transaction.stage !== 'RETURNING') {
       qualifyingSince = 0;
+      if (readbackWaitExpired()) {
+        stepOnce('readback-timeout', 'error', `อ่านสถานะห้องบอสไม่ได้นาน ${Math.round(READBACK_GIVE_UP_MS / 1000)} วินาที · กลับจุดฟาร์ม`);
+        transaction.stage = 'RETURNING';
+        await restoreTransaction(token);
+        return;
+      }
       publish('WAITING_FOR_ROOM_READBACK', 'world-boss-room-state-unconfirmed');
       return;
     }
@@ -400,11 +543,22 @@ function createWorldBossController({ request, report = () => {}, log = () => {},
       publish('RETURNING', result?.reason || 'returning-to-origin');
       return;
     }
-    stepOnce('complete', 'info', 'กลับถึงจุดฟาร์มแล้ว · จบรอบ World Boss');
-    completedEventKey = transaction.eventKey === 'latch:active' ? 'latch:completed' : (transaction.eventKey || 'latch:completed');
-    completedAt = now();
+    const roundKey = transaction.eventKey || 'latch:active';
+    const failedRounds = failedEntryRounds.get(roundKey) || 0;
+    if (transaction.enteredRoom !== true && transaction.skipWalk !== true && failedRounds < ENTRY_RETRY_ROUNDS) {
+      // Never got into the room: try this same boss once more instead of waiting for the next spawn.
+      failedEntryRounds.set(roundKey, failedRounds + 1);
+      stepOnce('', 'warning', 'กลับถึงจุดฟาร์มแล้ว แต่รอบนี้ยังไม่ได้เข้าห้อง · จะลองเข้าบอสรอบนี้อีก 1 ครั้ง');
+      stepsDone.clear();
+    } else {
+      stepOnce('complete', 'info', 'กลับถึงจุดฟาร์มแล้ว · จบรอบ World Boss');
+      completedEventKey = transaction.eventKey === 'latch:active' ? 'latch:completed' : (transaction.eventKey || 'latch:completed');
+      completedAt = now();
+    }
     eventWasActive = true;
     transaction = null;
+    lastReviveAt = 0;
+    reviveAttempts = 0;
     qualifyingSince = 0;
     qualifyingLastReadAt = 0;
     publish(enabled ? 'COMPLETE' : 'OFF');
@@ -445,4 +599,4 @@ function createWorldBossController({ request, report = () => {}, log = () => {},
   return { start, stop, dispose, snapshot };
 }
 
-module.exports = { createWorldBossController, normalizeWorldBossQuota, INTERVAL_MS };
+module.exports = { createWorldBossController, normalizeWorldBossQuota, normalizeRangeRadius, INTERVAL_MS, REVIVE_RETRY_MS, READBACK_GIVE_UP_MS };

@@ -7,6 +7,7 @@ const ON_FARM_MAP_NATIVE_MAX_MS = 15_000;
 // Lie dead at the farm spot this long first (the game may still revive the character there); if the
 // town revive button is still showing after that, revive in town and walk back on a normal channel.
 const DEATH_WAIT_MS = 30_000;
+const RECOVER_DELAY_MS = 20_000;
 // Walking back counts as arrived only within 1 cell of the saved spot (Auto stays off until then).
 const ARRIVAL_TOLERANCE_CELLS = 1;
 // Once at the spot, Auto may fight this far away before the app walks back again.
@@ -14,6 +15,7 @@ const FARM_RANGE_MIN_CELLS = 5;
 
 function createAutoFarmController({ request, report = () => {}, onTraveling = async () => {}, chooseChannel = async () => null, now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout }) {
   let generation = 0; let enabled = false; let stopping = false; let phase = 'OFF'; let error = ''; let timer = null; let running = false;
+  let lastReviveRequestAt = 0;
   let point = null; let config = {}; let deadHandled = false; let reviveWaitSince = 0; let lifeUnknownSince = 0; let retries = 0; let mapTravelRequested = ''; let mapTravelStartedAt = 0; let travelAttempts = 0; let lastProgress = null; let missingLocationSince = 0; let nextPollDelay = 1000;
   let exactFarmCellArrival = false;
   let awayOnFarmMapSince = 0;
@@ -50,12 +52,18 @@ function createAutoFarmController({ request, report = () => {}, onTraveling = as
   const setTraveling = async (value, token = null) => {
     if (traveling === (value === true)) return;
     const next = value === true;
-    await onTraveling(next);
-    if (next && token !== null && !active(token)) {
-      await onTraveling(false);
+    if (!next) {
+      // Leaving travel must always end in "not traveling", even if cleanup (Save Mode restore etc.) fails,
+      // otherwise every later stop/start keeps retrying it and the farm gets stuck.
+      try { await onTraveling(false); } finally { traveling = false; }
       return;
     }
-    traveling = next;
+    await onTraveling(true);
+    if (token !== null && !active(token)) {
+      try { await onTraveling(false); } finally { traveling = false; }
+      return;
+    }
+    traveling = true;
   };
   const setControl = async (name, desired, token) => {
     let current = await state(token);
@@ -74,7 +82,16 @@ function createAutoFarmController({ request, report = () => {}, onTraveling = as
   const handleDeath = async (token) => {
     const current = await state(token);
     if (deadSince === null) deadSince = now();
-    if (deadHandled && !nativeReviveManaged) { emit('WAITING_FOR_TOWN_REVIVE'); return; }
+    if (deadHandled && !nativeReviveManaged) {
+      // Town revive was asked for but the character is still dead: ask again (the bridge tries the next method) every 10 s.
+      if (now() - (lastReviveRequestAt || 0) >= 10_000) {
+        lastReviveRequestAt = now();
+        const again = await call('farmRevive', {}, token).catch((failure) => ({ success: false, reason: failure.message }));
+        emit('WAITING_FOR_TOWN_REVIVE', again.success ? again.reason || 'town-revive-requested-again' : again.reason || 'town-revive-retry-failed');
+        return;
+      }
+      emit('WAITING_FOR_TOWN_REVIVE'); return;
+    }
     if (!deadHandled) {
       // First dead reading: stop app movement and lie dead; the game may still revive in place.
       await call('farmForgetMovementOwnership', {}, token);
@@ -93,12 +110,24 @@ function createAutoFarmController({ request, report = () => {}, onTraveling = as
     if (!active(token)) return;
     emit('DEATH_DETECTED', 'dead-too-long-reviving-in-town');
     if (current.lock === 'true') await setControl('lock', false, token);
+    lastReviveRequestAt = now();
     const revive = await call('farmRevive', {}, token);
     if (!revive.success) throw new Error(revive.reason || 'revive-unavailable');
     deadHandled = true; nativeReviveManaged = false;
     reviveWaitSince = now();
     retries = 0;
     emit('RETURNING_TO_TOWN', revive.reason || 'town-revive-requested');
+  };
+  // Farm mode is a standing order from the player: a failed step never switches it off. Clean up, wait, start over.
+  const pauseAndRetry = async (reason, token) => {
+    emit('RECOVERING', reason);
+    await request({ requestId: randomUUID(), action: 'farmStop' }).catch(() => {});
+    // A failed cleanup here must not escape the tick: the loop would never be scheduled again.
+    await setTraveling(false, token).catch(() => {});
+    deadHandled = false; nativeReviveManaged = false; reviveWaitSince = 0; lifeUnknownSince = 0; retries = 0; // deadSince kept: still dead = no new 30 s wait
+    travelAttempts = 0; mapTravelRequested = ''; mapTravelStartedAt = 0; lastProgress = null; missingLocationSince = 0;
+    settledAtFarm = false; nearNotExactSince = 0; nativeObserveUntil = 0;
+    nextPollDelay = RECOVER_DELAY_MS;
   };
   const tick = async (token) => {
     if (!active(token) || running) return;
@@ -135,15 +164,14 @@ function createAutoFarmController({ request, report = () => {}, onTraveling = as
         emit('WAITING_FOR_LIFE_STATE', 'save-mode-unlocked-reading-life-state');
         return;
       }
+      if (lifeState === 'alive' && !deadHandled) deadSince = null;
       if (lifeState === 'dead') {
         lifeUnknownSince = 0;
         await releaseMovement(token, current.walkKeysHeld);
         if (current.auto !== 'true') await setTraveling(true, token);
         if (!active(token)) return;
         if (!nativeReviveManaged && deadHandled && reviveWaitSince && now() - reviveWaitSince >= 90_000) {
-          enabled = false; emit('ERROR', 'town-revive-readback-timeout');
-          await request({ requestId: randomUUID(), action: 'farmStop' }).catch(() => {});
-          await setTraveling(false, token);
+          await pauseAndRetry('town-revive-readback-timeout', token);
           return;
         }
         await handleDeath(token);
@@ -213,9 +241,7 @@ function createAutoFarmController({ request, report = () => {}, onTraveling = as
       if (deadHandled) {
         if (lifeState !== 'alive' || !mapReadbackReady) {
           if (reviveWaitSince && now() - reviveWaitSince >= 90_000) {
-            enabled = false; emit('ERROR', 'town-revive-readback-timeout');
-            await request({ requestId: randomUUID(), action: 'farmStop' }).catch(() => {});
-            await setTraveling(false, token);
+            await pauseAndRetry('town-revive-readback-timeout', token);
             return;
           }
           nextPollDelay = 350;
@@ -235,9 +261,7 @@ function createAutoFarmController({ request, report = () => {}, onTraveling = as
       if (lifeState === 'unknown') {
         if (!lifeUnknownSince) lifeUnknownSince = now();
         if (now() - lifeUnknownSince >= 30_000) {
-          enabled = false; emit('ERROR', 'character-life-state-unavailable');
-          await request({ requestId: randomUUID(), action: 'farmStop' }).catch(() => {});
-          await setTraveling(false, token);
+          await pauseAndRetry('character-life-state-unavailable', token);
           return;
         }
         nextPollDelay = 350;
@@ -331,7 +355,7 @@ function createAutoFarmController({ request, report = () => {}, onTraveling = as
         nextPollDelay = 200;
         emit(mapTravelRequested ? 'WAITING_FOR_MAP' : 'RETURNING_TO_MAP');
         if (mapTravelRequested === point.mapKey && now() - mapTravelStartedAt < 60000) return;
-        if (mapTravelRequested === point.mapKey) { travelAttempts += 1; if (travelAttempts > 3) { enabled = false; emit('ERROR', 'farm-map-travel-timeout'); await request({ requestId: randomUUID(), action: 'farmStop' }).catch(() => {}); await setTraveling(false, token); return; } }
+        if (mapTravelRequested === point.mapKey) { travelAttempts += 1; if (travelAttempts > 3) { await pauseAndRetry('farm-map-travel-timeout', token); return; } }
         const result = await call('farmTravelStep', { anchor: { mapKey: point.mapKey, mapName: point.mapName, x: point.x, y: point.y, tolerance: config.arrivalTolerance ?? ARRIVAL_TOLERANCE_CELLS } }, token);
         if (!result.success) throw new Error(result.reason || 'farm-map-travel-unavailable');
         if (result.reason === 'waiting-for-map-readback') {
@@ -352,7 +376,7 @@ function createAutoFarmController({ request, report = () => {}, onTraveling = as
       if (!coordsValid) {
         if (!missingLocationSince) missingLocationSince = now();
         nextPollDelay = 200;
-        if (now() - missingLocationSince >= 5000) { enabled = false; emit('ERROR', 'coordinates-unavailable'); await request({ requestId: randomUUID(), action: 'farmStop' }).catch(() => {}); await setTraveling(false, token); }
+        if (now() - missingLocationSince >= 5000) { await pauseAndRetry('coordinates-unavailable', token); }
         else emit('WAITING_FOR_LOCATION', 'coordinates-unavailable');
         return;
       }
@@ -361,7 +385,7 @@ function createAutoFarmController({ request, report = () => {}, onTraveling = as
       if (!lastProgress || lastProgress.mapKey !== current.mapKey || Math.abs(lastProgress.x - Number(current.x)) > 0.05 || Math.abs(lastProgress.y - Number(current.y)) > 0.05) lastProgress = { mapKey: current.mapKey, x: Number(current.x), y: Number(current.y), at: now() };
       else if (now() - lastProgress.at >= 2500) {
         travelAttempts += 1;
-        if (travelAttempts > 3) { enabled = false; emit('ERROR', 'farm-movement-stalled'); await request({ requestId: randomUUID(), action: 'farmStop' }).catch(() => {}); await setTraveling(false, token); return; }
+        if (travelAttempts > 3) { await pauseAndRetry('farm-movement-stalled', token); return; }
         lastProgress = { ...lastProgress, at: now() };
         emit('RETRYING', `movement-no-progress (${travelAttempts}/3)`);
       }
@@ -382,16 +406,17 @@ function createAutoFarmController({ request, report = () => {}, onTraveling = as
       if (!active(token) || failure.message === 'cancelled') return;
       retries += 1;
       if (retries <= 3) emit('RETRYING', `${failure.message || 'farm-recovery-failed'} (${retries}/3)`);
-      else { enabled = false; emit('ERROR', failure.message || 'farm-recovery-failed'); await request({ requestId: randomUUID(), action: 'farmStop' }).catch(() => {}); await setTraveling(false, token); }
+      else { await pauseAndRetry(failure.message || 'farm-recovery-failed', token); }
     } finally { running = false; }
   };
-  const schedule = (token) => { if (active(token)) timer = setTimer(async () => { await tick(token); schedule(token); }, nextPollDelay); };
+  // Always schedule the next tick, even if this one threw, so the farm loop can never die silently.
+  const schedule = (token) => { if (active(token)) timer = setTimer(async () => { try { await tick(token); } catch {} schedule(token); }, nextPollDelay); };
   const start = (farmPoint, farmConfig = {}) => {
     if (!farmPoint) return { success: false, reason: 'farm-point-not-saved' };
     if (stopping) return { success: false, reason: 'auto-farm-stopping' };
     if (enabled) return { success: true, reason: 'already-running' };
     generation += 1; enabled = true; point = { ...farmPoint }; config = { ...farmConfig }; deadHandled = false; nativeReviveManaged = false; nativeMovementSince = null; nativeObserveUntil = 0; retries = 0; mapTravelRequested = ''; mapTravelStartedAt = 0; travelAttempts = 0; lastProgress = null; missingLocationSince = 0; nextPollDelay = 1000; exactFarmCellArrival = false; readyMapKey = ''; awayOnFarmMapSince = 0; deadSince = null; settledAtFarm = false; nearNotExactSince = 0; channelMoveAttempts = 0; liveChannel = null;
-    const token = generation; emit('STARTING'); void tick(token).finally(() => schedule(token));
+    const token = generation; emit('STARTING'); void tick(token).catch(() => {}).finally(() => schedule(token));
     return { success: true, reason: 'auto-farm-started' };
   };
   const stop = async () => {
@@ -401,8 +426,11 @@ function createAutoFarmController({ request, report = () => {}, onTraveling = as
     let result;
     try { result = await request({ requestId: randomUUID(), action: 'farmStop' }); }
     catch (failure) { result = { success: false, reason: failure.message || 'farm-stop-cleanup-failed' }; }
-    await setTraveling(false);
-    stopping = false; running = false; emit('OFF', result.success ? '' : result.reason || 'farm-stop-cleanup-failed');
+    // stopping must be cleared whatever happens, otherwise start() answers "auto-farm-stopping" forever.
+    try { await setTraveling(false); }
+    catch (failure) { if (result.success) result = { success: false, reason: failure.message || 'farm-stop-cleanup-failed' }; }
+    finally { stopping = false; running = false; }
+    emit('OFF', result.success ? '' : result.reason || 'farm-stop-cleanup-failed');
     return { success: result.success === true, reason: result.success ? 'auto-farm-stopped' : result.reason || 'farm-stop-cleanup-failed' };
   };
   const update = async (farmPoint, farmConfig = config) => {

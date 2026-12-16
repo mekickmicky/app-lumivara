@@ -31,7 +31,7 @@ function pageBridgeSource() {
     let farmCanvasStartPosition = null;
     let farmCanvasRetryCount = 0;
     let autoPolicyEnabled = false;
-    let townReviveRequestSent = false;
+    let townReviveRequestSent = false; let townReviveRequestAt = 0; let townReviveAttempts = 0;
     const sceneMovementTracker = { scene: null, player: null, mapKey: '', position: null, startedAt: 0, progressAt: 0, active: false };
     let buffActionEpoch = 0;
     let farmCanvasObserver = null;
@@ -61,7 +61,7 @@ function pageBridgeSource() {
     // player's job and whether they are flagged for PK.
     const playerInfo = { byN: new Map(), byId: new Map(), byName: new Map() };
     window[Symbol.for('lumivara.controller.playerInfo')] = playerInfo;
-    const PK_STATUS_PATTERN = /outlaw|^pk|pk$|bounty|murder/i;
+    const PK_STATUS_PATTERN = /out[ _-]?law|^pk|pk$|bounty|murder/i;
     const observePlayers = (data) => {
       if (data.indexOf('"players":[') < 0) return;
       let packet;
@@ -95,10 +95,31 @@ function pageBridgeSource() {
         for (const [key, record] of playerInfo.byN) if (!playerInfo.byId.has(record.id)) playerInfo.byN.delete(key);
       }
     };
+    // Own statuses from snapshot "self". spawnguard (after revive) / entryguard (on entering a map) = the
+    // short PK immunity; an outlaw-like id is a GUESS (not seen in captures yet).
+    const selfStatusState = { guardUntil: 0, guardId: '', outlawUntil: 0, ids: [], at: 0 };
+    window[Symbol.for('lumivara.controller.selfStatus')] = selfStatusState;
+    const observeSelfStatuses = (data) => {
+      const at = data.indexOf('"self":{');
+      if (at < 0 || data.indexOf('"statuses":[', at) < 0) return;
+      let packet;
+      try { packet = JSON.parse(data); } catch { return; }
+      const statuses = packet?.self?.statuses;
+      if (!Array.isArray(statuses)) return;
+      let guardUntil = 0; let guardId = ''; let outlawUntil = 0;
+      for (const row of statuses) {
+        const id = String(row?.id || '');
+        const until = Number(row?.until) || 0;
+        if (/guard$/i.test(id) && /spawn|entry/i.test(id) && until > guardUntil) { guardUntil = until; guardId = id; }
+        if (PK_STATUS_PATTERN.test(id) && until > outlawUntil) outlawUntil = until || Date.now() + 60_000;
+      }
+      Object.assign(selfStatusState, { guardUntil, guardId, outlawUntil, ids: statuses.map((row) => String(row?.id || '')).slice(0, 20), at: Date.now() });
+    };
     const observeIncomingPacket = (event) => {
       const data = event?.data;
       if (typeof data !== 'string') return;
       observePlayers(data);
+      observeSelfStatuses(data);
       const at = data.indexOf('"channelOnline":[');
       if (at < 0) return;
       const end = data.indexOf(']', at);
@@ -383,7 +404,7 @@ function pageBridgeSource() {
         : Number.isFinite(hp) && hp > 0 && !deathControlVisible && !sceneDead ? 'alive' : 'unknown';
       const lifeStateReason = sceneDead ? 'scene-dead-flag' : deathControlVisible ? 'death-control-visible'
         : Number.isFinite(hp) && hp > 0 ? 'positive-hp' : Number.isFinite(hp) ? 'zero-hp-without-town-revive-control' : 'hp-unavailable';
-      if (lifeState === 'alive') townReviveRequestSent = false;
+      if (lifeState === 'alive') { townReviveRequestSent = false; townReviveAttempts = 0; }
       return { lifeState, lifeStateReason, hp, hpAvailable: Number.isFinite(hp), sceneDead, reviveButtonVisible, reviveHereVisible,
         reviveButtonEnabled: reviveButtonVisible && !reviveButton.disabled };
     };
@@ -598,7 +619,19 @@ function pageBridgeSource() {
         selectorVisible, screenSaver: saverActive, saverText, saverClassId,
         classReliable: !saverActive || Boolean(saverClassId),
         socketState: (() => { const socket = window[socketKey]; return !socket ? 'none' : ['connecting', 'open', 'closing', 'closed'][socket.readyState] || String(socket.readyState); })(),
-        packetSender: typeof window[packetSenderKey] === 'function' };
+        packetSender: typeof window[packetSenderKey] === 'function', ...(() => {
+          // Shared with the early socket bridge through a symbol (different script scope).
+          const self = window[Symbol.for('lumivara.controller.selfStatus')] || { guardUntil: 0, guardId: '', outlawUntil: 0, ids: [], at: 0 };
+          const fresh = self.at > 0; // statuses only come when they change; 'until' decides expiry
+          // Outlaw also shows as a chip in #status-bar (user 2026-12-16): match "outlaw" / "out law" in its text, tooltip, image alt/src or class.
+          const outlawChips = [...(document.getElementById('status-bar')?.querySelectorAll('.status-chip') || [])].filter((chip) => !chip.classList.contains('expired'))
+            .map((chip) => [chip.textContent, chip.getAttribute('title'), chip.getAttribute('aria-label'), chip.className, chip.querySelector('img')?.getAttribute('alt'), chip.querySelector('img')?.getAttribute('src'), chip.querySelector('img')?.getAttribute('title')].map((value) => String(value || '')).join(' '))
+            .filter((text) => /out[ _-]?law/i.test(text));
+          return { pkGuardActive: fresh && self.guardUntil > Date.now(), pkGuardUntil: fresh ? self.guardUntil : 0, pkGuardId: fresh ? self.guardId : '',
+            outlawActive: (fresh && self.outlawUntil > Date.now()) || outlawChips.length > 0, outlawFromStatusBar: outlawChips.length > 0,
+            outlawChipText: outlawChips.join(' | ').replace(/\\s+/g, ' ').trim().slice(0, 160),
+            selfStatusesFresh: fresh, selfStatusIds: fresh ? [...self.ids] : [] };
+        })() };
     };
     const clickBuffControl = (name, index = 0, policyAuthorized = false) => {
       if (name === 'auto-play' && !policyAuthorized) return false;
@@ -975,50 +1008,138 @@ function pageBridgeSource() {
       const percentText = document.querySelector('#target-frame .tf-part b')?.textContent || '';
       const percent = Number.parseFloat(percentText.replace(',', '.'));
       return { success: true, status: statusResult, mine: mineResult, statusAvailable: Boolean(statusResult), quotaAvailable: Boolean(mineResult),
-        sceneReady: Boolean(scene?.player && !scene.mapLoading && typeof scene.area === 'string' && scene.area), localReadAvailable: Boolean(scene?.player), room: scene?.area === 'breach',
-        roomConfirmed: scene?.area === 'breach' && uiInBossRoom, uiMap: uiMapValues.join('|') || null,
+        sceneReady: Boolean(scene?.player && !scene.mapLoading && typeof scene.area === 'string' && scene.area), localReadAvailable: Boolean(scene?.player), room: scene?.area === 'breach', mapLoading: scene?.mapLoading === true,
+        // Boss room proof: breach scene AND (UI map name says breach OR the World Boss mob is in the scene).
+        roomConfirmed: scene?.area === 'breach' && (uiInBossRoom || Object.values(scene?.mobs || {}).some((mob) => mob?.body?.getData?.('worldBoss') === true)),
+        uiMap: uiMapValues.join('|') || null,
         rewardEligible: Boolean(target?.textContent?.includes('✓ ได้รับรางวัล')),
         contributionPercent: Number.isFinite(percent) ? percent : null,
         lifeState: readCharacterLifeState().lifeState, exitCapability: true, rangeEnabled: document.getElementById('bot-range-enabled')?.checked === true,
         rangeRadius: Number(document.getElementById('bot-range-radius')?.value) || null };
     };
-    const worldBossEnter = async () => {
-      const bossState = await worldBossState();
-      if (!bossState.statusAvailable || !bossState.quotaAvailable || !bossState.status || !bossState.mine) return { success: false, reason: 'world-boss-data-unavailable' };
-      const event = bossState.status.current;
-      if (bossState.status.on !== true || !event || event.area !== 'breach' || event.fell === true || event.outcome) return { success: false, reason: 'world-boss-event-inactive' };
-      const count = bossState.mine.count;
-      const limit = bossState.mine.limit;
-      if (!Number.isInteger(count) || count < 0 || !Number.isInteger(limit) || limit < 0) return { success: false, reason: 'world-boss-quota-unavailable' };
-      if (limit - Math.min(count, limit) <= 0) return { success: false, reason: 'world-boss-quota-exhausted' };
-      if (bossState.room === true) return { success: true, reason: 'world-boss-already-in-room' };
-      // Same packet the game sends from the World Boss window's enter button. The server answers
-      // {"type":"moving","area":"breach"} and the client reconnects to the breach area.
-      if (sendAllowedPacket({ type: 'breachEnter' })) {
-        const deadline = Date.now() + 8000;
-        while (Date.now() < deadline) {
-          const game = window[Symbol.for('lumivara.controller.visualLabGame')]?.();
-          const scene = game?.scene?.getScenes?.(true)?.find((row) => row.player) || game?.scene?.getScenes?.(false)?.find((row) => row.player) || null;
-          if (scene?.area === 'breach' || scene?.mapLoading) return { success: true, reason: 'world-boss-enter-packet-sent' };
-          await new Promise((resolve) => setTimeout(resolve, 200));
-        }
-        return { success: true, reason: 'world-boss-enter-packet-sent-unconfirmed' };
+    // Ways to get into the World Boss room. The controller tries them in turn and remembers the one that worked.
+    //  packet: the game's own sender with {"type":"breachEnter"} (captured from the client)
+    //  socket: the same packet written straight to the page websocket
+    //  button: open the World Boss window and click its enter button
+    //  pointer: same button, but with a full pointer/mouse event sequence (for handlers on pointerdown/mousedown)
+    //  trusted: same button, clicked with a real OS-level mouse event sent by the app (Electron sendInputEvent)
+    const WORLD_BOSS_ENTRY_METHODS = ['packet', 'socket', 'button', 'pointer', 'trusted'];
+    const bossScene = () => {
+      const game = window[Symbol.for('lumivara.controller.visualLabGame')]?.();
+      return game?.scene?.getScenes?.(true)?.find((row) => row.player) || game?.scene?.getScenes?.(false)?.find((row) => row.player) || null;
+    };
+    const waitForBreachMove = async (ms) => {
+      const deadline = Date.now() + ms;
+      while (Date.now() < deadline) {
+        const scene = bossScene();
+        if (scene?.area === 'breach' || scene?.mapLoading) return true;
+        await new Promise((resolve) => setTimeout(resolve, 200));
       }
-      if (bossState.sceneReady !== true) return { success: false, reason: 'world-boss-scene-unavailable' };
+      return false;
+    };
+    const openWorldBossWindow = async () => {
       const opener = document.querySelector('#world-boss-button');
-      if (!opener || !isVisible(opener) || opener.disabled) return { success: false, reason: 'world-boss-button-unavailable' };
-      const window = document.querySelector('#world-boss-window');
-      if (!window || !isVisible(window)) opener.click();
+      let windowElement = document.querySelector('#world-boss-window');
+      const openedHere = !windowElement || !isVisible(windowElement);
+      if (openedHere) {
+        if (!opener || !isVisible(opener) || opener.disabled) return { success: false, reason: !opener ? 'world-boss-button-missing' : opener.disabled ? 'world-boss-button-disabled' : 'world-boss-button-hidden' };
+        opener.click();
+      }
       const deadline = Date.now() + 3000;
       let enter = null;
       while (Date.now() < deadline) {
-        enter = document.querySelector('#world-boss-window button[data-wbw-go="enter"]');
-        if (enter && isVisible(enter) && !enter.disabled) break;
+        windowElement = document.querySelector('#world-boss-window');
+        enter = windowElement?.querySelector('button[data-wbw-go="enter"]') || null;
+        if (windowElement && isVisible(windowElement) && enter && isVisible(enter)) break;
         await new Promise((resolve) => setTimeout(resolve, 100));
       }
-      if (!enter || !isVisible(enter) || enter.disabled) return { success: false, reason: 'world-boss-enter-unavailable' };
-      enter.click();
-      return { success: true, reason: 'world-boss-enter-clicked' };
+      if (!windowElement || !isVisible(windowElement)) return { success: false, reason: 'world-boss-window-not-opened', openedHere };
+      if (!enter || !isVisible(enter)) return { success: false, reason: 'world-boss-enter-button-missing', openedHere };
+      return { success: true, enter, enterDisabled: enter.disabled === true, enterText: enter.textContent?.trim() || '', openedHere };
+    };
+    const sendEntryByMethod = async (method) => {
+      if (method === 'packet') {
+        if (typeof window[packetSenderKey] !== 'function') return { sent: false, reason: 'game-packet-sender-unavailable' };
+        return { sent: window[packetSenderKey]({ type: 'breachEnter' }) === true, reason: 'packet-sender-refused' };
+      }
+      if (method === 'socket') {
+        const socket = window[socketKey];
+        if (!socket || socket.readyState !== NativeWebSocket.OPEN) return { sent: false, reason: 'page-socket-not-open' };
+        try { socket.send(JSON.stringify({ type: 'breachEnter' })); return { sent: true }; } catch (error) { return { sent: false, reason: 'page-socket-send-failed' }; }
+      }
+      if (method === 'button') {
+        const opened = await openWorldBossWindow();
+        if (!opened.success) return { sent: false, reason: opened.reason };
+        if (opened.enterDisabled) return { sent: false, reason: 'world-boss-enter-button-disabled' };
+        opened.enter.click();
+        return { sent: true };
+      }
+      if (method === 'pointer') {
+        const opened = await openWorldBossWindow();
+        if (!opened.success) return { sent: false, reason: opened.reason };
+        if (opened.enterDisabled) return { sent: false, reason: 'world-boss-enter-button-disabled' };
+        const rect = opened.enter.getBoundingClientRect();
+        const options = { bubbles: true, cancelable: true, composed: true, view: window, button: 0, buttons: 1, clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2, pointerId: 1, pointerType: 'mouse', isPrimary: true };
+        for (const type of ['pointerover', 'pointerenter', 'mouseover', 'pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) {
+          const EventType = type.startsWith('pointer') && typeof PointerEvent === 'function' ? PointerEvent : MouseEvent;
+          opened.enter.dispatchEvent(new EventType(type, type.endsWith('up') || type === 'click' ? { ...options, buttons: 0 } : options));
+        }
+        return { sent: true };
+      }
+      return { sent: false, reason: 'unknown-entry-method' };
+    };
+    // For the "trusted" method: the app clicks this spot with a real mouse event.
+    const worldBossEnterButtonRect = async () => {
+      const opened = await openWorldBossWindow();
+      if (!opened.success) return { success: false, reason: opened.reason };
+      if (opened.enterDisabled) return { success: false, reason: 'world-boss-enter-button-disabled' };
+      const rect = opened.enter.getBoundingClientRect();
+      return { success: true, x: Math.round(rect.left + rect.width / 2), y: Math.round(rect.top + rect.height / 2), zoom: window.devicePixelRatio || 1 };
+    };
+    const worldBossEnter = async (method = 'packet', force = false) => {
+      const bossState = await worldBossState();
+      if (force) {
+        // Test button: try this one method even if the boss looks inactive, and report what happened.
+        if (bossState.room === true) return { success: true, method, moved: true, reason: 'world-boss-already-in-room' };
+        const forcedSent = method === 'trusted' ? { sent: false, reason: 'trusted-runs-in-app' } : await sendEntryByMethod(method);
+        if (!forcedSent.sent) return { success: false, method, reason: forcedSent.reason || 'world-boss-entry-not-sent' };
+        const forcedMoved = await waitForBreachMove(6000);
+        return { success: true, method, moved: forcedMoved, reason: forcedMoved ? 'world-boss-entry-moving' : 'world-boss-entry-sent-unconfirmed' };
+      }
+      if (!bossState.statusAvailable || !bossState.quotaAvailable || !bossState.status || !bossState.mine) return { success: false, method, reason: 'world-boss-data-unavailable' };
+      const event = bossState.status.current;
+      if (bossState.status.on !== true || !event || event.area !== 'breach' || event.fell === true || event.outcome) return { success: false, method, reason: 'world-boss-event-inactive' };
+      const count = bossState.mine.count;
+      const limit = bossState.mine.limit;
+      if (!Number.isInteger(count) || count < 0 || !Number.isInteger(limit) || limit < 0) return { success: false, method, reason: 'world-boss-quota-unavailable' };
+      if (limit - Math.min(count, limit) <= 0) return { success: false, method, reason: 'world-boss-quota-exhausted' };
+      if (bossState.room === true) return { success: true, method, moved: true, reason: 'world-boss-already-in-room' };
+      const chosen = WORLD_BOSS_ENTRY_METHODS.includes(method) ? method : 'packet';
+      if (chosen === 'trusted') return { success: false, method: chosen, reason: 'trusted-runs-in-app' };
+      const sent = await sendEntryByMethod(chosen);
+      if (!sent.sent) return { success: false, method: chosen, reason: sent.reason || 'world-boss-entry-not-sent' };
+      const moved = await waitForBreachMove(6000);
+      return { success: true, method: chosen, moved, reason: moved ? 'world-boss-entry-moving' : 'world-boss-entry-sent-unconfirmed' };
+    };
+    // Dry run for the World Boss page: checks every entry method without entering (works when no boss is up).
+    const worldBossEntryCheck = async () => {
+      const bossState = await worldBossState();
+      const socket = window[socketKey];
+      const opened = await openWorldBossWindow();
+      const methods = {
+        packet: typeof window[packetSenderKey] === 'function' ? { ready: true } : { ready: false, reason: 'game-packet-sender-unavailable' },
+        socket: socket && socket.readyState === NativeWebSocket.OPEN ? { ready: true } : { ready: false, reason: 'page-socket-not-open' },
+        button: opened.success ? { ready: !opened.enterDisabled, reason: opened.enterDisabled ? 'enter-button-disabled' : '', text: opened.enterText } : { ready: false, reason: opened.reason },
+      };
+      methods.pointer = { ...methods.button };
+      methods.trusted = { ...methods.button };
+      if (opened.openedHere) {
+        const closer = document.querySelector('#world-boss-window [data-close], #world-boss-window .close, #world-boss-window button[aria-label*="ปิด"], #world-boss-window button[aria-label*="Close"]');
+        if (closer) closer.click(); else document.querySelector('#world-boss-button')?.click();
+      }
+      return { success: true, methods, event: { on: bossState.status?.on === true, area: bossState.status?.current?.area || null },
+        quota: bossState.mine ? bossState.mine.count + '/' + bossState.mine.limit : null,
+        scene: { ready: bossState.sceneReady === true, room: bossState.room === true, roomConfirmed: bossState.roomConfirmed === true, uiMap: bossState.uiMap } };
     };
     const worldBossEnsureAuto = async () => {
       const scene = window[Symbol.for('lumivara.controller.visualLabGame')]?.()?.scene?.getScenes?.(true)?.find((row) => row.player) || null;
@@ -1071,16 +1192,35 @@ function pageBridgeSource() {
       }
       return { success: false, reason: 'world-boss-auto-disable-unconfirmed' };
     };
-    const worldBossRevive = async () => {
+    // In-place revive in the boss room. The controller calls again every few seconds while the character is still dead;
+    // each attempt rotates the press method (plain click, then a full pointer/mouse press). Never uses the town revive.
+    const worldBossRevive = async (attemptValue) => {
+      const attempt = Number.isInteger(attemptValue) && attemptValue >= 0 ? attemptValue : 0;
+      if (readCharacterLifeState().lifeState === 'alive') return { success: true, reason: 'world-boss-already-alive', attempt: attempt + 1 };
       const revive = document.querySelector('#revive-here-button');
-      if (!revive || !isVisible(revive) || revive.disabled) return { success: false, reason: 'world-boss-revive-unavailable' };
-      revive.click();
-      const deadline = Date.now() + 15_000;
+      const rect = revive?.getBoundingClientRect?.();
+      if (!revive || !isVisible(revive) || !rect || rect.width <= 0 || rect.height <= 0) {
+        return { success: false, reason: isScreenSaverActive() ? 'world-boss-revive-save-mode' : 'world-boss-revive-unavailable', attempt: attempt + 1 };
+      }
+      if (revive.disabled) return { success: false, reason: 'world-boss-revive-disabled', attempt: attempt + 1 };
+      const methods = ['click', 'press'];
+      const method = methods[attempt % methods.length];
+      try {
+        if (method === 'press') {
+          const init = { bubbles: true, cancelable: true, composed: true, clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2, button: 0, buttons: 1, pointerId: 1, pointerType: 'mouse', isPrimary: true };
+          revive.dispatchEvent(new PointerEvent('pointerdown', init));
+          revive.dispatchEvent(new MouseEvent('mousedown', init));
+          revive.dispatchEvent(new PointerEvent('pointerup', { ...init, buttons: 0 }));
+          revive.dispatchEvent(new MouseEvent('mouseup', { ...init, buttons: 0 }));
+          revive.dispatchEvent(new MouseEvent('click', { ...init, buttons: 0 }));
+        } else revive.click();
+      } catch (error) { return { success: false, reason: 'world-boss-revive-' + method + '-failed: ' + (error instanceof Error ? error.message : String(error)), method, attempt: attempt + 1 }; }
+      const deadline = Date.now() + 6000;
       while (Date.now() < deadline) {
-        if (readCharacterLifeState().lifeState === 'alive') return { success: true, reason: 'world-boss-revived' };
+        if (readCharacterLifeState().lifeState === 'alive') return { success: true, reason: 'world-boss-revived', method, attempt: attempt + 1 };
         await new Promise((resolve) => setTimeout(resolve, 250));
       }
-      return { success: false, reason: 'world-boss-revive-unconfirmed' };
+      return { success: false, reason: 'world-boss-revive-unconfirmed', method, attempt: attempt + 1 };
     };
     const worldBossExit = async () => {
       const currentScene = () => window[Symbol.for('lumivara.controller.visualLabGame')]?.()?.scene?.getScenes?.(true)?.find((row) => row.player) || null;
@@ -1304,28 +1444,50 @@ function pageBridgeSource() {
     const farmReviveAtTown = () => {
       const life = readCharacterLifeState();
       if (life.lifeState !== 'dead') return { success: false, reason: 'character-not-confirmed-dead' };
-      if (townReviveRequestSent) return { success: true, reason: 'town-revive-already-requested' };
+      // A sent request is trusted for 8 s only; if the character is still dead after that, try again with the next method.
+      if (townReviveRequestSent && Date.now() - townReviveRequestAt < 8000) return { success: true, reason: 'town-revive-already-requested' };
+      const attempt = townReviveAttempts;
+      townReviveAttempts += 1;
+      const sent = (reason) => { townReviveRequestSent = true; townReviveRequestAt = Date.now(); return { success: true, reason, attempt: attempt + 1 }; };
+      const townPattern = /(?:กลับ(?:ไป(?:ยัง)?)?เมือง|คืนชีพ(?:ที่|ใน)เมือง|เกิดใหม่(?:ที่|ใน)เมือง|ฟื้นคืนชีพ(?:ที่|ใน)เมือง|เกิดที่เมือง|(?:return|revive|respawn)\\s+(?:to|at|in)\\s+(?:the\\s+)?(?:town|city)|(?:town|city)\\s+(?:revive|respawn))/i;
+      const labelOf = (element) => [element.textContent, element.getAttribute('aria-label'), element.getAttribute('title'), element.getAttribute('data-revive-mode')]
+        .map((value) => String(value || '')).join(' ').trim();
+      const usable = (element) => {
+        const rect = element?.getBoundingClientRect?.();
+        return Boolean(element && isVisible(element) && !element.disabled && rect && rect.width > 0 && rect.height > 0);
+      };
+      const press = (element) => {
+        const rect = element.getBoundingClientRect();
+        const init = { bubbles: true, cancelable: true, composed: true, clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2, button: 0, buttons: 1, pointerId: 1, pointerType: 'mouse', isPrimary: true };
+        element.dispatchEvent(new PointerEvent('pointerdown', init));
+        element.dispatchEvent(new MouseEvent('mousedown', init));
+        element.dispatchEvent(new PointerEvent('pointerup', { ...init, buttons: 0 }));
+        element.dispatchEvent(new MouseEvent('mouseup', { ...init, buttons: 0 }));
+        element.dispatchEvent(new MouseEvent('click', { ...init, buttons: 0 }));
+      };
       const game = window[Symbol.for('lumivara.controller.visualLabGame')]?.();
       const scene = game?.scene?.getScenes?.(true)?.find((row) => row.player) || null;
-      if (typeof scene?.reviveAtTown === 'function') {
-        try { scene.reviveAtTown(); townReviveRequestSent = true; return { success: true, reason: 'town-revive-requested-by-scene' }; }
-        catch (error) { return { success: false, reason: error instanceof Error ? error.message : String(error) }; }
-      }
       const button = document.getElementById('revive-button');
-      const rect = button?.getBoundingClientRect?.();
-      if (!button || !isVisible(button) || button.disabled || !rect || rect.width <= 0 || rect.height <= 0) {
-        return { success: false, reason: 'town-revive-control-unavailable' };
-      }
-      const label = [button.textContent, button.getAttribute('aria-label'), button.getAttribute('title'), button.getAttribute('data-revive-mode')]
-        .map((value) => String(value || '')).join(' ').trim();
-      const explicitlyTown = /(?:กลับ(?:ไป(?:ยัง)?)?เมือง|คืนชีพ(?:ที่|ใน)เมือง|เกิดใหม่(?:ที่|ใน)เมือง|ฟื้นคืนชีพ(?:ที่|ใน)เมือง|(?:return|revive)\\s+(?:to|at|in)\\s+(?:the\\s+)?(?:town|city)|(?:town|city)\\s+revive)/i.test(label);
-      if (!explicitlyTown) {
-        const configured = farmSetReviveMode();
-        if (!configured.success) return { success: false, reason: 'town-revive-unavailable' };
-      }
-      button.click();
-      townReviveRequestSent = true;
-      return { success: true, reason: explicitlyTown ? 'town-revive-requested-by-button' : 'town-revive-requested-after-mode-confirmation' };
+      const buttonDisabled = Boolean(button && isVisible(button) && button.disabled);
+      const townButtons = [...document.querySelectorAll('button, [role="button"]')].filter((element) => element !== button && usable(element) && townPattern.test(labelOf(element)));
+      // Methods, rotated on every new attempt: scene API, town button click, town button pointer press, any other visible "town" button.
+      const methods = [];
+      if (typeof scene?.reviveAtTown === 'function') methods.push('scene');
+      if (usable(button)) methods.push('button-click', 'button-press');
+      if (townButtons.length) methods.push('town-text-button');
+      if (!methods.length) return { success: false, reason: buttonDisabled ? 'town-revive-button-disabled' : 'town-revive-control-unavailable', attempt: attempt + 1 };
+      const method = methods[attempt % methods.length];
+      try {
+        if (method === 'scene') { scene.reviveAtTown(); return sent('town-revive-requested-by-scene'); }
+        if (method === 'town-text-button') { townButtons[0].click(); return sent('town-revive-requested-by-town-text-button'); }
+        // #revive-button is the town revive. When its label does not say "town", ask the game for town mode first,
+        // but click it either way: once in-place revives run out it is the only way back.
+        const explicitlyTown = townPattern.test(labelOf(button));
+        const configured = explicitlyTown ? { success: true } : farmSetReviveMode();
+        if (method === 'button-press') press(button); else button.click();
+        return sent(method === 'button-press' ? 'town-revive-requested-by-button-press'
+          : explicitlyTown ? 'town-revive-requested-by-button' : configured.success ? 'town-revive-requested-after-mode-confirmation' : 'town-revive-requested-by-button-unconfirmed-mode');
+      } catch (error) { return { success: false, reason: 'town-revive-' + method + '-failed: ' + (error instanceof Error ? error.message : String(error)), attempt: attempt + 1 }; }
     };
     const setFarmRange = async (rangeEnabled, rangeRadius, allowBossRoom = false) => {
       if (typeof rangeEnabled !== 'boolean') return { success: false, reason: 'farm-range-enabled-invalid' };
@@ -1488,11 +1650,14 @@ function pageBridgeSource() {
         }
         if (request.action === 'farmState') return { success: true, requestId: request.requestId, action: request.action, phase: 'read-farm-state', state: farmState(), timestamp: new Date().toISOString() };
         if (request.action === 'worldBossState') return worldBossState().then((state) => ({ ...state, requestId: request.requestId, action: request.action, phase: 'world-boss-read-state', timestamp: new Date().toISOString() }));
-        if (request.action === 'worldBossEnter') return worldBossEnter().then((result) => ({ ...result, requestId: request.requestId, action: request.action, phase: 'world-boss-enter', timestamp: new Date().toISOString() }));
+        if (request.action === 'worldBossEntryCheck') return worldBossEntryCheck().then((result) => ({ ...result, requestId: request.requestId, action: request.action, phase: 'world-boss-entry-check', timestamp: new Date().toISOString() }));
+        if (request.action === 'worldBossEnterButtonRect') return worldBossEnterButtonRect().then((result) => ({ ...result, requestId: request.requestId, action: request.action, phase: 'world-boss-enter-rect', timestamp: new Date().toISOString() }));
+        if (request.action === 'worldBossWaitMove') return waitForBreachMove(Number(request.ms) || 6000).then((moved) => ({ success: true, moved, requestId: request.requestId, action: request.action, phase: 'world-boss-wait-move', timestamp: new Date().toISOString() }));
+        if (request.action === 'worldBossEnter') return worldBossEnter(request.method, request.force === true).then((result) => ({ ...result, requestId: request.requestId, action: request.action, phase: 'world-boss-enter', timestamp: new Date().toISOString() }));
         if (request.action === 'worldBossEnsureAuto') return worldBossEnsureAuto().then((result) => ({ ...result, requestId: request.requestId, action: request.action, phase: 'world-boss-auto', timestamp: new Date().toISOString() }));
         if (request.action === 'worldBossPrepareReturn') return worldBossPrepareReturn().then((result) => ({ ...result, requestId: request.requestId, action: request.action, phase: 'world-boss-return-preparation', timestamp: new Date().toISOString() }));
         if (request.action === 'worldBossApproach') return { ...worldBossApproach(), requestId: request.requestId, action: request.action, phase: 'world-boss-approach', timestamp: new Date().toISOString() };
-        if (request.action === 'worldBossRevive') return worldBossRevive().then((result) => ({ ...result, requestId: request.requestId, action: request.action, phase: 'world-boss-revive', timestamp: new Date().toISOString() }));
+        if (request.action === 'worldBossRevive') return worldBossRevive(request.attempt).then((result) => ({ ...result, requestId: request.requestId, action: request.action, phase: 'world-boss-revive', timestamp: new Date().toISOString() }));
         if (request.action === 'worldBossExit') return worldBossExit().then((result) => ({ ...result, requestId: request.requestId, action: request.action, phase: 'world-boss-exit', timestamp: new Date().toISOString() }));
         if (request.action === 'worldBossSetRange') return setFarmRange(request.rangeEnabled, request.rangeRadius, true).then((result) => ({ ...result, requestId: request.requestId, action: request.action, phase: 'world-boss-range', timestamp: new Date().toISOString() }));
         if (request.action === 'dashboardAccessState') return { ...dashboardAccessState(), requestId: request.requestId, action: request.action, phase: 'dashboard-game-access-state', timestamp: new Date().toISOString() };

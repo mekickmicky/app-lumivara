@@ -54,26 +54,33 @@ function inlineBar(value, max, color = SERIES[0]) {
 }
 
 // Multi-series line chart with a crosshair tooltip and activity markers under the plot.
-function lineChart({ times, series, unit, markers = [], from, to }) {
-  const W = 900, H = 260, L = 52, R = 12, T = 12, B = 46;
+function lineChart({ times, series, unit, markers = [], from, to, signed = false }) {
+  const W = 900, H = 270, L = 60, R = 12, T = 24, B = 46;
   const root = el('div', 'stats-chart');
   if (!times.length) { root.append(el('p', 'stats-empty', 'ยังไม่มีตัวอย่าง (เก็บทุก 30 วินาทีหลังเปิดโปรแกรม)')); return root; }
-  const max = Math.max(1, ...series.flatMap((s) => s.values.filter(Number.isFinite)));
-  const niceMax = (() => { const p = 10 ** Math.floor(Math.log10(max)); return Math.ceil(max / p) * p; })();
+  const values = series.flatMap((s) => s.values.filter(Number.isFinite));
+  const nice = (v) => { if (v <= 0) return 0; const p = 10 ** Math.floor(Math.log10(v)); return Math.ceil(v / p) * p; };
+  const niceMax = Math.max(1, nice(Math.max(0, ...values)));
+  const niceMin = -nice(-Math.min(0, ...values));
   const x = (t) => L + ((t - from) / Math.max(1, to - from)) * (W - L - R);
-  const y = (v) => T + (1 - v / niceMax) * (H - T - B);
+  const y = (v) => T + (1 - (v - niceMin) / (niceMax - niceMin)) * (H - T - B);
   const chart = svg('svg', { viewBox: `0 0 ${W} ${H}`, class: 'stats-svg', role: 'img', 'aria-label': `กราฟ ${unit}` });
   for (let i = 0; i <= 4; i++) {
-    const v = (niceMax / 4) * i;
+    const v = niceMin + ((niceMax - niceMin) / 4) * i;
     chart.append(svg('line', { x1: L, x2: W - R, y1: y(v), y2: y(v), stroke: '#223142', 'stroke-width': 1 }));
     const label = svg('text', { x: L - 6, y: y(v) + 4, 'text-anchor': 'end', fill: '#8a9bb0', 'font-size': 11 }); label.textContent = fmt(v); chart.append(label);
   }
   const multiDay = to - from > 36 * 3600_000;
-  for (let i = 0; i <= 5; i++) {
-    const t = from + ((to - from) / 5) * i;
-    const label = svg('text', { x: x(t), y: H - B + 16, 'text-anchor': i === 0 ? 'start' : i === 5 ? 'end' : 'middle', fill: '#8a9bb0', 'font-size': 11 });
-    label.textContent = clock(t, multiDay); chart.append(label);
+  // Ticks on whole hours (or whole days for long ranges).
+  const unitMs = multiDay ? 86_400_000 : 3_600_000;
+  const step = Math.max(1, Math.ceil((to - from) / unitMs / 6)) * unitMs;
+  const firstTick = multiDay ? new Date(from).setHours(24, 0, 0, 0) : Math.ceil(from / 3_600_000) * 3_600_000;
+  for (let t = firstTick; t <= to; t += step) {
+    const label = svg('text', { x: x(t), y: H - B + 16, 'text-anchor': 'middle', fill: '#8a9bb0', 'font-size': 11 });
+    label.textContent = multiDay ? new Date(t).toLocaleDateString('th-TH', { day: 'numeric', month: 'short' }) : clock(t); chart.append(label);
+    chart.append(svg('line', { x1: x(t), x2: x(t), y1: H - B, y2: H - B + 4, stroke: '#3a4b5e', 'stroke-width': 1 }));
   }
+  if (niceMin < 0) chart.append(svg('line', { x1: L, x2: W - R, y1: y(0), y2: y(0), stroke: '#5b6878', 'stroke-width': 1.5 }));
   const unitLabel = svg('text', { x: 4, y: 12, fill: '#8a9bb0', 'font-size': 11 }); unitLabel.textContent = unit; chart.append(unitLabel);
   const gap = (to - from) / Math.max(10, times.length) * 3;
   for (const s of series) {
@@ -110,7 +117,7 @@ function lineChart({ times, series, unit, markers = [], from, to }) {
     for (const s of series) {
       const v = s.values[index]; if (!Number.isFinite(v)) continue;
       const row = el('div', 'stats-tooltip-row'); const sw = el('i', 'stats-swatch'); sw.style.background = s.color;
-      row.append(sw, el('span', '', s.label), el('strong', '', `${fmt(v)} ${unit}`)); tip.append(row);
+      row.append(sw, el('span', '', s.label), el('strong', '', `${signed && v > 0 ? '+' : ''}${fmt(v)} ${unit}`)); tip.append(row);
     }
     tip.hidden = false;
     const left = ((x(times[index])) / W) * box.width;
@@ -128,7 +135,7 @@ function lineChart({ times, series, unit, markers = [], from, to }) {
 
 export function createStatsView({ api, root, setStatus }) {
   const body = root.querySelector('#stats-body');
-  let days = 1; let metric = 'mb'; let catFilter = ''; let data = null;
+  let days = 1; let metric = 'mb'; let walletMetric = 'net'; let tab = 'hourly'; let catFilter = ''; let data = null;
   const colorByKey = new Map();
   const colorFor = (key) => {
     if (key === 'total') return '#e5edf7';
@@ -178,6 +185,38 @@ export function createStatsView({ api, root, setStatus }) {
       node.append(el('h4', 'stats-subhead', `ตอนนี้ (${clock(ram.latest.t)})`));
       node.append(table(['ส่วนของโปรแกรม', 'RAM (MB)', 'CPU (%)'], latest));
     }
+    return node;
+  }
+
+  function renderWalletHourly() {
+    const w = data.wallet;
+    const node = section('Silver ต่อชั่วโมง (จากเงินในตัวละคร)', 'คิดจากยอด silver ของตัวละครที่อ่านได้ทุก 10 วินาที · ได้ = ยอดเพิ่ม (ฟาร์ม, ขายของ) · เสีย = ยอดลด (ซ่อม, ตาย, ซื้อของ) · สุทธิ = ได้ − เสีย');
+    const toggle = el('div', 'stats-segment');
+    for (const [key, label] of [['net', 'สุทธิ'], ['gain', 'ได้'], ['loss', 'เสีย']]) {
+      const b = el('button', `icon-action text-action${walletMetric === key ? ' active' : ''}`, label); b.type = 'button';
+      b.addEventListener('click', () => { walletMetric = key; render(); }); toggle.append(b);
+    }
+    node.querySelector('header').append(toggle);
+    if (!w || !w.accounts.length) { node.append(el('p', 'stats-empty', 'ยังไม่มีข้อมูล (เริ่มเก็บเมื่อเปิดโปรแกรมพร้อมหน้าเกม)')); return node; }
+    const nowHour = w.hours.length - 1;
+    const tiles = el('div', 'stats-tiles');
+    const totalNet = w.total.net.reduce((a, b) => a + b, 0);
+    const active = w.total.net.filter((v, i) => v !== 0 || w.total.gain[i] || w.total.loss[i]).length;
+    tiles.append(
+      tile('ชั่วโมงนี้ (รวม)', `${w.total.net[nowHour] > 0 ? '+' : ''}${fmt(w.total.net[nowHour])}`, `ได้ ${fmt(w.total.gain[nowHour])} · เสีย ${fmt(w.total.loss[nowHour])}`),
+      tile('สุทธิทั้งช่วง', `${totalNet > 0 ? '+' : ''}${fmt(totalNet)}`, `ได้ ${fmt(w.total.gain.reduce((a, b) => a + b, 0))} · เสีย ${fmt(w.total.loss.reduce((a, b) => a + b, 0))}`),
+      tile('เฉลี่ยต่อชั่วโมง', active ? fmt(totalNet / active) : '–', `จาก ${active} ชั่วโมงที่มีการเปลี่ยนแปลง`),
+    );
+    node.append(tiles);
+    const series = [{ label: 'รวมทุกตัวละคร', color: '#e5edf7', values: w.total[walletMetric], bold: true, dash: '6 4' },
+      ...w.accounts.map((a) => ({ label: a.name || a.accountId, color: colorFor(`wallet:${a.accountId}`), values: a[walletMetric] }))];
+    const from = w.hours[0]; const to = w.hours[w.hours.length - 1] + 3_600_000;
+    node.append(lineChart({ times: w.hours.map((t) => t + 1_800_000), series, unit: 'silver', from, to, signed: walletMetric === 'net' }));
+    const rows = w.hours.map((t, i) => ({ t, i })).filter(({ i }) => w.total.gain[i] || w.total.loss[i]).reverse().slice(0, 48)
+      .map(({ t, i }) => [`${clock(t, days > 1)}–${clock(t + 3_600_000)}`, fmt(w.total.gain[i]), fmt(w.total.loss[i]), `${w.total.net[i] > 0 ? '+' : ''}${fmt(w.total.net[i])}`,
+        ...w.accounts.map((a) => (a.net[i] ? `${a.net[i] > 0 ? '+' : ''}${fmt(a.net[i])}` : '–'))]);
+    node.append(el('h4', 'stats-subhead', 'รายชั่วโมง (สุทธิแยกตัวละคร)'));
+    node.append(table(['ชั่วโมง', 'ได้', 'เสีย', 'สุทธิ', ...w.accounts.map((a) => a.name || a.accountId)], rows));
     return node;
   }
 
@@ -261,8 +300,16 @@ export function createStatsView({ api, root, setStatus }) {
   function render() {
     for (const button of root.querySelectorAll('[data-stats-days]')) button.classList.toggle('active', Number(button.dataset.statsDays) === days);
     if (!data) { body.replaceChildren(el('p', 'stats-empty', 'ยังไม่มีข้อมูลสถิติ')); return; }
+    const tabs = [['overview', 'ภาพรวม', renderOverview], ['hourly', 'Silver รายชั่วโมง', renderWalletHourly], ['silver', 'อันดับ Silver', renderSilver],
+      ['time', 'เวลาฟาร์ม', renderTime], ['pk', 'PK', renderPk], ['ram', 'RAM / CPU', renderRam], ['activity', 'Activity', renderActivity]];
+    const bar = el('nav', 'stats-tabs'); bar.setAttribute('role', 'tablist');
+    for (const [key, label] of tabs) {
+      const b = el('button', `stats-tab${tab === key ? ' active' : ''}`, label); b.type = 'button'; b.setAttribute('role', 'tab'); b.setAttribute('aria-selected', String(tab === key));
+      b.addEventListener('click', () => { tab = key; body.scrollTop = 0; render(); }); bar.append(b);
+    }
     const scroll = body.scrollTop;
-    body.replaceChildren(renderOverview(), renderRam(), renderSilver(), renderTime(), renderPk(), renderActivity());
+    const current = tabs.find(([key]) => key === tab) || tabs[0];
+    body.replaceChildren(bar, current[2]());
     body.scrollTop = scroll;
   }
 

@@ -62,7 +62,8 @@ function timeState({ online, data, phase }) {
 function emptyAccount(name) {
   return { name: name || '', silver: 0, spots: {}, time: Object.fromEntries(TIME_STATES.map((key) => [key, 0])), deaths: 0, pkDeaths: 0 };
 }
-function emptyTotals() { return { accounts: {}, killers: {}, episodes: [] }; }
+function emptyTotals() { return { accounts: {}, killers: {}, episodes: [], wallet: {} }; }
+const MAX_WALLET_STEP = 50_000_000; // ignore misreads bigger than this between two samples
 
 function createStatsRecorder({ dir, fs, now = Date.now }) {
   let totalsDay = null; let totals = emptyTotals(); let dirty = false; let ready = null;
@@ -144,6 +145,26 @@ function createStatsRecorder({ dir, fs, now = Date.now }) {
     dirty = true;
   }
 
+  // Wallet silver per hour (the game no longer shows silver per minute): every change of
+  // the character's silver between two reads counts as gain or loss for that hour.
+  async function observeWallet({ accountId, name, amount }) {
+    if (!Number.isFinite(amount) || amount < 0) return;
+    const store = await currentTotals();
+    const state = live.get(accountId) || {}; live.set(accountId, state);
+    const previous = state.wallet; state.wallet = amount;
+    if (!Number.isFinite(previous) || previous === amount) return;
+    const delta = amount - previous;
+    if (Math.abs(delta) > MAX_WALLET_STEP) return;
+    const hour = String(new Date(now()).getHours());
+    store.wallet ||= {};
+    const acc = store.wallet[accountId] ||= { name: name || '', hours: {} };
+    if (name) acc.name = name;
+    const bucket = acc.hours[hour] ||= { gain: 0, loss: 0, last: amount };
+    if (delta > 0) bucket.gain += delta; else bucket.loss += -delta;
+    bucket.last = amount;
+    dirty = true;
+  }
+
   async function pkSeen(accountId, name, foes) {
     const store = await currentTotals();
     const state = live.get(accountId) || {}; live.set(accountId, state);
@@ -210,7 +231,7 @@ function createStatsRecorder({ dir, fs, now = Date.now }) {
     const dayList = []; for (let t = from; dayKey(t) <= dayKey(to); t += 86_400_000) dayList.push(dayKey(t));
     if (!dayList.includes(dayKey(to))) dayList.push(dayKey(to));
     const merged = emptyTotals();
-    let ramRows = []; let activities = [];
+    let ramRows = []; let activities = []; const walletRows = [];
     for (const day of dayList) {
       const dayTotals = day === totalsDay ? totals : await readTotals(day);
       for (const [id, src] of Object.entries(dayTotals.accounts || {})) {
@@ -221,13 +242,17 @@ function createStatsRecorder({ dir, fs, now = Date.now }) {
       }
       for (const [killer, value] of Object.entries(dayTotals.killers || {})) { const k = merged.killers[killer] ||= { kills: 0, seen: 0 }; k.kills += value.kills || 0; k.seen += value.seen || 0; }
       merged.episodes.push(...(dayTotals.episodes || []));
+      const [yy, mm, dd] = day.split('-').map(Number);
+      for (const [accountId, acc] of Object.entries(dayTotals.wallet || {})) {
+        for (const [hour, value] of Object.entries(acc.hours || {})) walletRows.push({ t: new Date(yy, mm - 1, dd, Number(hour)).getTime(), accountId, name: acc.name, ...value });
+      }
       ramRows = ramRows.concat((await readLines('ram', day)).filter((row) => row.t >= from));
       activities = activities.concat((await readLines('activity', day)).filter((row) => row.t >= from));
     }
-    return { from, to, ...summarizeTotals(merged), ram: summarizeRam(ramRows, from, to), activity: summarizeActivity(activities) };
+    return { from, to, ...summarizeTotals(merged), ram: summarizeRam(ramRows, from, to), activity: summarizeActivity(activities), wallet: summarizeWallet(walletRows, from, to) };
   }
 
-  return { observeAccount, recordActivity, recordRam, pkSeen, pkSwitched, pkEnded, pkKilled, flush, prune, summary };
+  return { observeWallet, observeAccount, recordActivity, recordRam, pkSeen, pkSwitched, pkEnded, pkKilled, flush, prune, summary };
 }
 
 function summarizeTotals(merged) {
@@ -298,6 +323,26 @@ function summarizeRam(rows, from, to, points = 240) {
   const latest = rows.at(-1) || null;
   return { samples: rows.length, times, total, series, peak, byAccount,
     latest: latest ? { t: latest.t, total: latest.total, procs: latest.procs } : null };
+}
+
+// One point per clock hour in the range (gaps = 0), per character and overall.
+function summarizeWallet(rows, from, to) {
+  const start = new Date(from); start.setMinutes(0, 0, 0);
+  const hours = []; for (let t = start.getTime(); t <= to; t += 3_600_000) hours.push(t);
+  const index = new Map(hours.map((t, i) => [t, i]));
+  const accounts = new Map();
+  for (const row of rows) {
+    const i = index.get(row.t); if (i === undefined) continue;
+    const acc = accounts.get(row.accountId) || { accountId: row.accountId, name: row.name, gain: hours.map(() => 0), loss: hours.map(() => 0), last: null };
+    acc.gain[i] += row.gain || 0; acc.loss[i] += row.loss || 0; if (row.name) acc.name = row.name;
+    if (Number.isFinite(row.last) && (!acc.lastT || row.t >= acc.lastT)) { acc.last = row.last; acc.lastT = row.t; }
+    accounts.set(row.accountId, acc);
+  }
+  const list = [...accounts.values()].map((acc) => ({ accountId: acc.accountId, name: acc.name, gain: acc.gain, loss: acc.loss,
+    net: acc.gain.map((g, i) => g - acc.loss[i]), totalGain: acc.gain.reduce((a, b) => a + b, 0), totalLoss: acc.loss.reduce((a, b) => a + b, 0), balance: acc.last }))
+    .sort((a, b) => (b.totalGain - b.totalLoss) - (a.totalGain - a.totalLoss));
+  const sum = (key) => hours.map((_, i) => list.reduce((total, acc) => total + acc[key][i], 0));
+  return { hours, accounts: list, total: { gain: sum('gain'), loss: sum('loss'), net: sum('net') } };
 }
 
 function summarizeActivity(rows) {

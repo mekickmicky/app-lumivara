@@ -15,7 +15,7 @@
           <button id="close-drawer" class="icon-action" type="button" aria-label="ย่อแผง" title="ย่อแผง">‹</button>
         </header>
         <section class="drawer-panel" data-function-panel="auto-farm" hidden>
-          <div class="section-intro"><h2>ฟาร์ม</h2><p id="farm-target-summary">ยังไม่ได้ตั้งจุดฟาร์ม</p></div>
+          <div class="section-intro"><div class="section-title-row"><h2>ฟาร์ม</h2><button id="walk-to-farm-once" type="button" class="primary" title="เดินไปจุดฟาร์มที่บันทึกไว้ 1 ครั้ง ถึงแล้วเปิด Auto โดยไม่เปิดโหมดกลับจุดฟาร์ม">เดินไปจุดฟาร์ม</button></div><p id="farm-target-summary">ยังไม่ได้ตั้งจุดฟาร์ม</p></div>
           <div class="farm-minimap-card">
             <div class="farm-minimap-heading"><strong>แผนที่ย่อ</strong></div>
             <img id="farm-minimap-preview" alt="แผนที่ย่อในเกม คลิกเพื่อเดิน" role="button" tabindex="0" hidden />
@@ -93,6 +93,16 @@
           <label class="field-label" for="world-boss-return-class">อาชีพหลังออกจากบอส</label><select id="world-boss-return-class"><option value="">อาชีพเดิมก่อนเข้าบอส</option></select>
           <p id="world-boss-message" class="action-status" role="status" hidden></p>
           <p class="drawer-state">หลังออกจากห้องบอส จะเดินกลับ Preset จุดฟาร์มที่เลือกไว้บน Dashboard ล่าสุด</p>
+          <button id="world-boss-check-entry" class="primary" type="button" title="เช็กทุกวิธีเข้าห้องบอสโดยไม่เข้าจริง ใช้ได้แม้บอสยังไม่เกิด">ทดสอบวิธีเข้าห้องบอส</button>
+          <p id="world-boss-entry-methods" class="drawer-state">วิธีเข้าห้อง: รอข้อมูล</p>
+          <div class="subsection-heading"><h3>ทดสอบเข้าห้องทีละวิธี (เข้าจริง ถ้าเข้าได้จะออกให้ทันที)</h3></div>
+          <div id="world-boss-method-tests" class="world-boss-method-tests">
+            <button type="button" data-wb-method="packet">1. packet ของเกม</button>
+            <button type="button" data-wb-method="socket">2. websocket ตรง</button>
+            <button type="button" data-wb-method="button">3. กดปุ่มหน้าต่าง</button>
+            <button type="button" data-wb-method="pointer">4. กดปุ่มแบบ pointer event</button>
+            <button type="button" data-wb-method="trusted">5. คลิกเมาส์จริง</button>
+          </div>
           <div class="world-boss-log-box">
             <p class="world-boss-log-title">บันทึกขั้นตอน World Boss <span id="world-boss-log-count">0</span>/200 รายการ</p>
             <ol id="world-boss-log" class="activity-list world-boss-log"></ol>

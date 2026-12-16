@@ -26,6 +26,8 @@ button.primary { border-color: #347bd8; background: #2468c4; color: #fff; }
 .drawer-panel select { width: 100%; min-height: 34px; margin-bottom: 12px; padding: 6px 8px; border: 1px solid #334357; border-radius: 8px; background: #172231; color: #e5edf7; font: inherit; }
 .section-intro { margin-bottom: 14px; }
 .section-intro h2 { margin: 0 0 3px; font-size: 17px; }
+.section-title-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.section-title-row button { flex: none; padding: 4px 10px; font-size: 12px; }
 .section-intro p { margin: 0; }
 .farm-minimap-card { margin: 0 0 14px; padding: 9px; border: 1px solid #2a394a; border-radius: 8px; background: #0d151e; }
 .farm-minimap-heading { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 7px; color: #cbd9e8; font-size: 11px; }
@@ -125,3 +127,12 @@ button.primary { border-color: #347bd8; background: #2468c4; color: #fff; }
 .world-boss-log { max-height: 360px; }
 .world-boss-log li { grid-template-columns: 104px minmax(0, 1fr); padding-bottom: 6px; border-bottom: 1px solid #1d2a3a; }
 .world-boss-log li:last-child { border-bottom: 0; padding-bottom: 0; }
+
+.pk-list-row { align-items: flex-start; }
+.pk-list-info { flex: 1; display: grid; gap: 2px; min-width: 0; }
+.pk-list-detail { color: #8fa0b5; font-size: 11px; overflow-wrap: anywhere; }
+
+.world-boss-method-tests { display: grid; gap: 6px; margin-bottom: 12px; }
+.world-boss-method-tests button { text-align: left; }
+.world-boss-method-tests button[data-outcome="ok"] { border-color: #3f8f5a; color: #9fd7ad; }
+.world-boss-method-tests button[data-outcome="fail"] { border-color: #8f6a3f; color: #f5c679; }

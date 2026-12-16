@@ -105,7 +105,10 @@ function buildWindowsUpdateScript({ pid, zipPath, appDir, exeName, stagingDir, l
     `$log = ${psQuote(log)}`,
     `$result = ${psQuote(result)}`,
     "function Log($m) { Add-Content -LiteralPath $log -Value ((Get-Date -Format 's') + ' ' + $m) -Encoding UTF8 }",
-    "function AppProcs { Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($appDir, [StringComparison]::OrdinalIgnoreCase) } }",
+    // Match the app folder plus a trailing backslash, so a sibling folder with the same prefix
+    // (e.g. Lumivara-1.1.8 next to Lumivara) is never force-stopped.
+    "$appPrefix = $appDir.TrimEnd('\\') + '\\'",
+    "function AppProcs { Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($appPrefix, [StringComparison]::OrdinalIgnoreCase) } }",
     'Set-Content -LiteralPath $log -Value "update start pid=$pidToWait" -Encoding UTF8',
     '$relaunch = $false',
     'try {',

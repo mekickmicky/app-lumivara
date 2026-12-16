@@ -424,3 +424,61 @@ test('Auto Farm keeps walking (Auto held off) until within 1 cell of the farm sp
   assert.equal(travel.at(-1), false);
   await controller.stop();
 });
+
+test('Auto Farm never switches itself off when town revive keeps failing; it waits and starts over', async () => {
+  let clock = 0; let scheduled; const actions = [];
+  const current = { mapKey: 'prontera', x: point.x, y: point.y, auto: 'false', lock: 'false', lifeState: 'dead', dead: true,
+    deathEvidence: { reviveButtonVisible: true }, reviveAvailable: true };
+  const controller = createAutoFarmController({
+    now: () => clock,
+    request: async (request) => {
+      actions.push(request.action);
+      if (request.action === 'farmState') return { success: true, state: { ...current } };
+      if (request.action === 'farmRevive') return { success: false, reason: 'revive-button-unavailable' };
+      return { success: true };
+    },
+    setTimer: (callback) => { scheduled = callback; return 1; }, clearTimer: () => {},
+  });
+  controller.start(point);
+  await new Promise((resolve) => setImmediate(resolve));
+  for (let step = 0; step < 6; step += 1) { clock += 31_000; await scheduled(); }
+  assert.equal(actions.filter((action) => action === 'farmRevive').length >= 4, true);
+  assert.equal(controller.snapshot().enabled, true);
+  assert.notEqual(controller.snapshot().phase, 'ERROR');
+  await controller.stop();
+});
+
+test('Auto Farm can start again after a stop whose Save Mode restore failed (page reloading mid-walk)', async () => {
+  let scheduled; const travelCalls = [];
+  const current = { mapKey: 'prontera', x: point.x + 40, y: point.y + 40, channel: point.channel, channelType: point.channelType, auto: 'false', lock: 'false', lifeState: 'alive' };
+  const controller = createAutoFarmController({
+    onTraveling: async (value) => { travelCalls.push(value); if (!value) throw new Error('game-page-not-ready'); },
+    request: async (request) => {
+      if (request.action === 'farmState') return { success: true, state: { ...current } };
+      return { success: true };
+    },
+    setTimer: (callback) => { scheduled = callback; return 1; }, clearTimer: () => {},
+  });
+  controller.start(point);
+  for (let i = 0; i < 5 && !travelCalls.includes(true); i += 1) { await new Promise((resolve) => setImmediate(resolve)); if (!travelCalls.includes(true) && scheduled) await scheduled(); }
+  assert.equal(travelCalls.includes(true), true);
+  const stopped = await controller.stop();
+  assert.equal(stopped.success, false);
+  assert.equal(controller.snapshot().enabled, false);
+  assert.notEqual(controller.start(point).reason, 'auto-farm-stopping');
+  await controller.stop();
+});
+
+test('Auto Farm keeps polling after a recovery whose cleanup throws', async () => {
+  let scheduled = null; let polls = 0;
+  const controller = createAutoFarmController({
+    onTraveling: async (value) => { if (!value) throw new Error('save-mode-restore-failed'); },
+    request: async (request) => { if (request.action === 'farmState') { polls += 1; throw new Error('game-page-unavailable'); } return { success: true }; },
+    setTimer: (callback) => { scheduled = callback; return 1; }, clearTimer: () => {},
+  });
+  controller.start(point);
+  await new Promise((resolve) => setImmediate(resolve));
+  for (let i = 0; i < 6; i += 1) { const run = scheduled; scheduled = null; assert.ok(run, `tick ${i} was scheduled`); await run(); }
+  assert.ok(polls >= 6);
+  await controller.stop();
+});

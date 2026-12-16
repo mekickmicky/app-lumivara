@@ -486,3 +486,7 @@ h1 { margin: 4px 0 6px; font-size: 22px; line-height: 1.2; }
 .account-row[data-drop="after"]::after { bottom: -3px; }
 .lantern-toggle { display: flex; align-items: center; gap: 6px; margin-top: 8px; color: #cfe0f2; font-size: 11px; }
 .dungeon-setup-button[data-active="true"] { border-color: #a74f5d; background: #3b1720; color: #ff9ca8; }
+
+.stats-tabs { position: sticky; top: 0; z-index: 2; display: flex; flex-wrap: wrap; gap: 6px; padding: 0 0 10px; background: #101821; border-bottom: 1px solid #223142; }
+.stats-tab { min-height: 32px; padding: 5px 14px; border-radius: 8px; font-size: 13px; }
+.stats-tab.active { border-color: #4f8fd6; background: #1b2c40; color: #fff; }

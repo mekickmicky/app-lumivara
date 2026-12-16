@@ -23,7 +23,8 @@ const LOW_RESOURCE_SETTINGS = Object.freeze({
   'skill-callouts': 'off',
   'show-joystick': false,
   'show-profile-card': false,
-  'show-target-frame': false,
+  // Kept on (user 2026-12-16): World Boss reads #target-frame for the reward % and '✓ ได้รับรางวัล'.
+  'show-target-frame': true,
   'show-farm-meter': false,
   'damage-numbers': 'off',
   'show-mob-marks': false,
@@ -111,6 +112,42 @@ function lowResourceSettingsScript() {
   return `(${applyLowResourceSettingsInPage.toString()})(${JSON.stringify(LOW_RESOURCE_SETTINGS)})`;
 }
 
+// First-entry auto apply: same settings as the ⚙ button, but opens the game's settings window
+// itself when the controls are not there yet (they are built when it is first opened), then
+// closes it again. Waits for the character to be in game (#mm-player-name).
+async function autoApplyLowResourceSettingsInPage(settings, apply) {
+  const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const waitFor = async (check, timeoutMs) => {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) { if (check()) return true; await pause(150); }
+    return false;
+  };
+  const inGame = () => { const name = document.getElementById('mm-player-name')?.textContent?.trim(); return Boolean(name && name !== '-'); };
+  if (!(await waitFor(inGame, 15000))) return { error: 'ยังไม่ได้เข้าตัวละคร', retry: true };
+  const ready = () => document.querySelector('[data-settings-section="graphics"]') && document.getElementById('visual-quality') && document.getElementById('fps-limit');
+  const settingsWindow = document.getElementById('settings-window');
+  const wasHidden = !settingsWindow || settingsWindow.hidden;
+  let opened = false;
+  if (!ready()) {
+    const toggle = document.querySelector('[data-toggle="settings-window"]');
+    if (!toggle) return { error: 'ไม่พบปุ่มตั้งค่าในเกม', retry: true };
+    toggle.click();
+    opened = true;
+    if (!(await waitFor(ready, 5000))) {
+      if (wasHidden && settingsWindow && !settingsWindow.hidden) settingsWindow.querySelector('[data-close="settings-window"]')?.click();
+      return { error: 'เปิดหน้าตั้งค่าแล้วแต่ไม่พบตัวเลือก', retry: true };
+    }
+  }
+  const result = apply(settings);
+  await pause(300);
+  if (opened && wasHidden && settingsWindow && !settingsWindow.hidden) settingsWindow.querySelector('[data-close="settings-window"]')?.click();
+  return { ...result, openedSettings: opened };
+}
+
+function autoLowResourceSettingsScript() {
+  return `(${autoApplyLowResourceSettingsInPage.toString()})(${JSON.stringify(LOW_RESOURCE_SETTINGS)}, ${applyLowResourceSettingsInPage.toString()})`;
+}
+
 // Game setting "auto Save Mode when idle" (#battery-saver-idle). mode 'never' picks the
 // option that turns it off; otherwise the given minutes value (e.g. '1').
 function setBatterySaverIdleInPage(mode) {
@@ -134,4 +171,4 @@ function batterySaverIdleScript(mode) {
   return `(${setBatterySaverIdleInPage.toString()})(${JSON.stringify(String(mode))})`;
 }
 
-module.exports = { LOW_RESOURCE_SETTINGS, lowResourceSettingsScript, batterySaverIdleScript };
+module.exports = { LOW_RESOURCE_SETTINGS, lowResourceSettingsScript, autoLowResourceSettingsScript, batterySaverIdleScript };

@@ -35,7 +35,7 @@ const featureLabels = {
   RETURNING_TO_POINT: 'กำลังกลับพิกัด', MOVING_TO_POINT: 'กำลังเดินไปพิกัด',
   VERIFYING_ARRIVAL: 'ตรวจยืนยันจุดถึงแล้ว', AT_FARM: 'อยู่ที่จุดฟาร์ม',
   DEATH_DETECTED: 'ตรวจพบตัวละครล้ม', REVIVE_REQUESTED: 'ส่งคำสั่งเกิดใหม่แล้ว',
-  RETURNING_TO_TOWN: 'กำลังกลับเมืองเพื่อเกิดใหม่', WAITING_FOR_TOWN_REVIVE: 'รอคำสั่งเกิดใหม่ที่เมือง', WAITING_DEAD: 'ตายอยู่ รอครบ 30 วินาทีก่อนกลับเมือง', CHANGING_CHANNEL: 'Channel ซ้ำกับ account อื่น กำลังย้าย',
+  RETURNING_TO_TOWN: 'กำลังกลับเมืองเพื่อเกิดใหม่', WAITING_FOR_TOWN_REVIVE: 'รอคำสั่งเกิดใหม่ที่เมือง', WAITING_DEAD: 'ตายอยู่ รอครบ 30 วินาทีก่อนกลับเมือง', RECOVERING: 'ขั้นตอนไม่สำเร็จ รอ 20 วินาทีแล้วเริ่มใหม่', CHANGING_CHANNEL: 'Channel ซ้ำกับ account อื่น กำลังย้าย',
   WAITING_FOR_REVIVE_READBACK: 'รอยืนยันว่าฟื้นแล้ว', WAITING_FOR_TOWN_MAP: 'รออ่านตำแหน่งหลังกลับเมือง',
   WAITING_FOR_LIFE_STATE: 'รอสถานะตัวละครจากเกม',
   RETRYING: 'ลองสั่งใหม่', WAITING_FOR_LOCATION: 'รออ่านตำแหน่ง',
@@ -333,7 +333,7 @@ function renderAutomation() {
   syncBuffControls();
   document.getElementById('buff-character-index').value = String(buffConfig.characterIndex ?? rotation.characterIndex ?? 0);
   document.getElementById('buff-farm-anchor-tolerance').value = String(buffConfig.farmAnchorTolerance ?? 3);
-  for (const id of ['read-farm-point', 'save-farm-point', 'toggle-auto-farm', 'toggle-world-boss', 'toggle-buff']) {
+  for (const id of ['read-farm-point', 'save-farm-point', 'toggle-auto-farm', 'toggle-world-boss', 'toggle-buff', 'walk-to-farm-once']) {
     document.getElementById(id).disabled = !activeAccountId;
   }
 }
@@ -574,8 +574,21 @@ function renderPkList(entries) {
   const list = document.getElementById('pk-list'); list.replaceChildren();
   if (!entries.length) { const empty = document.createElement('p'); empty.className = 'empty-state'; empty.textContent = 'ยังไม่มีรายชื่อ'; list.append(empty); return; }
   for (const entry of entries) {
-    const row = document.createElement('div'); row.className = 'preset-row';
-    const summary = document.createElement('span'); summary.textContent = `${entry.name} · ${entry.kills} ครั้ง · ${entry.watched ? 'เฝ้าดู' : 'นับเพิ่มอีก 1 ครั้งเพื่อเริ่มเฝ้าดู'}`;
+    const row = document.createElement('div'); row.className = 'preset-row pk-list-row';
+    const summary = document.createElement('div'); summary.className = 'pk-list-info';
+    const title = document.createElement('span'); title.textContent = `${entry.name} · ฆ่ารวม ${entry.kills} ครั้ง · ${entry.watched ? 'เฝ้าดู' : 'นับเพิ่มอีก 1 ครั้งเพื่อเริ่มเฝ้าดู'}`;
+    summary.append(title);
+    const when = (iso) => { const t = Date.parse(iso); return Number.isFinite(t) ? new Date(t).toLocaleString('th-TH', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : ''; };
+    if (entry.firstBy) {
+      const first = document.createElement('small'); first.className = 'pk-list-detail';
+      first.textContent = `พบครั้งแรกโดย ${entry.firstBy.name} · ${entry.firstBy.how === 'manual' ? 'เพิ่มเอง' : entry.firstBy.how === 'seen' ? 'เจอใกล้ตัว' : 'ถูกฆ่า'} · ${when(entry.firstBy.at)}`;
+      summary.append(first);
+    }
+    for (const account of entry.byAccount || []) {
+      const line = document.createElement('small'); line.className = 'pk-list-detail';
+      line.textContent = `${account.name}: ถูกฆ่า ${account.kills} · เจอ ${account.seen}${account.lastSeenAt ? ` · ล่าสุด ${when(account.lastSeenAt)}` : ''}`;
+      summary.append(line);
+    }
     const remove = document.createElement('button'); remove.type = 'button'; remove.className = 'icon-action'; remove.textContent = '×'; remove.setAttribute('aria-label', `ลบ ${entry.name}`);
     remove.addEventListener('click', async () => { await api.deletePkName(entry.key); void refreshPkState(); });
     row.append(summary, remove); list.append(row);
@@ -670,11 +683,45 @@ function showFunction(name) {
   if (activeFunction === 'world-boss') { void refreshWorldBossJobs(true); void refreshWorldBossLog(); }
 }
 
+for (const methodButton of document.querySelectorAll('[data-wb-method]')) methodButton.addEventListener('click', async (event) => {
+  const button = event.currentTarget; const accountId = activeAccountId;
+  if (!accountId) return;
+  const buttons = [...document.querySelectorAll('[data-wb-method]')];
+  for (const item of buttons) item.disabled = true;
+  setActionMessage('world-boss-message', `กำลังทดสอบ ${button.textContent}...`);
+  const result = await api.testWorldBossEntry(accountId, button.dataset.wbMethod).catch((error) => ({ success: false, reason: error.message }));
+  for (const item of buttons) item.disabled = false;
+  if (accountId !== activeAccountId) return;
+  setActionMessage('world-boss-message', result?.success ? `${button.textContent}: ${result.detail}` : `ทดสอบไม่สำเร็จ: ${result?.reason || 'unknown'}`, !result?.success || result.outcome !== 'ok');
+  void refreshWorldBossLog();
+});
+
+document.getElementById('world-boss-check-entry').addEventListener('click', async (event) => {
+  const button = event.currentTarget; const accountId = activeAccountId;
+  if (!accountId) return;
+  button.disabled = true; setActionMessage('world-boss-message', 'กำลังทดสอบ...');
+  const result = await api.checkWorldBossEntry(accountId).catch((error) => ({ success: false, reason: error.message }));
+  button.disabled = false;
+  if (accountId !== activeAccountId) return;
+  setActionMessage('world-boss-message', result?.success ? 'ทดสอบเสร็จ · ดูผลในบันทึกด้านล่าง' : `ทดสอบไม่สำเร็จ: ${result?.reason || 'unknown'}`, !result?.success);
+  void refreshWorldBossLog();
+});
+
 async function refreshWorldBossLog() {
   const accountId = activeAccountId;
   if (!accountId || activeFunction !== 'world-boss') return;
   const result = await api.getWorldBossLog(accountId).catch(() => null);
   if (activeAccountId !== accountId || activeFunction !== 'world-boss') return;
+  const methodLabels = { packet: 'packet ของเกม', socket: 'websocket ตรง', button: 'ปุ่มหน้าต่าง', pointer: 'pointer event', trusted: 'คลิกเมาส์จริง' };
+  const stats = result?.entryStats || {};
+  const tests = result?.entryTests || {};
+  document.getElementById('world-boss-entry-methods').textContent = `ลำดับวิธีเข้าห้องตอนบอสเกิด: ${(result?.entryOrder || Object.keys(methodLabels))
+    .map((method, index) => `${index + 1}. ${methodLabels[method] || method} (สำเร็จ ${stats[method]?.ok || 0} / ไม่สำเร็จ ${stats[method]?.fail || 0})`).join(' · ')}`;
+  for (const button of document.querySelectorAll('[data-wb-method]')) {
+    const test = tests[button.dataset.wbMethod];
+    button.dataset.outcome = test?.outcome || '';
+    button.title = test ? `ทดสอบล่าสุด ${new Date(test.at).toLocaleString('th-TH')} · ${test.detail}` : 'ยังไม่เคยทดสอบ';
+  }
   const list = document.getElementById('world-boss-log');
   const steps = result?.steps || [];
   document.getElementById('world-boss-log-count').textContent = String(steps.length);
@@ -1031,6 +1078,32 @@ for (const id of [
     } });
   });
 }
+
+const walkOnceErrors = {
+  'farm-point-not-saved': 'บันทึกจุดฟาร์มก่อน',
+  'farm-mode-already-on': 'โหมดกลับจุดฟาร์มเปิดอยู่แล้ว ระบบเดินกลับให้เอง',
+  'farm-walk-already-running': 'กำลังเดินไปจุดฟาร์มอยู่',
+  'world-boss-transaction-active': 'World Boss กำลังทำงานอยู่',
+  'in-dungeon': 'อยู่ในดันเจี้ยน ไม่เดินไปจุดฟาร์ม',
+  'party-sync-member-follows-leader': 'บัญชีนี้เดินตามหัวปาร์ตี้ (Party Sync)',
+  'buff-controller-active': 'หยุดระบบบัพก่อน',
+  'game-page-not-ready': 'หน้าเกมยังไม่พร้อม',
+};
+document.getElementById('walk-to-farm-once').addEventListener('click', async () => {
+  const accountId = activeAccountId;
+  if (!accountId) return;
+  const button = document.getElementById('walk-to-farm-once');
+  button.disabled = true;
+  setAccountActionMessage(accountId, 'auto-farm-message', 'กำลังเดินไปจุดฟาร์ม...');
+  try {
+    const result = await api.walkToFarmOnce(accountId);
+    updateAutomation(result);
+    if (!result?.success) throw new Error(walkOnceErrors[result?.reason] || result?.reason || 'สั่งเดินไม่สำเร็จ');
+    setAccountActionMessage(accountId, 'auto-farm-message', 'เริ่มเดินไปจุดฟาร์มแล้ว ถึงแล้วจะเปิด Auto ให้');
+  } catch (error) {
+    setAccountActionMessage(accountId, 'auto-farm-message', error.message || 'สั่งเดินไม่สำเร็จ', true);
+  } finally { button.disabled = !activeAccountId; }
+});
 
 for (const [buttonId, feature, messageId] of [
   ['toggle-auto-farm', 'auto-farm', 'auto-farm-message'],

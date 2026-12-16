@@ -27,7 +27,8 @@ test('update script escapes quotes and relaunches the app', () => {
 
 test('update script waits for all app processes, logs, and always relaunches', () => {
   const script = buildWindowsUpdateScript({ pid: 7, zipPath: 'C:\\Temp\\lumivara-update\\Lumivara-1.1.6-win.zip', appDir: 'C:\\Lumivara', exeName: 'Lumivara.exe', stagingDir: 'C:\\Temp\\s' });
-  assert.match(script, /StartsWith\(\$appDir/);
+  assert.match(script, /StartsWith\(\$appPrefix/);
+  assert.ok(script.includes("$appPrefix = $appDir.TrimEnd('\\') + '\\'"), 'sibling folders with the same name prefix are not matched');
   assert.match(script, /Stop-Process -Force/);
   assert.match(script, /'C:\\Temp\\lumivara-update\\update-result\.txt'/);
   assert.ok(script.indexOf('} finally {') < script.lastIndexOf('Start-Process'));

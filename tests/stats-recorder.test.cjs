@@ -70,3 +70,21 @@ test('records silver per account and spot, deaths, PK and RAM into a summary', a
   assert.ok(summary.activity.counts.unlock >= 1, 'unlock logged');
   assert.ok(summary.activity.counts.death >= 1, 'death logged');
 });
+
+test('wallet silver per hour: gains and losses per character and overall', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'stats-'));
+  let clock = new Date(2026, 11, 16, 9, 10, 0).getTime();
+  const stats = createStatsRecorder({ dir, fs, now: () => clock });
+  await stats.observeWallet({ accountId: 'a', name: 'Alpha', amount: 1000 });
+  clock += 60_000; await stats.observeWallet({ accountId: 'a', name: 'Alpha', amount: 3000 });
+  clock += 60_000; await stats.observeWallet({ accountId: 'a', name: 'Alpha', amount: 2500 });
+  await stats.observeWallet({ accountId: 'b', name: 'Beta', amount: 100 });
+  clock += 3_600_000; await stats.observeWallet({ accountId: 'a', name: 'Alpha', amount: 4500 });
+  await stats.observeWallet({ accountId: 'b', name: 'Beta', amount: 600 });
+  const { wallet } = await stats.summary({ days: 1 });
+  const nine = wallet.hours.indexOf(new Date(2026, 11, 16, 9).getTime());
+  const alpha = wallet.accounts.find((a) => a.name === 'Alpha');
+  assert.equal(alpha.gain[nine], 2000); assert.equal(alpha.loss[nine], 500); assert.equal(alpha.net[nine + 1], 2000);
+  assert.equal(wallet.total.net[nine + 1], 2500);
+  assert.equal(alpha.balance, 4500);
+});
