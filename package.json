@@ -10,8 +10,11 @@
     "build": "vite build",
     "start": "electron .",
     "smoke:sessions": "electron scripts/session-smoke.cjs",
-    "package:win-x64": "pnpm build && electron-builder --win zip --x64 --publish never",
+    "package:win-x64": "pnpm build && electron-builder --win nsis zip --x64 --publish never",
     "release:win": "bash scripts/release-win.sh"
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11"
   },
   "devDependencies": {
     "electron": "^45.4.1",
@@ -36,6 +39,12 @@
     "win": {
       "target": [
         {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
           "target": "zip",
           "arch": [
             "x64"
@@ -43,6 +52,22 @@
         }
       ],
       "signAndEditExecutable": false
-    }
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "allowElevation": false,
+      "deleteAppDataOnUninstall": false,
+      "artifactName": "${productName}-Setup-${version}.${ext}",
+      "shortcutName": "Lumivara"
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "mekickmicky",
+        "repo": "app-lumivara",
+        "releaseType": "release"
+      }
+    ]
   }
 }

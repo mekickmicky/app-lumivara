@@ -6,7 +6,7 @@ const { randomUUID } = require('node:crypto');
 const https = require('node:https');
 const os = require('node:os');
 const { spawn } = require('node:child_process');
-const { checkForUpdate, downloadAsset, buildWindowsUpdateScript, consumeUpdateResult, waitForUpdateLog } = require('./app-updater.cjs');
+const { checkForUpdate, compareVersions } = require('./app-updater.cjs');
 const { lowResourceSettingsScript, autoLowResourceSettingsScript, batterySaverIdleScript } = require('./low-resource-settings.cjs');
 const { readMemoryUsage, trimAccounts } = require('./memory-trimmer.cjs');
 const { fetchCharacter, buildSnapshot, downloadItemIcon, ICON_ID } = require('./inventory-sync.cjs');
@@ -3372,70 +3372,53 @@ ipcMain.handle('app:check-update', async (event) => {
   if (event.sender !== windowRef?.webContents || updateInProgress) return { status: 'busy' };
   updateInProgress = true;
   try {
-    const result = await checkForUpdate(app.getVersion());
-    if (result.status === 'current') {
+    // Only an NSIS install carries app-update.yml; zip copies and dev runs can only point at the download page.
+    const installed = app.isPackaged && process.platform === 'win32' && fsSync.existsSync(path.join(process.resourcesPath, 'app-update.yml'));
+    if (!installed) {
+      const result = await checkForUpdate(app.getVersion());
+      if (result.status === 'available' || result.status === 'no-asset') {
+        const choice = await dialog.showMessageBox(windowRef, {
+          type: 'question', message: `มีเวอร์ชันใหม่ ${result.latest} (ปัจจุบัน ${app.getVersion()})`,
+          detail: 'โปรแกรมนี้ลงแบบแตกไฟล์ zip จึงอัปเดตเองไม่ได้\nดาวน์โหลด Lumivara-Setup แล้วติดตั้งครั้งเดียว หลังจากนั้นกดอัปเดตได้ตามปกติ ข้อมูลบัญชีไม่หาย',
+          buttons: ['เปิดหน้าดาวน์โหลด', 'ภายหลัง'], defaultId: 0, cancelId: 1,
+        });
+        if (choice.response === 0) await shell.openExternal(result.url);
+      } else {
+        await dialog.showMessageBox(windowRef, { type: 'info', message: result.status === 'current' ? `ใช้เวอร์ชันล่าสุดแล้ว (${app.getVersion()})` : 'ยังไม่พบเวอร์ชันใหม่', buttons: ['ตกลง'] });
+      }
+      return result;
+    }
+    const { autoUpdater } = require('electron-updater');
+    const logFile = path.join(app.getPath('userData'), 'updater.log');
+    const write = (level) => (message) => { fsSync.appendFile(logFile, `${new Date().toISOString()} ${level} ${message}\n`, () => {}); };
+    autoUpdater.logger = { info: write('info'), warn: write('warn'), error: write('error'), debug: () => {} };
+    autoUpdater.autoDownload = false;
+    autoUpdater.autoInstallOnAppQuit = false;
+    const check = await autoUpdater.checkForUpdates();
+    const latest = check?.updateInfo?.version;
+    if (!latest || (compareVersions(latest, app.getVersion()) ?? 0) <= 0) {
       await dialog.showMessageBox(windowRef, { type: 'info', message: `ใช้เวอร์ชันล่าสุดแล้ว (${app.getVersion()})`, buttons: ['ตกลง'] });
-      return result;
+      return { status: 'current' };
     }
-    if (result.status === 'no-asset') {
-      await dialog.showMessageBox(windowRef, { type: 'info', message: `มีเวอร์ชัน ${result.latest} แต่ยังไม่มีไฟล์ Windows ใน Release`, detail: 'ลองใหม่อีกครั้งหลัง GitHub build เสร็จ', buttons: ['ตกลง'] });
-      return result;
-    }
-    if (result.status !== 'available') {
-      await dialog.showMessageBox(windowRef, { type: 'info', message: 'ยังไม่พบเวอร์ชันใหม่', buttons: ['ตกลง'] });
-      return result;
-    }
-    const canInstall = app.isPackaged && process.platform === 'win32';
+    const notes = typeof check.updateInfo.releaseNotes === 'string' ? check.updateInfo.releaseNotes.replace(/<[^>]+>/g, '').slice(0, 1500) : '';
     const choice = await dialog.showMessageBox(windowRef, {
-      type: 'question', message: `มีเวอร์ชันใหม่ ${result.latest} (ปัจจุบัน ${app.getVersion()})`,
-      detail: `${result.notes || ''}${canInstall ? '\n\nแอปจะปิดและเปิดใหม่หลังอัปเดต ข้อมูลบัญชีไม่หาย' : '\n\nเวอร์ชันนี้ติดตั้งอัตโนมัติไม่ได้ จะเปิดหน้าดาวน์โหลดแทน'}`.trim(),
-      buttons: [canInstall ? 'อัปเดตเลย' : 'เปิดหน้าดาวน์โหลด', 'ภายหลัง'], defaultId: 0, cancelId: 1,
+      type: 'question', message: `มีเวอร์ชันใหม่ ${latest} (ปัจจุบัน ${app.getVersion()})`,
+      detail: `${notes}\n\nแอปจะปิด ติดตั้ง แล้วเปิดใหม่เอง ข้อมูลบัญชีไม่หาย`.trim(),
+      buttons: ['อัปเดตเลย', 'ภายหลัง'], defaultId: 0, cancelId: 1,
     });
-    if (choice.response !== 0) return result;
-    if (!canInstall) { await shell.openExternal(result.url); return result; }
-    const zipPath = path.join(os.tmpdir(), 'lumivara-update', result.asset.name);
+    if (choice.response !== 0) return { status: 'available', latest };
+    const onProgress = (progress) => windowRef?.setProgressBar(Math.max(0, Math.min(1, (progress.percent || 0) / 100)));
+    autoUpdater.on('download-progress', onProgress);
     windowRef?.setProgressBar(0);
     try {
-      await downloadAsset(result.asset, zipPath, (fraction) => windowRef?.setProgressBar(fraction));
+      await autoUpdater.downloadUpdate();
     } finally {
+      autoUpdater.removeListener('download-progress', onProgress);
       windowRef?.setProgressBar(-1);
     }
-    const appDir = path.dirname(process.execPath);
-    const updateDir = path.join(os.tmpdir(), 'lumivara-update');
-    const scriptPath = path.join(updateDir, 'apply-update.ps1');
-    const logPath = path.join(updateDir, 'update.log');
-    const consolePath = path.join(updateDir, 'powershell-output.txt');
-    await fs.rm(logPath, { force: true });
-    await fs.rm(path.join(updateDir, 'update-result.txt'), { force: true });
-    await fs.writeFile(scriptPath, `\ufeff${buildWindowsUpdateScript({ pid: process.pid, zipPath, appDir, exeName: path.basename(process.execPath), stagingDir: path.join(updateDir, 'staging'), logPath })}`, 'utf8');
     await flushAccountSessions();
-    // The script extracts while the app is still open; the app only quits once the log says the new files are ready.
-    // If PowerShell never starts or fails, the app stays open and shows why instead of closing silently.
-    const consoleFd = fsSync.openSync(consolePath, 'w');
-    let childExit = null;
-    const child = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', scriptPath], { detached: true, stdio: ['ignore', consoleFd, consoleFd], windowsHide: true });
-    child.on('error', (error) => { childExit = `เปิด PowerShell ไม่ได้: ${error.message}`; });
-    child.on('exit', (code) => { childExit = childExit || `PowerShell ปิดตัวเอง (code ${code})`; });
-    child.unref();
-    fsSync.closeSync(consoleFd);
-    windowRef?.setProgressBar(2);
-    let handshake;
-    try {
-      handshake = await waitForUpdateLog(logPath, { ready: /extracted, waiting/, failed: /failed:/, timeoutMs: 180000, exited: () => childExit });
-    } finally {
-      windowRef?.setProgressBar(-1);
-    }
-    if (handshake.status !== 'ready') {
-      if (handshake.status !== 'exited' || !handshake.text) { try { child.kill(); } catch {} }
-      let consoleText = '';
-      try { consoleText = fsSync.readFileSync(consolePath, 'utf8').trim().slice(-800); } catch {}
-      const reason = handshake.status === 'failed' ? handshake.line
-        : handshake.status === 'exited' ? handshake.exit
-          : handshake.text ? 'เตรียมไฟล์อัปเดตนานเกิน 3 นาที' : 'สคริปต์อัปเดตไม่เริ่มทำงาน (อาจถูก Windows หรือโปรแกรมป้องกันไวรัสบล็อก)';
-      throw new Error(`${reason}${consoleText ? `\n\n${consoleText}` : ''}\n\nไฟล์: ${updateDir}`);
-    }
-    app.quit();
-    return result;
+    setImmediate(() => autoUpdater.quitAndInstall(true, true));
+    return { status: 'installing', latest };
   } catch (error) {
     await dialog.showMessageBox(windowRef, { type: 'error', message: 'อัปเดตไม่สำเร็จ', detail: String(error?.message || error), buttons: ['ตกลง'] });
     return { status: 'error' };
@@ -5206,13 +5189,6 @@ ipcMain.on('drawer:set-expanded', (event, expanded) => {
 app.whenReady().then(async () => {
   await loadProfiles();
   createWindow();
-  const updateResult = consumeUpdateResult(path.join(os.tmpdir(), 'lumivara-update', 'update-result.txt'));
-  if (updateResult && !updateResult.ok) {
-    void dialog.showMessageBox(windowRef, {
-      type: 'warning', message: 'อัปเดตครั้งก่อนไม่สำเร็จ ยังใช้เวอร์ชันเดิมอยู่',
-      detail: `${updateResult.detail}\n\nบันทึกอยู่ที่ ${path.join(os.tmpdir(), 'lumivara-update', 'update.log')}`, buttons: ['ตกลง'],
-    });
-  }
 });
 app.on('activate', () => {
   if (BrowserWindow.getAllWindows().length === 0) createWindow();
