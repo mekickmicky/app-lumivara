@@ -10,8 +10,24 @@ const DEATH_WAIT_MS = 30_000;
 const RECOVER_DELAY_MS = 20_000;
 // Walking back counts as arrived only within 1 cell of the saved spot (Auto stays off until then).
 const ARRIVAL_TOLERANCE_CELLS = 1;
+// Arrival area (user 2026-12-17): the walk can stop a few cells short (obstacles, mobs). Inside this many cells
+// of the farm point, a character that has stopped moving for ARRIVAL_AREA_STILL_MS counts as arrived, so Auto starts.
+const ARRIVAL_AREA_CELLS = 4;
+const ARRIVAL_AREA_STILL_MS = 1500;
 // Once at the spot, Auto may fight this far away before the app walks back again.
 const FARM_RANGE_MIN_CELLS = 5;
+
+const MAP_NAME_ALIASES = { 'aurelia forum': 'rome', 'aurelia arena': 'arena', 'training grounds': 'training', 'verdant forest': 'field', 'honeybloom meadow': 'meadow',
+  'frostveil pass': 'snow', 'sunscar desert': 'desert', 'mirewillow marsh': 'swamp', 'elderwood forest': 'wildwood', 'sakuramori shrine': 'shrine',
+  'crimson dunes': 'dunes', 'frostfang glacier': 'glacier', 'emberfall caldera': 'caldera', 'gloomveil moor': 'moor', 'amethyst hollows': 'crystal',
+  'stormcrest peaks': 'tempest', 'sunfallen citadel': 'citadel', 'iron graveyard': 'colony', 'frostbell toyworks': 'toyworks',
+  'frostbell chocolate works': 'chocolate', 'starfall ruins': 'starfall', 'drowned sanctum': 'abyss', 'shattered moon': 'lunar', 'crownhold castle': 'castle',
+  'จันทราแตกสลาย': 'lunar' };
+function canonicalMapKey(value, learned = {}) {
+  const head = String(value || '').split(/[·•|\n]/)[0].replace(/\b(?:lv|lvl|level)\.?\s*\d.*$/i, '').replace(/\s+pk$/i, '').replace(/\s+/g, ' ').trim().toLocaleLowerCase();
+  if (!head) return '';
+  return learned[head] || MAP_NAME_ALIASES[head] || head;
+}
 
 function createAutoFarmController({ request, report = () => {}, onTraveling = async () => {}, chooseChannel = async () => null, now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout }) {
   let generation = 0; let enabled = false; let stopping = false; let phase = 'OFF'; let error = ''; let timer = null; let running = false;
@@ -19,16 +35,22 @@ function createAutoFarmController({ request, report = () => {}, onTraveling = as
   let point = null; let config = {}; let deadHandled = false; let reviveWaitSince = 0; let lifeUnknownSince = 0; let retries = 0; let mapTravelRequested = ''; let mapTravelStartedAt = 0; let travelAttempts = 0; let lastProgress = null; let missingLocationSince = 0; let nextPollDelay = 1000;
   let exactFarmCellArrival = false;
   let awayOnFarmMapSince = 0;
-  let settledAtFarm = false; let nearNotExactSince = 0;
+  let settledAtFarm = false; let nearNotExactSince = 0; let areaStill = null;
   let deadSince = null; let lastPosition = null; let channelMoveAttempts = 0; let liveChannel = null;
   let readyMapKey = '';
   let nativeReviveManaged = false; let nativeMovementSince = null; let nativeMovementProgressAt = null; let nativeMovementLast = null; let nativeObserveUntil = 0;
+  // Map names the page learned (Thai name -> area key, from farmState.mapAreaNames) and its current area key.
+  let mapAreaNames = {}; let currentAreaKey = '';
   const mapMatchesPoint = (value) => {
     const normalized = String(value || '').trim().toLocaleLowerCase();
-    return Boolean(normalized && [point?.mapKey, point?.mapName].some((target) => {
+    if (!normalized) return false;
+    if ([point?.mapKey, point?.mapName].some((target) => {
       const wanted = String(target || '').trim().toLocaleLowerCase();
       return wanted && (normalized === wanted || normalized.includes(wanted) || wanted.includes(normalized));
-    }));
+    })) return true;
+    // One side is "lunar", the other "Shattered Moon PK" or the Thai tip: compare area keys.
+    const wantedKeys = new Set([point?.mapKey, point?.mapName].map((target) => canonicalMapKey(target, mapAreaNames)).filter(Boolean));
+    return wantedKeys.has(canonicalMapKey(value, mapAreaNames)) || Boolean(currentAreaKey && wantedKeys.has(currentAreaKey));
   };
   const snapshot = () => ({ status: enabled ? 'ON' : 'OFF', phase, error, enabled, stopping, channel: liveChannel?.channel ?? null, position: lastPosition, channelType: liveChannel?.channelType ?? null, updatedAt: now() });
   const emit = (next, reason = '') => { phase = next; error = reason; report(snapshot()); };
@@ -126,7 +148,7 @@ function createAutoFarmController({ request, report = () => {}, onTraveling = as
     await setTraveling(false, token).catch(() => {});
     deadHandled = false; nativeReviveManaged = false; reviveWaitSince = 0; lifeUnknownSince = 0; retries = 0; // deadSince kept: still dead = no new 30 s wait
     travelAttempts = 0; mapTravelRequested = ''; mapTravelStartedAt = 0; lastProgress = null; missingLocationSince = 0;
-    settledAtFarm = false; nearNotExactSince = 0; nativeObserveUntil = 0;
+    settledAtFarm = false; nearNotExactSince = 0; areaStill = null; nativeObserveUntil = 0;
     nextPollDelay = RECOVER_DELAY_MS;
   };
   const tick = async (token) => {
@@ -134,6 +156,8 @@ function createAutoFarmController({ request, report = () => {}, onTraveling = as
     running = true;
     try {
       let current = await state(token);
+      if (current.mapAreaNames && typeof current.mapAreaNames === 'object') mapAreaNames = current.mapAreaNames;
+      currentAreaKey = typeof current.areaKey === 'string' ? current.areaKey.toLocaleLowerCase() : '';
       nextPollDelay = 1000;
       lastPosition = current.x != null && current.y != null ? `${current.mapKey || '-'} ${current.x},${current.y}` : null;
       const lifeState = current.lifeState || (current.dead === true ? 'dead' : 'unknown');
@@ -301,7 +325,12 @@ function createAutoFarmController({ request, report = () => {}, onTraveling = as
       // The minimap walk can stop one cell short; within tolerance for a few seconds counts as arrived.
       if (exactCellRequired && nearFarmPoint && !exactCell) { if (!nearNotExactSince) nearNotExactSince = now(); }
       else nearNotExactSince = 0;
-      const arrived = staysAtFarm || (exactCellRequired
+      const areaCells = Math.max(Number(config.arrivalTolerance ?? ARRIVAL_TOLERANCE_CELLS), Number(config.arrivalArea ?? ARRIVAL_AREA_CELLS));
+      const inArrivalArea = mapMatches && coordsValid && Math.abs(Number(current.x) - Number(point.x)) <= areaCells && Math.abs(Number(current.y) - Number(point.y)) <= areaCells;
+      if (!inArrivalArea) areaStill = null;
+      else if (!areaStill || Math.abs(areaStill.x - Number(current.x)) > 0.05 || Math.abs(areaStill.y - Number(current.y)) > 0.05) areaStill = { x: Number(current.x), y: Number(current.y), at: now() };
+      const stoppedInArea = Boolean(areaStill) && now() - areaStill.at >= ARRIVAL_AREA_STILL_MS;
+      const arrived = staysAtFarm || stoppedInArea || (exactCellRequired
         ? exactCell || (nearNotExactSince > 0 && now() - nearNotExactSince >= 4000)
         : nearFarmPoint);
       if (current.screenSaver === true && !(mapMatches && sceneUiReady && coordsValid && arrived)) {
@@ -324,7 +353,7 @@ function createAutoFarmController({ request, report = () => {}, onTraveling = as
         }
       }
       if (mapMatches && sceneUiReady && coordsValid && arrived) {
-        settledAtFarm = true; nearNotExactSince = 0;
+        settledAtFarm = true; nearNotExactSince = 0; areaStill = null;
         await releaseMovement(token, current.walkKeysHeld);
         mapTravelRequested = '';
         await setTraveling(false, token);
@@ -418,7 +447,7 @@ function createAutoFarmController({ request, report = () => {}, onTraveling = as
     if (!farmPoint) return { success: false, reason: 'farm-point-not-saved' };
     if (stopping) return { success: false, reason: 'auto-farm-stopping' };
     if (enabled) return { success: true, reason: 'already-running' };
-    generation += 1; enabled = true; point = { ...farmPoint }; config = { ...farmConfig }; deadHandled = false; nativeReviveManaged = false; nativeMovementSince = null; nativeObserveUntil = 0; retries = 0; mapTravelRequested = ''; mapTravelStartedAt = 0; travelAttempts = 0; lastProgress = null; missingLocationSince = 0; nextPollDelay = 1000; exactFarmCellArrival = false; readyMapKey = ''; awayOnFarmMapSince = 0; deadSince = null; settledAtFarm = false; nearNotExactSince = 0; channelMoveAttempts = 0; liveChannel = null;
+    generation += 1; enabled = true; point = { ...farmPoint }; config = { ...farmConfig }; deadHandled = false; nativeReviveManaged = false; nativeMovementSince = null; nativeObserveUntil = 0; retries = 0; mapTravelRequested = ''; mapTravelStartedAt = 0; travelAttempts = 0; lastProgress = null; missingLocationSince = 0; nextPollDelay = 1000; exactFarmCellArrival = false; readyMapKey = ''; awayOnFarmMapSince = 0; deadSince = null; settledAtFarm = false; nearNotExactSince = 0; areaStill = null; channelMoveAttempts = 0; liveChannel = null;
     const token = generation; emit('STARTING'); void tick(token).catch(() => {}).finally(() => schedule(token));
     return { success: true, reason: 'auto-farm-started' };
   };

@@ -482,3 +482,26 @@ test('Auto Farm keeps polling after a recovery whose cleanup throws', async () =
   assert.ok(polls >= 6);
   await controller.stop();
 });
+
+test('Auto Farm counts a character stopped within 4 cells of the farm spot as arrived and lets Auto on', async () => {
+  let clock = 0; let scheduled; const travel = [];
+  const current = { mapKey: 'prontera', x: point.x + 10, y: point.y, channel: 1, channelType: 'normal', auto: 'false', lock: 'false', lifeState: 'alive' };
+  const controller = createAutoFarmController({
+    now: () => clock,
+    onTraveling: async (value) => travel.push(value),
+    request: async (request) => {
+      if (request.action === 'farmState') return { success: true, state: { ...current } };
+      if (request.action === 'farmTravelStep') return { success: true, arrived: false, reason: 'walking-to-farm-anchor' };
+      return { success: true };
+    },
+    setTimer: (callback) => { scheduled = callback; return 1; }, clearTimer: () => {},
+  });
+  controller.start(point);
+  await new Promise((resolve) => setImmediate(resolve));
+  clock = 1000; current.x = point.x + 3; current.y = point.y - 2; await scheduled();
+  assert.notEqual(controller.snapshot().phase, 'AT_FARM');
+  clock = 2700; await scheduled();
+  assert.equal(controller.snapshot().phase, 'AT_FARM');
+  assert.equal(travel.at(-1), false);
+  await controller.stop();
+});

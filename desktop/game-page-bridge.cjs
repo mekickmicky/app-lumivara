@@ -301,8 +301,16 @@ function pageBridgeSource() {
       const normalized = String(value || '').trim().toLocaleLowerCase().replace(/\\s+pk$/, '');
       return aliases[normalized] || aliases[mapNameHead(value)] || learnedAreaKey(value) || normalized;
     };
-    const farmLocationMatches = (location, mapKey, mapName = '') => [location.mapKey, location.mapName, location.mapTip].map((value) => String(value || '').trim().toLocaleLowerCase())
-      .some((value) => value && [mapKey, mapName].map((target) => String(target || '').trim().toLocaleLowerCase()).some((target) => target && (value === target || value.includes(target) || target.includes(value))));
+    // Same map although one side is the area key ("lunar"), another the English name or the Thai tip
+    // ("จันทราแตกสลาย · Lv.131–140 …"): compare loosely, then by canonical area key.
+    const sameFarmMap = (values, targets) => {
+      const norm = (value) => String(value || '').replace(/\s+/g, ' ').trim().toLocaleLowerCase();
+      const a = values.map(norm).filter(Boolean); const b = targets.map(norm).filter(Boolean);
+      if (a.some((value) => b.some((target) => value === target || value.includes(target) || target.includes(value)))) return true;
+      const keys = new Set(a.map((value) => canonicalFarmMapIdentity(value)).filter(Boolean));
+      return b.some((target) => keys.has(canonicalFarmMapIdentity(target)));
+    };
+    const farmLocationMatches = (location, mapKey, mapName = '') => sameFarmMap([location.mapKey, location.mapName, location.mapTip], [mapKey, mapName]);
     const minimapZoom = (canvas) => {
       try {
         const saved = String(window.localStorage?.getItem('pixelrpg.minimap-zoom') || '0,0').split(',').map(Number);
@@ -860,7 +868,7 @@ function pageBridgeSource() {
       const releaseKeys = isAutoFarm ? releaseFarmWalkKeys : releaseWalkKeys;
       const normalize = (value) => String(value || '').replace(/\\s+/g, ' ').trim().toLocaleLowerCase();
       const current = readLocation();
-      const matchesMap = (point) => [point.mapKey, point.mapTip, point.mapName].map(normalize).some((value) => value && [anchor.mapKey, anchor.mapName].map(normalize).some((target) => target && (value === target || value.includes(target) || target.includes(value))));
+      const matchesMap = (point) => sameFarmMap([point.mapKey, point.mapTip, point.mapName], [anchor.mapKey, anchor.mapName]);
       if (!matchesMap(current)) {
         if (epoch !== buffActionEpoch) return { success: false, reason: 'cancelled' };
         if (pendingMapKey === normalize(anchor.mapKey || anchor.mapName)) return { success: true, reason: 'waiting-for-target-map', moving: true };
@@ -981,7 +989,9 @@ function pageBridgeSource() {
       const movement = sceneMovementState(scene);
       const sceneUiMapMatches = !scene || !scene.area || [location.mapKey, location.mapName, location.mapTip]
         .some((value) => canonicalFarmMapIdentity(value) && canonicalFarmMapIdentity(value) === canonicalFarmMapIdentity(scene.area));
+      const areaKey = canonicalFarmMapIdentity(scene?.area || location.mapKey || location.mapName) || null;
       return { sceneAvailable: Boolean(scene), sceneMapKey: scene?.area || null, uiMapKey: location.mapKey || null, mapKey: scene?.area || location.mapKey || null,
+        areaKey, mapAreaNames: Object.fromEntries(learnedAreaNames),
         uiMapName: location.mapName || null, uiMapTip: location.mapTip || null, sceneUiMapMatches,
         x: location.x, y: location.y, channel: location.channel, channelType: location.channelType,
         walkKeysHeld: farmWalkKeys.size > 0,
@@ -1454,11 +1464,11 @@ function pageBridgeSource() {
       if (![x, y, tolerance].every(Number.isFinite) || x < 0 || x > 100 || y < 0 || y > 100 || tolerance < 0 || tolerance > 20) return { success: false, reason: 'invalid-farm-anchor' };
       const location = readLocation();
       const normalizeMap = (value) => String(value || '').trim().toLocaleLowerCase();
-      const uiMapMatches = [location.mapKey, location.mapName, location.mapTip].map(normalizeMap).some((value) => value && [anchor.mapKey, anchor.mapName].map(normalizeMap).some((target) => target && (value === target || value.includes(target) || target.includes(value))));
-      const sceneOnTarget = normalizeMap(scene?.area) === normalizeMap(anchor.mapKey);
+      const uiMapMatches = sameFarmMap([location.mapKey, location.mapName, location.mapTip], [anchor.mapKey, anchor.mapName]);
+      const sceneOnTarget = Boolean(scene?.area) && sameFarmMap([scene.area], [anchor.mapKey, anchor.mapName]);
       const sceneMapMatchesUi = !scene || (!location.mapKey && !sceneOnTarget) || Boolean(location.mapKey) && ([location.mapKey, location.mapName, location.mapTip].some((value) => {
         const ui = normalizeMap(value); const area = normalizeMap(scene.area);
-        return ui && area && (ui === area || ui.includes(area) || area.includes(ui));
+        return ui && area && (ui === area || ui.includes(area) || area.includes(ui) || canonicalFarmMapIdentity(ui) === canonicalFarmMapIdentity(area));
       }) || uiMapMatches === sceneOnTarget);
       // Direction keys get stuck on obstacles, so try a minimap click (the game's own pathfinding to the
       // exact cell) whenever possible, even when the game scene object is not readable.
