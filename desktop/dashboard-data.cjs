@@ -47,6 +47,19 @@ const DASHBOARD_POLL_SCRIPT = `(() => {
     .filter(Boolean).join(' · ') || (deathCauseElement.textContent || '').replace(/\\s+/g, ' ').trim()) : '';
   const deathKillerHidden = deathCauseElement?.querySelector('strong')?.textContent?.trim() || '';
   const playerInfo = window[Symbol.for('lumivara.controller.playerInfo')] || null;
+  const foeHpPercent = (row) => {
+    // HP of a nearby-player card. The card's background is its HP bar (user 2026-12-16); exact markup unconfirmed,
+    // so try: data-hp, a --hp style variable, a child bar with an inline % width.
+    const pct = (text) => { const m = String(text || '').match(/(-?\\d+(?:\\.\\d+)?)\\s*%/); return m ? Number(m[1]) : null; };
+    const attr = row.getAttribute('data-hp') ?? row.getAttribute('data-hp-pct');
+    if (attr !== null && attr !== '' && Number.isFinite(Number(attr))) { const v = Number(attr); return v <= 1 && String(attr).includes('.') ? v * 100 : v; }
+    for (const name of ['--hp', '--hp-pct', '--pct', '--fill']) { const v = row.style.getPropertyValue(name); if (v) { const p = pct(v); if (p !== null) return p; const n = Number(v); if (Number.isFinite(n)) return n <= 1 ? n * 100 : n; } }
+    // Confirmed markup (2026-12-16): <span class="foe-hp"><i style="width:0%"></i></span>
+    const bar = row.querySelector('.foe-hp > i, [class*="hp"] [style*="width"], [class*="hp"][style*="width"], [class*="bar"][style*="width"], [class*="fill"][style*="width"]');
+    if (bar) { const p = pct(bar.style.width); if (p !== null) return p; }
+    // (Gradient backgrounds are not parsed yet: stop positions are ambiguous without the real markup.)
+    return null;
+  };
   const nearbyFoes = [...document.querySelectorAll('#foe-panel .foe-list .foe-row')].slice(0, 100).map((row) => {
     const id = row.getAttribute('data-id') || '';
     const name = row.querySelector('.foe-who b')?.textContent?.trim() || '';
@@ -55,8 +68,8 @@ const DASHBOARD_POLL_SCRIPT = `(() => {
     const domPk = /(^|[\s_-])(pk|outlaw|hostile|attacking|aggro|danger)([\s_-]|$)/i.test(rowClasses)
       || Boolean(row.querySelector('.pk, .outlaw, .foe-pk, [data-pk="true"], [data-pk="1"]'));
     return { id, name, job: info?.classId || row.getAttribute('data-class') || '',
-      pk: domPk || (Number(info?.pkUntil) || 0) > Date.now() };
-  }).filter((row) => row.id && row.name);
+      pk: domPk || (Number(info?.pkUntil) || 0) > Date.now(), hp: foeHpPercent(row) };
+  }).filter((row) => row.id && row.name && !(row.hp !== null && row.hp <= 0)); // empty HP bar = not in range
   const foePanel = document.getElementById('foe-panel');
   const foeList = foePanel?.querySelector('.foe-list') || null;
   const foeSignature = JSON.stringify(nearbyFoes);
@@ -161,7 +174,12 @@ const DASHBOARD_POLL_SCRIPT = `(() => {
   }) || null;
   const premiumTexts = premiumChip ? [premiumChip.textContent, premiumChip.getAttribute('data-tip'), premiumChip.getAttribute('title'), premiumChip.getAttribute('aria-label')]
     .filter(Boolean).map((value) => String(value).replace(/\s+/g, ' ').trim().slice(0, 160)) : [];
-  return { storage: storageCurrent,
+  // Bag counts from the socket (item id -> quantity), kept by the page bridge. null until a full inventory has been seen.
+  const inventoryState = window[Symbol.for('lumivara.controller.inventory')];
+  const bagItems = inventoryState && inventoryState.ready ? { ...inventoryState.map } : null;
+  const bagGains = inventoryState && inventoryState.gains ? inventoryState.gains.splice(0, 1000) : []; // increases since the last poll
+  const bagTrace = inventoryState && inventoryState.trace ? inventoryState.trace.splice(0, 60) : []; // debug: inventory packets seen since the last poll
+  return { storage: storageCurrent, bagItems, bagGains, bagTrace,
     storageMax: storage ? Number(storage[2].replace(/,/g, '')) : null,
     weight: weight ? Number(weight[1]) : null,
     bagCount: bagSpace ? Number(bagSpace[1].replace(/,/g, '')) : null,
@@ -217,7 +235,13 @@ function normalizeDashboardData(data, now = Date.now()) {
     value: typeof row?.value === 'string' ? row.value.slice(0, 80) : null,
     tip: typeof row?.tip === 'string' ? row.tip.slice(0, 160) : null,
   })) : null;
+  const bagItems = data.bagItems && typeof data.bagItems === 'object' && !Array.isArray(data.bagItems)
+    ? Object.fromEntries(Object.entries(data.bagItems).filter(([id, count]) => /^[a-z0-9_]{1,80}$/.test(id) && Number.isFinite(count) && count > 0).slice(0, 400)) : null;
+  const bagGains = Array.isArray(data.bagGains)
+    ? data.bagGains.filter((row) => row && /^[a-z0-9_]{1,80}$/.test(row.id) && Number.isFinite(row.n) && row.n > 0 && Number.isFinite(row.at)).slice(0, 1000).map((row) => ({ id: row.id, n: row.n, at: row.at, before: row.before, after: row.after, via: row.via })) : [];
+  const bagTrace = Array.isArray(data.bagTrace) ? data.bagTrace.slice(0, 60) : [];
   return {
+    bagItems, bagGains, bagTrace,
     storage: numericOrNull(data.storage), storageMax: numericOrNull(data.storageMax),
     premiumText: Array.isArray(data.premiumTexts) && typeof data.premiumTexts[0] === 'string' ? data.premiumTexts[0].slice(0, 60) : '',
     premiumHours: numericOrNull(parsePremiumRemaining(data.premiumTexts)),

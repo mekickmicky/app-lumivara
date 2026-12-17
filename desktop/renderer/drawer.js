@@ -1,4 +1,5 @@
 import './drawer.css';
+import { setIcon } from './icons.js';
 import { FARM_MAPS } from '../../src/domain/map-catalog.mjs';
 import { buffCountdownLabel } from '../../src/domain/buff-presentation.mjs';
 
@@ -56,6 +57,7 @@ const titles = {
   activity: 'เหตุการณ์บัญชี',
   pk: 'PK', 'pk-list': 'รายชื่อ PK',
   'world-boss': 'World Boss',
+  market: 'ค้นหาตลาด',
 };
 
 let activeAccountId = null;
@@ -379,7 +381,7 @@ function renderFarmPresets(snapshot = {}) {
     meta.textContent = `${point.mapName} (${point.x}, ${point.y})${channel}${preset.farmConfig?.rangeEnabled ? ` · รัศมี ${preset.farmConfig?.rangeRadius ?? 300}` : ''}`;
     summary.title = `${preset.name} · ${meta.textContent}`;
     summary.append(presetName, meta);
-    const apply = document.createElement('button'); apply.type = 'button'; apply.className = 'icon-action'; apply.textContent = '✓'; apply.setAttribute('aria-label', `ใช้ Preset ${preset.name}`); apply.title = `ใช้ Preset ${preset.name}`;
+    const apply = document.createElement('button'); apply.type = 'button'; apply.className = 'icon-action'; setIcon(apply, 'check'); apply.setAttribute('aria-label', `ใช้ Preset ${preset.name}`); apply.title = `ใช้ Preset ${preset.name}`;
     apply.addEventListener('click', async () => {
       const accountId = activeAccountId;
       try {
@@ -389,7 +391,7 @@ function renderFarmPresets(snapshot = {}) {
         setAccountActionMessage(accountId, 'auto-farm-message', `ใช้ Preset ${preset.name} แล้ว`);
       } catch (error) { setAccountActionMessage(accountId, 'auto-farm-message', error.message || 'ใช้ Preset ไม่สำเร็จ', true); }
     });
-    const remove = document.createElement('button'); remove.type = 'button'; remove.className = 'icon-action'; remove.textContent = '×'; remove.setAttribute('aria-label', `ลบ Preset ${preset.name}`); remove.title = `ลบ Preset ${preset.name}`;
+    const remove = document.createElement('button'); remove.type = 'button'; remove.className = 'icon-action'; setIcon(remove, 'x'); remove.setAttribute('aria-label', `ลบ Preset ${preset.name}`); remove.title = `ลบ Preset ${preset.name}`;
     remove.addEventListener('click', () => saveAutomationSettings({ farmPresets: presets.filter((item) => item.id !== preset.id) }));
     row.append(summary, apply, remove); list.append(row);
   }
@@ -413,7 +415,7 @@ function renderBuffPresets(snapshot = {}) {
     const meta = document.createElement('small'); meta.textContent = `${point.mapName} (${point.x}, ${point.y})${channel} · ระยะ ${preset.anchorTolerance}`;
     summary.title = `${preset.name} · ${meta.textContent}`;
     summary.append(presetName, meta);
-    const apply = document.createElement('button'); apply.type = 'button'; apply.className = 'icon-action'; apply.textContent = '✓'; apply.setAttribute('aria-label', `ใช้ Preset ${preset.name}`); apply.title = `ใช้ Preset ${preset.name}`;
+    const apply = document.createElement('button'); apply.type = 'button'; apply.className = 'icon-action'; setIcon(apply, 'check'); apply.setAttribute('aria-label', `ใช้ Preset ${preset.name}`); apply.title = `ใช้ Preset ${preset.name}`;
     apply.addEventListener('click', async () => {
       const accountId = activeAccountId;
       if (!accountId) return;
@@ -426,7 +428,7 @@ function renderBuffPresets(snapshot = {}) {
           : `ใช้ Preset ${preset.name} แล้ว`);
       } catch (error) { setAccountActionMessage(accountId, 'buff-message', error.message || 'ใช้ Preset จุดบัพไม่สำเร็จ', true); }
     });
-    const remove = document.createElement('button'); remove.type = 'button'; remove.className = 'icon-action'; remove.textContent = '×'; remove.setAttribute('aria-label', `ลบ Preset ${preset.name}`); remove.title = `ลบ Preset ${preset.name}`;
+    const remove = document.createElement('button'); remove.type = 'button'; remove.className = 'icon-action'; setIcon(remove, 'x'); remove.setAttribute('aria-label', `ลบ Preset ${preset.name}`); remove.title = `ลบ Preset ${preset.name}`;
     remove.addEventListener('click', async () => {
       const accountId = activeAccountId;
       const current = automationByAccount.get(accountId) || {};
@@ -589,7 +591,7 @@ function renderPkList(entries) {
       line.textContent = `${account.name}: ถูกฆ่า ${account.kills} · เจอ ${account.seen}${account.lastSeenAt ? ` · ล่าสุด ${when(account.lastSeenAt)}` : ''}`;
       summary.append(line);
     }
-    const remove = document.createElement('button'); remove.type = 'button'; remove.className = 'icon-action'; remove.textContent = '×'; remove.setAttribute('aria-label', `ลบ ${entry.name}`);
+    const remove = document.createElement('button'); remove.type = 'button'; remove.className = 'icon-action'; setIcon(remove, 'x'); remove.setAttribute('aria-label', `ลบ ${entry.name}`);
     remove.addEventListener('click', async () => { await api.deletePkName(entry.key); void refreshPkState(); });
     row.append(summary, remove); list.append(row);
   }
@@ -681,6 +683,7 @@ function showFunction(name) {
   syncFarmMinimapPreview();
   if (activeFunction === 'pk' || activeFunction === 'pk-list') void refreshPkState();
   if (activeFunction === 'world-boss') { void refreshWorldBossJobs(true); void refreshWorldBossLog(); }
+  if (activeFunction === 'market') void loadMarketPresets();
 }
 
 for (const methodButton of document.querySelectorAll('[data-wb-method]')) methodButton.addEventListener('click', async (event) => {
@@ -1153,6 +1156,96 @@ for (const button of document.querySelectorAll('[data-buff-log-tab]')) {
     renderBuffLog();
   });
 }
+// ---- Market search presets ----
+let marketPresetsLoaded = false;
+let marketBusy = false;
+const marketStatus = (text) => { document.getElementById('market-status').textContent = text; };
+function setMarketBusy(busy) {
+  marketBusy = busy;
+  for (const button of document.querySelectorAll('#market-presets button, #market-reset')) button.disabled = busy;
+}
+async function loadMarketPresets() {
+  if (marketPresetsLoaded || !api?.getMarketPresets) return;
+  const data = await api.getMarketPresets().catch(() => null);
+  if (!data?.presets) { marketStatus('โหลด preset ไม่สำเร็จ'); return; }
+  marketPresetsLoaded = true;
+  const box = document.getElementById('market-presets');
+  box.replaceChildren();
+  const groups = new Map();
+  for (const preset of data.presets) {
+    if (!groups.has(preset.group)) {
+      const group = document.createElement('details'); group.className = 'market-preset-group';
+      const summary = document.createElement('summary'); summary.textContent = preset.group; group.append(summary);
+      // Accordion: one class open at a time.
+      group.addEventListener('toggle', () => { if (group.open) for (const other of box.querySelectorAll('details[open]')) if (other !== group) other.open = false; });
+      groups.set(preset.group, group); box.append(group);
+    }
+    const line = document.createElement('div'); line.className = 'market-preset-line';
+    const name = document.createElement('em'); name.textContent = `${preset.label} · ${preset.stats.map((stat) => data.labels[stat] || stat).join('/')}`;
+    line.append(name);
+    for (const set of [...(preset.sets || []), 'all']) {
+      const button = document.createElement('button'); button.type = 'button';
+      button.className = `set-chip set-${data.rarity?.[set] || 'any'}`;
+      button.textContent = data.sets?.[set] || set;
+      button.addEventListener('click', () => { void runMarketSearch(preset.id, set); });
+      line.append(button);
+    }
+    groups.get(preset.group).append(line);
+  }
+}
+for (const toggle of document.querySelectorAll('.market-toggle')) {
+  toggle.addEventListener('click', (event) => {
+    const button = event.target.closest('button[data-value]'); if (!button) return;
+    for (const item of toggle.querySelectorAll('button')) item.setAttribute('aria-pressed', String(item === button));
+  });
+}
+const toggleValue = (id) => document.querySelector(`#${id} button[aria-pressed="true"]`)?.dataset.value;
+function renderMarketResults(result) {
+  const list = document.getElementById('market-results');
+  list.replaceChildren();
+  for (const row of result.rows || []) {
+    const li = document.createElement('li');
+    const price = document.createElement('b'); price.textContent = row.price.toLocaleString('th-TH');
+    const name = document.createElement('strong'); name.textContent = row.name;
+    const stats = document.createElement('small'); stats.textContent = row.stats;
+    li.append(price, name, stats); list.append(li);
+  }
+  const summary = document.getElementById('market-summary');
+  const s = result.summary;
+  summary.hidden = !s;
+  if (s) summary.textContent = `ราคาโดยประมาณ (เห็นใน 7 วัน ${s.count} ชิ้น): ต่ำสุด ${s.low.toLocaleString('th-TH')} · กลาง ${s.median.toLocaleString('th-TH')} · สูงสุด ${s.high.toLocaleString('th-TH')}`;
+}
+async function runMarketSearch(presetId, set) {
+  const accountId = activeAccountId;
+  if (!accountId || marketBusy) return;
+  const input = {
+    presetId,
+    set,
+    category: document.getElementById('market-category').value,
+    sort: toggleValue('market-sort-pick') || 'priceAsc',
+    lines: toggleValue('market-lines') || '0',
+    special: document.getElementById('market-special').checked,
+    extras: [...document.querySelectorAll('#market-extras input:checked')].map((box) => box.value),
+  };
+  setMarketBusy(true); marketStatus('กำลังค้นหา…');
+  const result = await api.marketSearch(accountId, input).catch((error) => ({ error: error.message }));
+  setMarketBusy(false);
+  if (accountId !== activeAccountId) return;
+  if (result?.error) { marketStatus(result.error); return; }
+  const missing = result.missing?.length ? ` · หาตัวเลือกไม่เจอ: ${result.missing.join(', ')}` : '';
+  const rules = result.rules?.length ? ` · ตัวกรองในเกม: ${result.rules.join(', ')}` : '';
+  marketStatus(`${result.label}${input.special ? ' · ออปพิเศษ' : ''}: ${result.rows.length} รายการแรก${result.total ? ` จาก ${result.total.toLocaleString('th-TH')}` : ''}${missing}${rules}`);
+  renderMarketResults(result);
+}
+document.getElementById('market-reset').addEventListener('click', async () => {
+  const accountId = activeAccountId;
+  if (!accountId || marketBusy) return;
+  setMarketBusy(true); marketStatus('กำลังล้างตัวเลือก…');
+  const result = await api.marketReset(accountId).catch((error) => ({ error: error.message }));
+  setMarketBusy(false);
+  marketStatus(result?.error || 'ล้างตัวเลือกในตลาดแล้ว');
+  if (!result?.error) { document.getElementById('market-results').replaceChildren(); document.getElementById('market-summary').hidden = true; }
+});
 window.addEventListener('keydown', (event) => {
   if (event.key === 'Escape' && activeFunction) showFunction(null);
 });

@@ -1,7 +1,11 @@
 const { randomUUID } = require('node:crypto');
 
 const DEFAULT_INTERVAL_MS = 1200;
-const MAX_RETRY_MS = 30_000;
+// Once the game's Auto matches the wanted state nothing needs fixing quickly; setDesired/setReady still reconcile at once.
+const SYNCED_INTERVAL_MS = 3000;
+// Short cap: Auto often fails to apply while dead or warping, and the game turns Auto off on revive,
+// so a long backoff left the character standing without Auto for up to 30 s after reviving.
+const MAX_RETRY_MS = 5_000;
 
 function createAutoControlController({ request, report = () => {}, setTimer = setTimeout, clearTimer = clearTimeout, intervalMs = DEFAULT_INTERVAL_MS }) {
   let enabled = false;
@@ -56,7 +60,7 @@ function createAutoControlController({ request, report = () => {}, setTimer = se
       running = false;
       if (!disposed) {
         publish();
-        if (token === generation) schedule(token, retryDelay);
+        if (token === generation) schedule(token, phase === 'SYNCED' ? Math.max(retryDelay, SYNCED_INTERVAL_MS) : retryDelay);
         else if (ready) void reconcile(generation);
       }
     }

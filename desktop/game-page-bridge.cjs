@@ -115,11 +115,46 @@ function pageBridgeSource() {
       }
       Object.assign(selfStatusState, { guardUntil, guardId, outlawUntil, ids: statuses.map((row) => String(row?.id || '')).slice(0, 20), at: Date.now() });
     };
+    // Own bag from the socket: the game keeps counts in memory and only repaints the bag window when it is open, so the DOM is
+    // not a reliable source. Snapshots carry the whole map in self.inventory, or row patches in invRows {reset, set, del}.
+    const inventoryState = { map: {}, ready: false, at: 0, gains: [], trace: [] }; // gains: every increase seen on the wire { id, n, at }, drained by the dashboard poll
+    window[Symbol.for('lumivara.controller.inventory')] = inventoryState;
+    const observeInventory = (data) => {
+      if (data.indexOf('"invRows"') < 0 && data.indexOf('"inventory"') < 0) return;
+      let packet;
+      try { packet = JSON.parse(data); } catch { return; }
+      const now = Date.now();
+      let via = 'full';
+      const noteGain = (id, known, after) => {
+        // An item never seen before in this bag only counts as a pickup when the amount is small (a big stack is just the first time we hear of it).
+        const before = known === undefined ? 0 : known;
+        if (inventoryState.ready && Number.isFinite(after) && after > before && (known !== undefined || after <= 50) && inventoryState.gains.length < 1000) inventoryState.gains.push({ id, n: after - before, at: now, before, after, via });
+      };
+      const full = packet?.self?.inventory;
+      if (full && typeof full === 'object' && !Array.isArray(full)) {
+        // Merge, never replace: if a packet only carries some items, replacing would make the next packet look like a huge gain.
+        for (const [id, count] of Object.entries(full)) noteGain(id, id in inventoryState.map ? Number(inventoryState.map[id]) : undefined, Number(count));
+        Object.assign(inventoryState.map, full); inventoryState.ready = true;
+      }
+      const rows = packet?.invRows;
+      if (inventoryState.trace.length < 60) inventoryState.trace.push({ at: now, keys: Object.keys(packet || {}).slice(0, 14).join(','), full: full && typeof full === 'object' ? Object.keys(full).length : null, rows: rows && typeof rows === 'object' ? { reset: !!rows.reset, set: JSON.stringify(rows.set || {}).slice(0, 160), del: (rows.del || []).length } : null, ready: inventoryState.ready });
+      if (rows && typeof rows === 'object') {
+        via = 'rows';
+        // A reset is the whole bag being sent again (connect/reconnect): it becomes the new baseline and counts as no gain at all.
+        if (rows.reset) { inventoryState.map = { ...(rows.set || {}) }; inventoryState.ready = true; for (const key of Array.isArray(rows.del) ? rows.del : []) delete inventoryState.map[key]; inventoryState.at = now; return; }
+        for (const [id, count] of Object.entries(rows.set || {})) noteGain(id, id in inventoryState.map ? Number(inventoryState.map[id]) : undefined, Number(count));
+        Object.assign(inventoryState.map, rows.set || {});
+        for (const key of Array.isArray(rows.del) ? rows.del : []) delete inventoryState.map[key];
+      }
+      if (Array.isArray(packet?.unset) && packet.unset.includes('inventory')) { inventoryState.map = {}; inventoryState.ready = true; }
+      inventoryState.at = Date.now();
+    };
     const observeIncomingPacket = (event) => {
       const data = event?.data;
       if (typeof data !== 'string') return;
       observePlayers(data);
       observeSelfStatuses(data);
+      observeInventory(data);
       const at = data.indexOf('"channelOnline":[');
       if (at < 0) return;
       const end = data.indexOf(']', at);
@@ -168,6 +203,7 @@ function pageBridgeSource() {
       }
     }
     window.WebSocket = TrackedWebSocket;
+    const isBreachArea = (value) => String(value || '').toLocaleLowerCase().includes('breach');
     const readLocation = (includeChannel = true) => {
       const mapElement = document.querySelector('.minimap-name');
       const saveModeMapElement = document.querySelector('.bs-map');
@@ -569,9 +605,23 @@ function pageBridgeSource() {
         current: row.classList.contains('is-current'), locked: row.classList.contains('is-locked') || row.classList.contains('is-unpaid') || row.classList.contains('is-soon'),
         disabled: row.disabled === true, soon: row.classList.contains('is-soon'),
       })).filter((row) => row.classId && pkPacketClasses.has(row.classId) && !row.locked && !row.soon && (!row.disabled || row.current));
+      const foeHpPercent = (row) => {
+    // HP of a nearby-player card. The card's background is its HP bar (user 2026-12-16); exact markup unconfirmed,
+    // so try: data-hp, a --hp style variable, a child bar with an inline % width.
+    const pct = (text) => { const m = String(text || '').match(/(-?\\d+(?:\\.\\d+)?)\\s*%/); return m ? Number(m[1]) : null; };
+    const attr = row.getAttribute('data-hp') ?? row.getAttribute('data-hp-pct');
+    if (attr !== null && attr !== '' && Number.isFinite(Number(attr))) { const v = Number(attr); return v <= 1 && String(attr).includes('.') ? v * 100 : v; }
+    for (const name of ['--hp', '--hp-pct', '--pct', '--fill']) { const v = row.style.getPropertyValue(name); if (v) { const p = pct(v); if (p !== null) return p; const n = Number(v); if (Number.isFinite(n)) return n <= 1 ? n * 100 : n; } }
+    // Confirmed markup (2026-12-16): <span class="foe-hp"><i style="width:0%"></i></span>
+    const bar = row.querySelector('.foe-hp > i, [class*="hp"] [style*="width"], [class*="hp"][style*="width"], [class*="bar"][style*="width"], [class*="fill"][style*="width"]');
+    if (bar) { const p = pct(bar.style.width); if (p !== null) return p; }
+    // (Gradient backgrounds are not parsed yet: stop positions are ambiguous without the real markup.)
+    return null;
+  };
+      // A card whose HP bar is empty counts as not in range.
       const foes = [...document.querySelectorAll('#foe-panel .foe-list .foe-row')].slice(0, 100).map((row) => ({
-        id: row.getAttribute('data-id') || '', name: row.querySelector('.foe-who b')?.textContent?.trim() || ''
-      })).filter((row) => row.id && row.name);
+        id: row.getAttribute('data-id') || '', name: row.querySelector('.foe-who b')?.textContent?.trim() || '', hp: foeHpPercent(row)
+      })).filter((row) => row.id && row.name && !(row.hp !== null && row.hp <= 0));
       const rawSlots = [...document.querySelectorAll('button.qc-slot')].map((row) => ({
         key: row.querySelector('kbd')?.textContent?.trim() || '',
         label: row.getAttribute('aria-label') || row.getAttribute('title') || row.textContent?.replace(/F[6-9]/g, '').trim() || '',
@@ -1003,19 +1053,32 @@ function pageBridgeSource() {
       // The map name shown by the game UI must also say we are in the boss room before any setting is changed.
       const uiLocation = readLocation(false);
       const uiMapValues = [uiLocation.mapKey, uiLocation.mapTip, uiLocation.mapName].map((value) => String(value || '').trim().toLocaleLowerCase()).filter((value) => value && value !== '-');
-      const uiInBossRoom = uiMapValues.includes('breach');
+      // The boss room shows as "Shattered Breach" on screen; scene keys may also differ from plain 'breach'.
+      const uiInBossRoom = uiMapValues.some((value) => isBreachArea(value));
+      const sceneInBossRoom = isBreachArea(scene?.area);
       const target = document.querySelector('#target-frame .tf-part.met');
       const percentText = document.querySelector('#target-frame .tf-part b')?.textContent || '';
       const percent = Number.parseFloat(percentText.replace(',', '.'));
       return { success: true, status: statusResult, mine: mineResult, statusAvailable: Boolean(statusResult), quotaAvailable: Boolean(mineResult),
-        sceneReady: Boolean(scene?.player && !scene.mapLoading && typeof scene.area === 'string' && scene.area), localReadAvailable: Boolean(scene?.player), room: scene?.area === 'breach', mapLoading: scene?.mapLoading === true,
+        sceneReady: Boolean(scene?.player && !scene.mapLoading && typeof scene.area === 'string' && scene.area), localReadAvailable: Boolean(scene?.player), room: sceneInBossRoom || (uiInBossRoom && !scene?.mapLoading), sceneArea: scene?.area || null, mapLoading: scene?.mapLoading === true,
         // Boss room proof: breach scene AND (UI map name says breach OR the World Boss mob is in the scene).
-        roomConfirmed: scene?.area === 'breach' && (uiInBossRoom || Object.values(scene?.mobs || {}).some((mob) => mob?.body?.getData?.('worldBoss') === true)),
+        roomConfirmed: (sceneInBossRoom || uiInBossRoom) && (uiInBossRoom || Object.values(scene?.mobs || {}).some((mob) => mob?.body?.getData?.('worldBoss') === true)),
         uiMap: uiMapValues.join('|') || null,
         rewardEligible: Boolean(target?.textContent?.includes('✓ ได้รับรางวัล')),
         contributionPercent: Number.isFinite(percent) ? percent : null,
         lifeState: readCharacterLifeState().lifeState, exitCapability: true, rangeEnabled: document.getElementById('bot-range-enabled')?.checked === true,
-        rangeRadius: Number(document.getElementById('bot-range-radius')?.value) || null };
+        rangeRadius: Number(document.getElementById('bot-range-radius')?.value) || null,
+        // In-room loop checks (2026-12-17): position, Auto state and boss HP.
+        y: (() => { const loc = readLocation(false); return Number.isFinite(loc?.y) ? loc.y : null; })(),
+        autoOn: (() => { if (typeof scene?.autoPlay === 'boolean') return scene.autoPlay; const value = document.getElementById('auto-play')?.getAttribute('aria-pressed'); return value === 'true' ? true : value === 'false' ? false : null; })(),
+        bossHp: (() => { const boss = Object.values(scene?.mobs || {}).find((mob) => mob?.body?.getData?.('worldBoss') === true); if (Number.isFinite(boss?.hp)) return boss.hp; const hp = Number(statusResult?.current?.hp); return Number.isFinite(hp) ? hp : null; })() };
+    };
+    const worldBossAutoOff = () => {
+      const scene = bossScene();
+      if (scene && typeof scene.setAuto === 'function') { scene.setAuto(false); return { success: true, reason: 'auto-off' }; }
+      const button = document.getElementById('auto-play');
+      if (button && button.getAttribute('aria-pressed') === 'true') { button.click(); return { success: true, reason: 'auto-off-clicked' }; }
+      return { success: Boolean(button), reason: button ? 'auto-already-off' : 'auto-button-missing' };
     };
     // Ways to get into the World Boss room. The controller tries them in turn and remembers the one that worked.
     //  packet: the game's own sender with {"type":"breachEnter"} (captured from the client)
@@ -1032,7 +1095,7 @@ function pageBridgeSource() {
       const deadline = Date.now() + ms;
       while (Date.now() < deadline) {
         const scene = bossScene();
-        if (scene?.area === 'breach' || scene?.mapLoading) return true;
+        if (isBreachArea(scene?.area) || scene?.mapLoading || [readLocation(false)].some((loc) => isBreachArea(loc.mapKey) || isBreachArea(loc.mapName) || isBreachArea(loc.mapTip))) return true;
         await new Promise((resolve) => setTimeout(resolve, 200));
       }
       return false;
@@ -1108,7 +1171,7 @@ function pageBridgeSource() {
       }
       if (!bossState.statusAvailable || !bossState.quotaAvailable || !bossState.status || !bossState.mine) return { success: false, method, reason: 'world-boss-data-unavailable' };
       const event = bossState.status.current;
-      if (bossState.status.on !== true || !event || event.area !== 'breach' || event.fell === true || event.outcome) return { success: false, method, reason: 'world-boss-event-inactive' };
+      if (bossState.status.on !== true || !event || event.area !== 'breach' || Boolean(event.fell) || event.outcome) return { success: false, method, reason: 'world-boss-event-inactive' };
       const count = bossState.mine.count;
       const limit = bossState.mine.limit;
       if (!Number.isInteger(count) || count < 0 || !Number.isInteger(limit) || limit < 0) return { success: false, method, reason: 'world-boss-quota-unavailable' };
@@ -1142,10 +1205,10 @@ function pageBridgeSource() {
         scene: { ready: bossState.sceneReady === true, room: bossState.room === true, roomConfirmed: bossState.roomConfirmed === true, uiMap: bossState.uiMap } };
     };
     const worldBossEnsureAuto = async () => {
-      const scene = window[Symbol.for('lumivara.controller.visualLabGame')]?.()?.scene?.getScenes?.(true)?.find((row) => row.player) || null;
+      const scene = bossScene();
       const button = document.getElementById('auto-play');
       if (scene && typeof scene.setAuto === 'function') scene.setAuto(true);
-      else if (button?.getAttribute('aria-pressed') !== 'true' && button && isVisible(button)) button.click();
+      else if (button && button.getAttribute('aria-pressed') !== 'true') button.click();
       const deadline = Date.now() + 3000;
       while (Date.now() < deadline) {
         const value = typeof scene?.autoPlay === 'boolean' ? String(scene.autoPlay) : button?.getAttribute('aria-pressed');
@@ -1155,8 +1218,8 @@ function pageBridgeSource() {
       return { success: false, reason: 'world-boss-auto-unconfirmed' };
     };
     const worldBossPrepareReturn = async () => {
-      const scene = window[Symbol.for('lumivara.controller.visualLabGame')]?.()?.scene?.getScenes?.(true)?.find((row) => row.player) || null;
-      if (!scene || scene.mapLoading || typeof scene.area !== 'string' || !scene.area || scene.area === 'breach') {
+      const scene = bossScene();
+      if (!scene || scene.mapLoading || typeof scene.area !== 'string' || !scene.area || isBreachArea(scene.area)) {
         return { success: false, reason: 'world-boss-return-scene-unavailable' };
       }
       releaseWalkKeys();
@@ -1222,20 +1285,53 @@ function pageBridgeSource() {
       }
       return { success: false, reason: 'world-boss-revive-unconfirmed', method, attempt: attempt + 1 };
     };
+    // User request (2026-12-16): on entering the boss room and after reviving, click the map center to walk there.
+    const worldBossWalkCenter = async (msValue) => {
+      const ms = Math.min(15000, Math.max(1000, Number(msValue) || 8000));
+      if (readCharacterLifeState().lifeState !== 'alive') return { success: false, reason: 'world-boss-walk-not-alive' };
+      const scene = bossScene();
+      const navigation = window[Symbol.for('lumivara.controller.navigation')];
+      const bounds = scene?.physics?.world?.bounds || scene?.cameras?.main?._bounds || null;
+      const width = scene?.areaInfo?.width > 0 ? scene.areaInfo.width : (bounds?.width > 0 ? bounds.width : 0);
+      const height = scene?.areaInfo?.height > 0 ? scene.areaInfo.height : (bounds?.height > 0 ? bounds.height : 0);
+      if (!scene?.player) return { success: false, reason: 'game-scene-unavailable' };
+      if (typeof navigation?.run !== 'function') return { success: false, reason: 'navigation-unavailable' };
+      if (!(width > 0) || !(height > 0)) return { success: false, reason: 'map-size-unavailable' };
+      const cx = width / 2; const cy = height / 2;
+      const startDistance = Math.round(Math.hypot(scene.player.x - cx, scene.player.y - cy));
+      navigation.run('move', { x: 0.5, y: 0.5, resumeAuto: false });
+      const deadline = Date.now() + ms;
+      let distance = startDistance;
+      while (Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        distance = Math.round(Math.hypot(scene.player.x - cx, scene.player.y - cy));
+        if (distance <= 120) break;
+      }
+      return { success: true, startDistance, distance, arrived: distance <= 120, reason: 'world-boss-walked-center' };
+    };
     const worldBossExit = async () => {
-      const currentScene = () => window[Symbol.for('lumivara.controller.visualLabGame')]?.()?.scene?.getScenes?.(true)?.find((row) => row.player) || null;
+      const currentScene = () => bossScene();
       const initialScene = currentScene();
-      if (!initialScene) return { success: false, reason: 'world-boss-exit-window-unavailable' };
-      if (initialScene.area !== 'breach') {
+      if (!initialScene) {
+        // Scene unreadable (hidden canvas): trust the UI map name when it clearly is not the boss room.
+        const loc = readLocation(false);
+        const uiName = [loc?.mapKey, loc?.mapName].filter(Boolean).join(' ').trim();
+        if (uiName && !isBreachArea(uiName)) return { success: true, exited: true, room: false, reason: 'world-boss-already-exited-ui' };
+        return { success: false, reason: 'world-boss-exit-window-unavailable' };
+      }
+      if (!isBreachArea(initialScene.area)) {
         const alreadyExited = !initialScene.mapLoading && typeof initialScene.area === 'string' && Boolean(initialScene.area);
-        return alreadyExited ? { success: true, exited: true, room: false, reason: 'world-boss-already-exited' }
+        if (alreadyExited) return { success: true, exited: true, room: false, reason: 'world-boss-already-exited' };
+        const loc = readLocation(false);
+        const uiName = [loc?.mapKey, loc?.mapName].filter(Boolean).join(' ').trim();
+        return uiName && !isBreachArea(uiName) ? { success: true, exited: true, room: false, reason: 'world-boss-already-exited-ui' }
           : { success: false, reason: 'world-boss-exit-unconfirmed' };
       }
       if (sendAllowedPacket({ type: 'breachLeave' })) {
         const leaveDeadline = Date.now() + 8000;
         while (Date.now() < leaveDeadline) {
           const next = currentScene();
-          if (next && !next.mapLoading && typeof next.area === 'string' && next.area && next.area !== 'breach') return { success: true, exited: true, room: false, reason: 'world-boss-room-exited-by-packet' };
+          if (next && !next.mapLoading && typeof next.area === 'string' && next.area && !isBreachArea(next.area)) return { success: true, exited: true, room: false, reason: 'world-boss-room-exited-by-packet' };
           await new Promise((resolve) => setTimeout(resolve, 250));
         }
       }
@@ -1260,13 +1356,13 @@ function pageBridgeSource() {
       const deadline = Date.now() + 20_000;
       while (Date.now() < deadline) {
         const next = currentScene();
-        if (next && !next.mapLoading && typeof next.area === 'string' && next.area && next.area !== 'breach') return { success: true, exited: true, room: false, reason: 'world-boss-room-exited' };
+        if (next && !next.mapLoading && typeof next.area === 'string' && next.area && !isBreachArea(next.area)) return { success: true, exited: true, room: false, reason: 'world-boss-room-exited' };
         await new Promise((resolve) => setTimeout(resolve, 250));
       }
       return { success: false, reason: 'world-boss-exit-unconfirmed' };
     };
     const worldBossApproach = () => {
-      const scene = window[Symbol.for('lumivara.controller.visualLabGame')]?.()?.scene?.getScenes?.(true)?.find((row) => row.player) || null;
+      const scene = bossScene();
       if (!scene?.player) return { success: false, reason: 'game-scene-unavailable' };
       const boss = Object.values(scene.mobs || {}).find((mob) => !(typeof mob?.hp === 'number' && mob.hp <= 0)
         && mob?.body?.getData?.('worldBoss') === true && Number.isFinite(mob.x) && Number.isFinite(mob.y));
@@ -1497,7 +1593,7 @@ function pageBridgeSource() {
       const scene = game?.scene?.getScenes?.(true)?.find((row) => row.player) || null;
       // The extension worldBossEntered gate corresponds to its breach area.
       // A nearby boss mob alone does not prove the player entered the boss flow.
-      if (!allowBossRoom && scene?.area === 'breach') return { success: false, deferred: true, reason: 'world-boss-room-active' };
+      if (!allowBossRoom && isBreachArea(scene?.area)) return { success: false, deferred: true, reason: 'world-boss-room-active' };
       const enabledInput = document.getElementById('bot-range-enabled');
       const radiusInput = document.getElementById('bot-range-radius');
       if (!enabledInput || typeof enabledInput.checked !== 'boolean' || !radiusInput || radiusInput.tagName !== 'INPUT' || radiusInput.type !== 'number') {
@@ -1658,6 +1754,9 @@ function pageBridgeSource() {
         if (request.action === 'worldBossPrepareReturn') return worldBossPrepareReturn().then((result) => ({ ...result, requestId: request.requestId, action: request.action, phase: 'world-boss-return-preparation', timestamp: new Date().toISOString() }));
         if (request.action === 'worldBossApproach') return { ...worldBossApproach(), requestId: request.requestId, action: request.action, phase: 'world-boss-approach', timestamp: new Date().toISOString() };
         if (request.action === 'worldBossRevive') return worldBossRevive(request.attempt).then((result) => ({ ...result, requestId: request.requestId, action: request.action, phase: 'world-boss-revive', timestamp: new Date().toISOString() }));
+        if (request.action === 'worldBossWalkCenter') return worldBossWalkCenter(request.ms).then((result) => ({ ...result, requestId: request.requestId, action: request.action, phase: 'world-boss-walk-center', timestamp: new Date().toISOString() }));
+        if (request.action === 'worldBossPosition') { const loc = readLocation(false); return { success: Number.isFinite(loc?.y), x: loc?.x, y: loc?.y, requestId: request.requestId, action: request.action, phase: 'world-boss-position', timestamp: new Date().toISOString() }; }
+        if (request.action === 'worldBossAutoOff') return { ...worldBossAutoOff(), requestId: request.requestId, action: request.action, phase: 'world-boss-auto-off', timestamp: new Date().toISOString() };
         if (request.action === 'worldBossExit') return worldBossExit().then((result) => ({ ...result, requestId: request.requestId, action: request.action, phase: 'world-boss-exit', timestamp: new Date().toISOString() }));
         if (request.action === 'worldBossSetRange') return setFarmRange(request.rangeEnabled, request.rangeRadius, true).then((result) => ({ ...result, requestId: request.requestId, action: request.action, phase: 'world-boss-range', timestamp: new Date().toISOString() }));
         if (request.action === 'dashboardAccessState') return { ...dashboardAccessState(), requestId: request.requestId, action: request.action, phase: 'dashboard-game-access-state', timestamp: new Date().toISOString() };

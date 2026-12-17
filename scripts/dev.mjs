@@ -54,7 +54,7 @@ await viteServer.listen();
 viteServer.printUrls();
 launchElectron();
 
-for (const file of ['desktop/main.cjs', 'desktop/preload.cjs', 'desktop/drawer-preload.cjs', 'desktop/game-page-bridge.cjs', 'desktop/world-boss-controller.cjs']) {
+for (const file of ['desktop/main.cjs', 'desktop/preload.cjs', 'desktop/drawer-preload.cjs', 'desktop/game-page-bridge.cjs', 'desktop/world-boss-controller.cjs', 'desktop/junk-loot.cjs', 'desktop/junk-catalog.json', 'desktop/junk-maps.json', 'desktop/junk-default-prices.json']) {
   const watchedPath = path.join(projectRoot, file);
   let lastModified = statSync(watchedPath).mtimeMs;
   watch(watchedPath, { persistent: true }, () => {

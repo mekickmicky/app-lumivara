@@ -1,13 +1,30 @@
 const { randomUUID } = require('node:crypto');
 
-const INTERVAL_MS = 1200;
+const INTERVAL_MS = 1000;
 const QUALIFY_MS = 10_000;
 // A completed-event latch older than this is never treated as the same event. Protects against
 // servers that reuse the same event id for every daily spawn.
 const COMPLETED_EVENT_TTL_MS = 3 * 60 * 60 * 1000;
+// World Boss spawns every 3 hours from 00:00 Bangkok time (UTC+7), often a minute or so late.
+// Outside the spawn window the status is polled slowly; inside it, every INTERVAL_MS.
+const SPAWN_PERIOD_MS = 3 * 60 * 60 * 1000;
+const BANGKOK_OFFSET_MS = 7 * 60 * 60 * 1000;
+const IDLE_INTERVAL_MS = 30_000;
+// User rule (2026-12-16): only start entering in the first minutes of a round (e.g. 21:00-21:05; +1 min
+// because the boss spawns about a minute late), and never enter the same round twice, even after a restart.
+const ENTRY_WINDOW_MS = 6 * 60 * 1000;
+const spawnRound = (at) => Math.floor((at + BANGKOK_OFFSET_MS) / SPAWN_PERIOD_MS);
+const msIntoRound = (at) => ((at + BANGKOK_OFFSET_MS) % SPAWN_PERIOD_MS + SPAWN_PERIOD_MS) % SPAWN_PERIOD_MS;
+const inSpawnWindow = (at) => {
+  const cycle = ((at + BANGKOK_OFFSET_MS) % SPAWN_PERIOD_MS + SPAWN_PERIOD_MS) % SPAWN_PERIOD_MS;
+  return cycle < 20 * 60 * 1000 || cycle > SPAWN_PERIOD_MS - 2 * 60 * 1000;
+};
 // Never sit outside the room holding the account: give up entering after this long and go back to farming.
 const ENTRY_GIVE_UP_MS = 150_000;
-const MAX_ENTRY_ATTEMPTS = 6;
+const MAX_ENTRY_ATTEMPTS = 50; // socket only, resent every ENTRY_RESEND_MS until ENTRY_GIVE_UP_MS
+const ENTRY_RESEND_MS = 3000;
+const BOSS_HP_STALL_MS = 15_000;
+const CENTER_MAX_Y = 40;
 // While the game is loading a map (likely the boss room) the entry give-up waits, up to this much longer.
 const ENTRY_LOADING_GRACE_MS = 60_000;
 // An event whose entry failed (never got into the room) is tried this many more times before it is latched as done.
@@ -38,7 +55,7 @@ function normalizeWorldBossQuota(mine) {
   return { count, limit, remaining: Math.max(0, limit - Math.min(count, limit)) };
 }
 
-function createWorldBossController({ request, report = () => {}, log = () => {}, configureInRoom = async () => {}, restoreInRoom = async () => {}, step = () => {}, entryOrder = () => ['socket', 'packet', 'button', 'pointer', 'trusted'], recordEntry = () => {}, ensureAccess = async () => ({ success: true }), prepare = async () => null, restore = async () => {}, initialState = {}, now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout }) {
+function createWorldBossController({ request, report = () => {}, log = () => {}, configureInRoom = async () => {}, restoreInRoom = async () => {}, step = () => {}, entryOrder = () => ['socket', 'packet', 'button', 'pointer', 'trusted'], recordEntry = () => {}, ensureAccess = async () => ({ success: true }), autoWanted = () => true, prepare = async () => null, restore = async () => {}, initialState = {}, now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout }) {
   let enabled = initialState.enabled === true;
   let disposed = false;
   let generation = 0;
@@ -54,6 +71,8 @@ function createWorldBossController({ request, report = () => {}, log = () => {},
   let completedEventKey = initialState.completedEventKey || '';
   let completedAt = Number.isFinite(initialState.completedAt) ? initialState.completedAt : 0;
   let lastLogged = '';
+  let nextDelay = INTERVAL_MS;
+  let dataFailures = 0;
   // Step log for the World Boss page: each step once per round (key), plus uncertain checks and failures.
   const stepsDone = new Set();
   const stepOnce = (key, level, message) => {
@@ -80,7 +99,9 @@ function createWorldBossController({ request, report = () => {}, log = () => {},
     const line = `${next}${reason ? ` (${reason})` : ''}`;
     if (line !== lastLogged) {
       lastLogged = line; try { log(`phase ${line}`); } catch {}
-      if (['ERROR', 'RECOVERING', 'WAITING_FOR_EXIT', 'WAITING_FOR_EXIT_CONTROL'].includes(next) && reason) stepOnce('', next === 'ERROR' ? 'error' : 'warning', `ติดขัด: ${reason}`);
+      // A single failed status/quota fetch is normal network noise: only record it when it repeats.
+      const transientData = reason === 'world-boss-data-unavailable' && dataFailures < 3;
+      if (['ERROR', 'RECOVERING', 'WAITING_FOR_EXIT', 'WAITING_FOR_EXIT_CONTROL'].includes(next) && reason && !transientData) stepOnce('', next === 'ERROR' ? 'error' : 'warning', `ติดขัด: ${reason}`);
       if (next === 'WAITING_FOR_FARM_POINT' && reason) stepOnce(`farm-point:${reason}`, 'warning', `ยังเข้าบอสไม่ได้: ${reason}`);
     }
     report(snapshot());
@@ -106,6 +127,8 @@ function createWorldBossController({ request, report = () => {}, log = () => {},
     if (event?.id != null) return `id:${event.id}`;
     if (event?.spawnedAt != null) return `spawn:${event.spawnedAt}`;
     if (event?.startedAt != null) return `start:${event.startedAt}`;
+    // No server id: the 3-hour spawn round (Bangkok time) is the identity of the event.
+    if (event) return `round:${spawnRound(now())}`;
     // The API does not always return an event id. In that case the persisted active/inactive
     // latch prevents a reload from treating the same continuously active breach as new.
     return '';
@@ -120,16 +143,17 @@ function createWorldBossController({ request, report = () => {}, log = () => {},
       const quota = normalizeWorldBossQuota(state.mine);
       quotaState = quota;
       contributionPercent = Number.isFinite(state.contributionPercent) ? state.contributionPercent : null;
-      const active = state.status?.on === true && event?.area === 'breach' && event.fell !== true && !event.outcome;
+      const active = state.status?.on === true && event?.area === 'breach' && !event.fell && !event.outcome;
       const eventKey = eventIdentity(event);
-      const eventLine = `status on=${state.status?.on} area=${event?.area ?? '-'} fell=${event?.fell ?? '-'} outcome=${event?.outcome ?? '-'} key=${eventKey || '-'} active=${active} quota=${quota ? `${quota.count}/${quota.limit}` : '-'} scene=${state.sceneReady === true} room=${state.room === true}`;
+      const eventLine = `status on=${state.status?.on} area=${event?.area ?? '-'} fell=${event?.fell ?? '-'} outcome=${event?.outcome ?? '-'} key=${eventKey || '-'} active=${active} quota=${quota ? `${quota.count}/${quota.limit}` : '-'} scene=${state.sceneReady === true} room=${state.room === true} confirmed=${state.roomConfirmed === true} sceneArea=${state.sceneArea || '-'} ui=${state.uiMap || '-'}`;
       if (eventLine !== lastEventLogged) { lastEventLogged = eventLine; try { log(eventLine); } catch {} }
 
       if (transaction) {
         await advanceTransaction(state, token);
         return;
       }
-      if (!state.statusAvailable || !state.quotaAvailable || !quota) throw new Error('world-boss-data-unavailable');
+      if (!state.statusAvailable || !state.quotaAvailable || !quota) { dataFailures += 1; throw new Error('world-boss-data-unavailable'); }
+      dataFailures = 0;
 
       if (!active) {
         if (eventWasActive) stepOnce('', 'info', 'World Boss จบรอบแล้ว');
@@ -137,8 +161,9 @@ function createWorldBossController({ request, report = () => {}, log = () => {},
         eventWasActive = false;
         // Any inactive reading ends the previous event, so the next spawn is always new even when
         // the server reuses the same event id every day.
-        if (completedEventKey) { completedEventKey = ''; completedAt = 0; }
+        if (completedEventKey && !completedEventKey.startsWith('round:')) { completedEventKey = ''; completedAt = 0; }
         publish(enabled ? 'WAITING_FOR_EVENT' : 'OFF');
+        if (!inSpawnWindow(now())) nextDelay = IDLE_INTERVAL_MS;
         return;
       }
       if (!eventKey && !eventWasActive) {
@@ -150,8 +175,14 @@ function createWorldBossController({ request, report = () => {}, log = () => {},
       if (completedEventKey && now() - completedAt > COMPLETED_EVENT_TTL_MS) { completedEventKey = ''; completedAt = 0; }
       if (!enabled) { publish('STOPPED_WAITING_FOR_RETURN'); return; }
       if (!quota || quota.remaining <= 0) { stepOnce('no-quota', 'warning', 'โควตาหมด · ไม่เข้าบอส'); publish('WAITING_FOR_QUOTA'); return; }
-      if (eventKey && eventKey === completedEventKey) { stepOnce('already-done', 'info', 'รอบนี้ทำไปแล้ว · รอรอบถัดไป'); publish('WAITING_FOR_NEXT_EVENT'); return; }
-      if (!eventKey && completedEventKey === 'latch:completed') { publish('WAITING_FOR_NEXT_EVENT'); return; }
+      if (eventKey && eventKey === completedEventKey) { stepOnce('already-done', 'info', 'รอบนี้ทำไปแล้ว · รอรอบถัดไป'); publish('WAITING_FOR_NEXT_EVENT'); if (!inSpawnWindow(now())) nextDelay = IDLE_INTERVAL_MS; return; }
+      if (!eventKey && completedEventKey === 'latch:completed') { publish('WAITING_FOR_NEXT_EVENT'); if (!inSpawnWindow(now())) nextDelay = IDLE_INTERVAL_MS; return; }
+      if (msIntoRound(now()) > ENTRY_WINDOW_MS) {
+        stepOnce('window-passed', 'warning', `เลยช่วงเวลาเข้าบอสของรอบนี้แล้ว (เข้าได้ ${Math.round(ENTRY_WINDOW_MS / 60000)} นาทีแรกหลังบอสเกิด) · รอรอบถัดไป`);
+        publish('WAITING_FOR_NEXT_EVENT', 'entry-window-passed');
+        if (!inSpawnWindow(now())) nextDelay = IDLE_INTERVAL_MS;
+        return;
+      }
       if (state.exitCapability !== true) { publish('WAITING_FOR_EXIT_CONTROL', 'world-boss-exit-control-unverified'); return; }
       // Only the boss room itself blocks here. An unreadable scene (e.g. Save Mode) is fine: prepare()
       // unlocks Save Mode first and the bridge re-checks the scene before clicking enter.
@@ -197,7 +228,9 @@ function createWorldBossController({ request, report = () => {}, log = () => {},
       }
     } finally {
       busy = false;
-      schedule(continuing(generation) ? generation : token);
+      const delay = transaction ? INTERVAL_MS : nextDelay;
+      nextDelay = INTERVAL_MS;
+      schedule(continuing(generation) ? generation : token, delay);
     }
   };
 
@@ -210,6 +243,22 @@ function createWorldBossController({ request, report = () => {}, log = () => {},
 
   // Dead in the boss room: press revive, and again every REVIVE_RETRY_MS while still dead (the bridge rotates
   // the press method per attempt). A failed press is not an error: the next tick simply tries again.
+  let bossHpSince = 0;
+  let bossHpLast = -Infinity; // last seen contribution %
+  const checkStates = new Map();
+  // Log a loop check only when its result changes.
+  const check = (name, ok, badMessage, okMessage) => {
+    if (checkStates.get(name) === ok) return;
+    checkStates.set(name, ok);
+    const message = ok ? okMessage : badMessage;
+    if (message) stepOnce('', ok ? 'info' : 'warning', message);
+  };
+  const walkCenter = async (token, label) => {
+    const walk = await call('worldBossWalkCenter', { ms: 8000 }, token).catch((failure) => ({ success: false, reason: failure?.message || 'world-boss-walk-failed' }));
+    if (!live(token)) return;
+    if (walk?.success && walk.clicks === 0 && label === 'ตรวจตำแหน่ง') return;
+    stepOnce('', walk?.success ? 'info' : 'warning', walk?.success ? `${label} · กดกลางจอ ${walk.clicks ?? '?'} ครั้ง (y ${walk.startY ?? '?'} → ${walk.endY ?? '?'})` : `${label} แต่กดกลางจอไม่สำเร็จ (${walk?.reason || 'unknown'})`);
+  };
   const reviveInRoom = async (token) => {
     if (lastReviveAt && now() - lastReviveAt < REVIVE_RETRY_MS) {
       publish('REVIVING', `waiting-for-revive attempt=${reviveAttempts}`);
@@ -224,6 +273,8 @@ function createWorldBossController({ request, report = () => {}, log = () => {},
     lastReviveAt = now();
     if (result?.success) {
       if (attempt > 0) stepOnce('', 'info', `ฟื้นในห้องบอสสำเร็จ (ครั้งที่ ${reviveAttempts})`);
+      stepOnce('', 'info', 'ข้อ 2: ฟื้นแล้ว · ลูปจะเช็กตำแหน่ง (ข้อ 4) และ Auto (ข้อ 5) ต่อเอง');
+      checkStates.delete('position'); checkStates.delete('auto'); bossHpSince = 0;
       publish('REVIVING', result.reason || 'world-boss-revived');
       return;
     }
@@ -235,12 +286,11 @@ function createWorldBossController({ request, report = () => {}, log = () => {},
 
   // One entry attempt. Attempts rotate through the methods (best one first) and every result is recorded.
   const tryEnter = async (token) => {
-    let order = [];
-    try { order = (entryOrder() || []).filter((method) => ENTRY_METHOD_LABELS[method]); } catch {}
-    if (!order.length) order = ['socket', 'packet', 'button', 'pointer', 'trusted'];
+    // User decision (2026-12-17): only the websocket packet ever worked reliably; the UI methods are gone.
+    const order = ['socket'];
     if (transaction.entryMethod && transaction.entryResultRecorded !== true && transaction.entryAttempts > 0) {
       try { recordEntry(transaction.entryMethod, false, 'no-room-after-send'); } catch {}
-      stepOnce(`enter-noroom-${transaction.entryAttempts}`, 'warning', `วิธี "${ENTRY_METHOD_LABELS[transaction.entryMethod]}" ส่งแล้วแต่ไม่ได้เข้าห้อง · ลองวิธีถัดไป`);
+      if (transaction.entryAttempts === 1 || transaction.entryAttempts % 10 === 0) stepOnce(`enter-noroom-${transaction.entryAttempts}`, 'warning', `ส่ง packet เข้าห้องแล้ว ${transaction.entryAttempts} ครั้ง ยังไม่เข้า · ส่งซ้ำทุก ${ENTRY_RESEND_MS / 1000} วินาที`);
     }
     transaction.entryAttempts = (transaction.entryAttempts || 0) + 1;
     transaction.entryResultRecorded = false;
@@ -248,27 +298,17 @@ function createWorldBossController({ request, report = () => {}, log = () => {},
     transaction.entryMethod = method;
     transaction.entryRequestedAt = now();
     publish('ENTERING', method);
-    if (['button', 'pointer', 'trusted'].includes(method)) {
-      // Window-button methods need the game screen, so Save Mode is unlocked only for them.
-      const access = await ensureAccess('ใช้วิธีกดปุ่มเข้าห้อง');
-      if (!access?.success) {
-        transaction.entryResultRecorded = true;
-        transaction.entryRequestedAt = now() - 15_000;
-        stepOnce(`enter-${transaction.entryAttempts}`, 'warning', `ครั้งที่ ${transaction.entryAttempts}: ปลด Save Mode ไม่ได้ (${access?.reason || 'unknown'}) · ข้ามวิธี "${ENTRY_METHOD_LABELS[method]}"`);
-        return;
-      }
-    }
     const result = await call('worldBossEnter', { method }, token);
     log(`enter attempt ${transaction.entryAttempts} via ${method}: ${result?.reason || 'no-result'}`);
     if (!result?.success) {
       try { recordEntry(method, false, result?.reason || 'not-sent'); } catch {}
       transaction.entryResultRecorded = true;
       // Could not even send: move on to the next method soon instead of waiting the full window.
-      transaction.entryRequestedAt = now() - 15_000;
+      transaction.entryRequestedAt = now() - ENTRY_RESEND_MS;
       stepOnce(`enter-${transaction.entryAttempts}`, 'warning', `ครั้งที่ ${transaction.entryAttempts}: วิธี "${ENTRY_METHOD_LABELS[method]}" ใช้ไม่ได้ (${result?.reason || 'unknown'})`);
       return;
     }
-    stepOnce(`enter-${transaction.entryAttempts}`, result.moved ? 'info' : 'warning', `ครั้งที่ ${transaction.entryAttempts}: เข้าห้องด้วยวิธี "${ENTRY_METHOD_LABELS[method]}"${result.moved ? ' · เกมเริ่มย้ายแมพ' : ' · ส่งแล้วแต่ยังไม่เห็นแมพเปลี่ยน (ไม่แน่ใจ)'}`);
+    if (transaction.entryAttempts === 1 || result.moved) stepOnce(`enter-${transaction.entryAttempts}`, result.moved ? 'info' : 'warning', `ครั้งที่ ${transaction.entryAttempts}: เข้าห้องด้วยวิธี "${ENTRY_METHOD_LABELS[method]}"${result.moved ? ' · เกมเริ่มย้ายแมพ' : ' · ส่งแล้วแต่ยังไม่เห็นแมพเปลี่ยน (ไม่แน่ใจ)'}`);
   };
 
   // Put the farm range and job back while still inside the boss room, once, right before leaving.
@@ -358,7 +398,7 @@ function createWorldBossController({ request, report = () => {}, log = () => {},
         stepOnce('enter-ok', 'info', `เข้าห้องบอสสำเร็จด้วยวิธี "${ENTRY_METHOD_LABELS[transaction.entryMethod] || transaction.entryMethod}" (ครั้งที่ ${transaction.entryAttempts}) · จำวิธีนี้ไว้ใช้ก่อนรอบหน้า`);
       }
       const eventEnded = state.statusAvailable && (state.status?.on === false
-        || state.status?.current?.fell === true || Boolean(state.status?.current?.outcome));
+        || Boolean(state.status?.current?.fell) || Boolean(state.status?.current?.outcome));
       if (eventEnded) {
         qualifyingSince = 0;
         qualifyingLastReadAt = 0;
@@ -423,10 +463,47 @@ function createWorldBossController({ request, report = () => {}, log = () => {},
         publish('CONFIGURING');
         try { await configureInRoom(transaction); } catch (failure) { log(`configure in room failed: ${failure?.message || failure}`); }
         if (!live(token)) return;
+        checkStates.clear(); bossHpSince = 0;
+        check('job', true, '', 'ข้อ 3: ตั้งอาชีพ/ระยะในห้องบอสแล้ว');
+        return; // next tick reads a fresh state
       }
-      // Reassert combat policy after a revive or UI interruption.
-      await action('worldBossEnsureAuto', token, {});
-      await action('worldBossApproach', token, {});
+      // In-room loop (user plan 2026-12-17): one ordered check per tick, act on the first one that fails.
+      // 4. Position: y > 40 means not at the boss yet. Auto off first (Auto pulls the character away), then click the center.
+      if (Number.isFinite(state.y) && state.y > CENTER_MAX_Y) {
+        check('position', false, `ข้อ 4: y=${state.y} เกิน ${CENTER_MAX_Y} · ปิด Auto แล้วกดกลางจอ`);
+        if (state.autoOn === true) { await call('worldBossAutoOff', {}, token).catch(() => null); if (!live(token)) return; }
+        await walkCenter(token, 'ข้อ 4');
+        bossHpSince = 0;
+        publish('FIGHTING', `walking-to-center y=${state.y}`);
+        return;
+      }
+      check('position', true, '', `ข้อ 4: ตำแหน่งผ่าน (y=${state.y ?? '?'})`);
+      // 5. Auto on (unless the player turned it off with F).
+      if (autoWanted() && state.autoOn !== true) {
+        const auto = await call('worldBossEnsureAuto', {}, token).catch(() => null);
+        if (!live(token)) return;
+        check('auto', auto?.success === true, `ข้อ 5: เปิด Auto ไม่ติด (${auto?.reason || state.autoOn})`, 'ข้อ 5: เปิด Auto แล้ว');
+        bossHpSince = 0;
+        publish('FIGHTING', auto?.success ? 'auto-enabled' : (auto?.reason || 'auto-unconfirmed'));
+        return;
+      }
+      if (autoWanted()) check('auto', true, '', 'ข้อ 5: Auto เปิดอยู่');
+      // 6. Really hitting the boss (user 2026-12-17): many players hit it, so boss HP always drops. Our own
+      //    contribution % must rise; if it does not move for 15s the character is not attacking.
+      if (autoWanted() && Number.isFinite(state.contributionPercent)) {
+        if (!bossHpSince || state.contributionPercent > bossHpLast) { bossHpSince = now(); bossHpLast = state.contributionPercent; check('hitting', true, '', `ข้อ 6: % ของเราขยับ (${state.contributionPercent}%) · กำลังตี`); }
+        else if (now() - bossHpSince >= BOSS_HP_STALL_MS) {
+          check('hitting', false, `ข้อ 6: % ของเราไม่ขยับ ${BOSS_HP_STALL_MS / 1000} วินาที (${state.contributionPercent}%) · ปิด Auto เดินเข้าหาบอส แล้วเปิด Auto`);
+          await call('worldBossAutoOff', {}, token).catch(() => null);
+          if (!live(token)) return;
+          await action('worldBossApproach', token, {});
+          await call('worldBossEnsureAuto', {}, token).catch(() => null);
+          if (!live(token)) return;
+          bossHpSince = now(); bossHpLast = state.contributionPercent;
+          publish('FIGHTING', 'contribution-stalled');
+          return;
+        }
+      }
       // The combat and navigation actions may take time; only start/continue the timer
       // from a fresh, fully readable state after they finish.
       const fresh = await call('worldBossState', {}, token);
@@ -448,7 +525,7 @@ function createWorldBossController({ request, report = () => {}, log = () => {},
         publish('FIGHTING', 'world-boss-data-unavailable');
         return;
       }
-      const eventEndedFresh = fresh.status?.on === false || fresh.status?.current?.fell === true || Boolean(fresh.status?.current?.outcome);
+      const eventEndedFresh = fresh.status?.on === false || Boolean(fresh.status?.current?.fell) || Boolean(fresh.status?.current?.outcome);
       const percent = fresh.contributionPercent;
       const qualifies = fresh.lifeState === 'alive' && fresh.rewardEligible === true && Number.isFinite(percent) && percent >= 2;
       if (eventEndedFresh) {
@@ -491,11 +568,11 @@ function createWorldBossController({ request, report = () => {}, log = () => {},
     } else if (transaction.stage === 'ENTRY' && enabled && state.statusAvailable && state.status?.on === true) {
       // Avoid spending quota on repeated clicks while the scene transition is pending.
       if (state.mapLoading === true) publish('WAITING_FOR_BREACH', 'world-boss-map-loading');
-      else if (now() - transaction.entryRequestedAt >= 20_000 && transaction.entryAttempts < MAX_ENTRY_ATTEMPTS) {
+      else if (now() - transaction.entryRequestedAt >= ENTRY_RESEND_MS && transaction.entryAttempts < MAX_ENTRY_ATTEMPTS) {
         await tryEnter(token);
-      } else if (now() - transaction.entryRequestedAt >= 20_000 && transaction.entryAttempts >= MAX_ENTRY_ATTEMPTS) {
+      } else if (now() - transaction.entryRequestedAt >= ENTRY_RESEND_MS && transaction.entryAttempts >= MAX_ENTRY_ATTEMPTS) {
         if (transaction.entryMethod && transaction.entryResultRecorded !== true) { try { recordEntry(transaction.entryMethod, false, 'no-room-after-send'); } catch {} transaction.entryResultRecorded = true; }
-        stepOnce('enter-failed', 'error', `เข้าห้องบอสไม่สำเร็จหลังลอง ${MAX_ENTRY_ATTEMPTS} ครั้ง (ทุกวิธี) · ยกเลิกและกลับจุดฟาร์ม (ไม่ได้เปลี่ยนระยะ/อาชีพ)`);
+        stepOnce('enter-failed', 'error', `เข้าห้องบอสไม่สำเร็จหลังส่ง ${MAX_ENTRY_ATTEMPTS} ครั้ง · ยกเลิกและกลับจุดฟาร์ม (ไม่ได้เปลี่ยนระยะ/อาชีพ)`);
         transaction.stage = 'RETURNING';
         await restoreTransaction(token);
         return;
@@ -507,7 +584,7 @@ function createWorldBossController({ request, report = () => {}, log = () => {},
       await restoreTransaction(token);
       return;
     } else if (transaction.stage === 'ENTRY' && enabled && state.sceneReady === true
-      && now() - transaction.entryRequestedAt >= 20_000 && transaction.entryAttempts >= MAX_ENTRY_ATTEMPTS) {
+      && now() - transaction.entryRequestedAt >= ENTRY_RESEND_MS && transaction.entryAttempts >= MAX_ENTRY_ATTEMPTS) {
       transaction.stage = 'RETURNING';
       await restoreTransaction(token);
       return;
@@ -516,7 +593,7 @@ function createWorldBossController({ request, report = () => {}, log = () => {},
       await restoreTransaction(token);
       return;
     } else if (transaction.stage === 'RETURNING' || (state.sceneReady === true && (state.statusAvailable && (state.status?.on === false
-      || state.status?.current?.fell === true || Boolean(state.status?.current?.outcome))))) {
+      || Boolean(state.status?.current?.fell) || Boolean(state.status?.current?.outcome))))) {
       transaction.stage = 'RETURNING';
     } else if (transaction.stage !== 'RETURNING') {
       qualifyingSince = 0;

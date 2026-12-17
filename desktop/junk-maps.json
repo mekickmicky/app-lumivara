@@ -1,0 +1,191 @@
+{
+ "Neon Sprawl": {
+  "key": "neon",
+  "etc": [
+   "chrome_fang",
+   "holo_shard",
+   "riot_visor",
+   "glitch_chip"
+  ]
+ },
+ "Frostbell Chocolate Works": {
+  "key": "chocolate",
+  "etc": [
+   "chocolate_core",
+   "toasted_marshmallow",
+   "cocoa_bean",
+   "gummy_jelly"
+  ]
+ },
+ "Frostbell Toyworks": {
+  "key": "toyworks",
+  "etc": [
+   "nutcracker_jaw",
+   "jester_spring",
+   "windup_key",
+   "gingerbread_crumb"
+  ]
+ },
+ "Shattered Moon": {
+  "key": "lunar",
+  "etc": [
+   "eclipse_shard",
+   "regolith_core",
+   "oracle_mask",
+   "moth_scale"
+  ]
+ },
+ "Iron Graveyard": {
+  "key": "colony",
+  "etc": [
+   "titan_core",
+   "bulwark_plate",
+   "trooper_visor",
+   "drone_rotor"
+  ]
+ },
+ "Drowned Sanctum": {
+  "key": "abyss",
+  "etc": [
+   "kraken_ink",
+   "siren_pearl",
+   "angler_lure",
+   "coral_heart"
+  ]
+ },
+ "Sunfallen Citadel": {
+  "key": "citadel",
+  "etc": [
+   "sun_core",
+   "fallen_halo",
+   "griffin_quill",
+   "sun_plate"
+  ]
+ },
+ "Stormcrest Peaks": {
+  "key": "tempest",
+  "etc": [
+   "tempest_dragon_scale",
+   "cloud_pearl",
+   "roc_plume",
+   "thunder_horn"
+  ]
+ },
+ "Amethyst Hollows": {
+  "key": "crystal",
+  "etc": [
+   "wyvern_scale",
+   "prism_scale",
+   "geode_plate",
+   "quartz_leg"
+  ]
+ },
+ "Starfall Ruins": {
+  "key": "starfall",
+  "etc": [
+   "meteor_plate",
+   "warden_shard",
+   "raider_mask",
+   "void_carapace"
+  ]
+ },
+ "Gloomveil Moor": {
+  "key": "moor",
+  "etc": [
+   "grave_crest",
+   "wraith_shroud",
+   "hound_bone",
+   "shade_feather"
+  ]
+ },
+ "Emberfall Caldera": {
+  "key": "caldera",
+  "etc": [
+   "obsidian_stinger",
+   "basalt_shell",
+   "cinder_fang",
+   "magma_scale"
+  ]
+ },
+ "Sakuramori Shrine": {
+  "key": "shrine",
+  "etc": [
+   "foxfire_tail",
+   "oni_horn",
+   "tengu_feather",
+   "lantern_paper",
+   "umbrella_rib"
+  ]
+ },
+ "Frostfang Glacier": {
+  "key": "glacier",
+  "etc": [
+   "golem_core",
+   "bat_wing"
+  ]
+ },
+ "Crimson Dunes": {
+  "key": "dunes",
+  "etc": [
+   "drake_scale",
+   "boar_tusk"
+  ]
+ },
+ "Elderwood Forest": {
+  "key": "wildwood",
+  "etc": [
+   "lynx_claw",
+   "moonlit_plume",
+   "smoldering_antler",
+   "wisp_ember",
+   "wolf_fang"
+  ]
+ },
+ "Mirewillow Marsh": {
+  "key": "swamp",
+  "etc": [
+   "mantis_blade",
+   "mire_gel",
+   "newt_tail",
+   "toad_wart",
+   "crab_claw"
+  ]
+ },
+ "Sunscar Desert": {
+  "key": "desert",
+  "etc": [
+   "cactus_needle",
+   "cobra_fang",
+   "scarab_carapace",
+   "gecko_scale"
+  ]
+ },
+ "Frostveil Pass": {
+  "key": "snow",
+  "etc": [
+   "aurora_tail",
+   "snow_feather",
+   "icicle_whisker",
+   "frost_fluff"
+  ]
+ },
+ "Honeybloom Meadow": {
+  "key": "meadow",
+  "etc": [
+   "amber_shell",
+   "twisted_root",
+   "honey_wing_dust",
+   "bramble_fur"
+  ]
+ },
+ "Verdant Forest": {
+  "key": "field",
+  "etc": [
+   "pixie_thorn",
+   "moss_spore_cap",
+   "dewdrop_tuft",
+   "sprout_leaf",
+   "jelly"
+  ]
+ }
+}

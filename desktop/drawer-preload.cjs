@@ -26,6 +26,9 @@ contextBridge.exposeInMainWorld('lumivaraDrawer', {
   getWorldBossLog: (accountId) => ipcRenderer.invoke('world-boss:get-log', accountId),
   saveWorldBossJobs: (accountId, settings) => ipcRenderer.invoke('world-boss:save-jobs', accountId, settings),
   savePkBuffItems: (accountId, settings) => ipcRenderer.invoke('pk:save-buff-items', accountId, settings),
+  getMarketPresets: () => ipcRenderer.invoke('market:presets'),
+  marketSearch: (accountId, input) => ipcRenderer.invoke('market:search', accountId, input),
+  marketReset: (accountId) => ipcRenderer.invoke('market:reset', accountId),
   addPkName: (name) => ipcRenderer.invoke('pk:add', name),
   deletePkName: (key) => ipcRenderer.invoke('pk:delete', key),
   on(eventName, callback) {

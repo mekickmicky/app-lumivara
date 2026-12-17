@@ -1,4 +1,5 @@
 import cardBonuses from './card-bonuses.json';
+import { setIcon } from './icons.js';
 import cardIds from './card-ids.json';
 import weaponJobs from './weapon-jobs.json';
 const ROMAN = { I: 1, II: 2, III: 3, IV: 4, V: 5, VI: 6 };
@@ -262,7 +263,7 @@ export function createInventoryView({ api, root, getProfiles, setStatus }) {
         const row = el('div', 'inv-stat'); row.classList.toggle('on', rule.on);
         const label = el('label'); const box = el('input'); box.type = 'checkbox'; box.checked = rule.on; label.append(box, document.createTextNode(` ${statLabel(key)} `), el('small', 'inv-cnt', String(statCount.get(key) || 0)));
         const min = el('input', 'inv-min'); min.type = 'number'; min.min = '0'; min.placeholder = '≥'; min.value = rule.min;
-        const pin = el('button', 'inv-pin', '📌'); pin.type = 'button'; pin.title = 'ต้องมีในทุกชิ้น'; pin.setAttribute('aria-pressed', String(rule.pin));
+        const pin = setIcon(el('button', 'inv-pin', ''), 'pin'); pin.type = 'button'; pin.title = 'ต้องมีในทุกชิ้น'; pin.setAttribute('aria-pressed', String(rule.pin));
         const save = () => { filter.stats[key] = { on: box.checked, min: min.value, pin: pin.getAttribute('aria-pressed') === 'true' }; row.classList.toggle('on', box.checked); };
         box.addEventListener('change', () => { save(); renderFilters(); renderGrid(); });
         min.addEventListener('input', () => { if (min.value && !box.checked) { box.checked = true; } save(); renderGrid(); });
@@ -327,7 +328,7 @@ export function createInventoryView({ api, root, getProfiles, setStatus }) {
     const thumb = el('div', `inv-d-icon tier-${item.tier} grade-${item.grade}`); if (icon) { const img = el('img'); img.src = icon; img.alt = ''; thumb.appendChild(img); }
     const title = el('div', 'inv-d-title'); title.appendChild(el('strong', '', item.name));
     title.appendChild(el('small', '', `Equipment · ${SLOT_LABEL[item.slot] || item.slot}${item.tier ? ` · Tier ${Object.keys(ROMAN)[item.tier - 1]}` : ''}`));
-    const close = el('button', 'icon-action', '×'); close.type = 'button'; close.setAttribute('aria-label', 'ปิดรายละเอียด'); close.addEventListener('click', closeDetail);
+    const close = setIcon(el('button', 'icon-action', ''), 'x'); close.type = 'button'; close.setAttribute('aria-label', 'ปิดรายละเอียด'); close.addEventListener('click', closeDetail);
     head.append(thumb, title, close);
     const owner = el('div', 'inv-d-owner'); owner.style.setProperty('--acct', colorFor(item.character));
     owner.textContent = `${item.character} · ${SOURCE_LABEL[item.source] || item.source}`;

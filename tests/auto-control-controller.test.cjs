@@ -22,7 +22,7 @@ test('per-account Auto reconciler exposes desired and actual state separately an
   assert.equal(actual, false);
   assert.deepEqual({ desired: controller.snapshot().enabled, actual: controller.snapshot().actual, phase: controller.snapshot().phase }, { desired: false, actual: false, phase: 'SYNCED' });
   assert.equal(commands.filter((action) => action === 'farmSetAuto').length, 1);
-  assert.equal(timers.at(-1).delay, 1200);
+  assert.equal(timers.at(-1).delay, 3000);
   await timers.at(-1).callback();
   await flush();
   assert.equal(commands.filter((action) => action === 'farmSetAuto').length, 1, 'steady state reads should not spam control writes');

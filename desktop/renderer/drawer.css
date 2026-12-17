@@ -91,8 +91,11 @@ button.primary { border-color: #347bd8; background: #2468c4; color: #fff; }
 .activity-list li[data-level="warning"] { color: #f5c679; }
 .activity-list li[data-level="error"] { color: #ff9ca8; }
 .drawer-tabs { display: flex; flex: none; flex-direction: column; gap: 5px; width: 50px; padding: 10px 4px; border-left: 1px solid #334357; background: #111a25; }
-.drawer-tabs button { min-height: 50px; padding: 5px 2px; font-size: 10px; }
-.drawer-tabs button[aria-expanded="true"] { border-color: #347bd8; background: #2468c4; color: #fff; }
+.drawer-tabs button { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; min-height: 54px; padding: 6px 1px 5px; color: #c9d7e6; }
+.drawer-tabs button svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.drawer-tabs .tab-label { font-size: 10px; line-height: 1.1; white-space: nowrap; }
+.drawer-tabs button[hidden] { display: none; }
+.drawer-tabs button[aria-expanded="true"] { color: #fff; }
 
 .pk-nearby-title { margin: 10px 0 4px; color: #c9d7e6; font-size: 12px; font-weight: 600; }
 .pk-foe-row .pk-foe-name { font-weight: 600; }
@@ -136,3 +139,114 @@ button.primary { border-color: #347bd8; background: #2468c4; color: #fff; }
 .world-boss-method-tests button { text-align: left; }
 .world-boss-method-tests button[data-outcome="ok"] { border-color: #3f8f5a; color: #9fd7ad; }
 .world-boss-method-tests button[data-outcome="fail"] { border-color: #8f6a3f; color: #f5c679; }
+
+.market-options { display: grid; grid-template-columns: auto 1fr; gap: 6px 8px; align-items: center; margin-bottom: 8px; }
+.market-options .field-label { margin: 0; font-size: 12px; }
+.market-toggle { display: flex; }
+.market-toggle button { flex: 1; padding: 4px 6px; font-size: 12px; border-radius: 0; }
+.market-toggle button:first-child { border-radius: 6px 0 0 6px; }
+.market-toggle button:last-child { border-radius: 0 6px 6px 0; }
+.market-toggle button[aria-pressed="true"] { background: #2468c4; border-color: #347bd8; color: #fff; }
+.market-extras { display: flex; flex-wrap: wrap; gap: 4px 10px; margin-bottom: 8px; font-size: 12px; }
+.market-presets { display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px; }
+.market-preset-group { border: 1px solid #334357; border-radius: 8px; background: #16212d; }
+.market-preset-group > summary { cursor: pointer; padding: 7px 10px; font-weight: 700; color: #e6eef8; }
+.market-preset-group[open] > summary { border-bottom: 1px solid #334357; }
+.market-preset-line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 6px 10px; }
+.market-preset-line + .market-preset-line { border-top: 1px dashed #2a394a; }
+.market-preset-line em { font-style: normal; font-size: 12px; flex: 0 0 100%; color: #9fb3c8; }
+.set-chip { padding: 3px 8px; font-size: 12px; border-radius: 999px; background: #1d2a38; }
+.set-chip.set-common { border-color: #3fa36b; color: #7ee2a8; }
+.set-chip.set-rare { border-color: #8e5bd6; color: #c9a4ff; }
+.set-chip.set-legend { border-color: #d6a92b; color: #ffd866; }
+.set-chip.set-any { border-color: #4a5b70; color: #c8d4e2; }
+.market-results { list-style: none; margin: 6px 0 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.market-results li { display: grid; grid-template-columns: auto 1fr; gap: 2px 8px; padding: 6px; border: 1px solid #334357; border-radius: 6px; font-size: 12px; }
+.market-results li b { color: #ffd166; }
+.market-results li small { grid-column: 1 / -1; color: #9fb3c8; }
+
+/* Shared SVG line icons (icons.js) */
+.icon-svg { display: block; flex: none; width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; pointer-events: none; }
+button .icon-svg { margin: auto; }
+.preset-row .icon-svg { width: 14px; height: 14px; }
+.empty-icon .icon-svg { width: 40px; height: 40px; }
+
+
+/* coloured button backgrounds (white icon/text) */
+button:has(> .icon-swords) { background: #1f7a4d; border-color: #1f7a4d; color: #fff; }
+button:has(> .icon-crown) { background: #9a7512; border-color: #9a7512; color: #fff; }
+button:has(> .icon-skull) { background: #a33a48; border-color: #a33a48; color: #fff; }
+button:has(> .icon-gear) { background: #4a5d73; border-color: #4a5d73; color: #fff; }
+button:has(> .icon-list) { background: #2f5f9e; border-color: #2f5f9e; color: #fff; }
+button:has(> .icon-check) { background: #1f7a4d; border-color: #1f7a4d; color: #fff; }
+button:has(> .icon-x) { background: #8e3442; border-color: #8e3442; color: #fff; }
+button:has(> .icon-trash) { background: #8e3442; border-color: #8e3442; color: #fff; }
+button:has(> .icon-minus) { background: #a35a3a; border-color: #a35a3a; color: #fff; }
+button:has(> .icon-plus) { background: #2f6fb5; border-color: #2f6fb5; color: #fff; }
+button:has(> .icon-crosshair) { background: #1f7f8f; border-color: #1f7f8f; color: #fff; }
+button:has(> .icon-copy) { background: #6545a8; border-color: #6545a8; color: #fff; }
+button:has(> .icon-send) { background: #1f7f8f; border-color: #1f7f8f; color: #fff; }
+button:has(> .icon-alert) { background: #a36a12; border-color: #a36a12; color: #fff; }
+button:has(> .icon-refresh) { background: #1d7f78; border-color: #1d7f78; color: #fff; }
+button:has(> .icon-arrow-right) { background: #1f7a4d; border-color: #1f7a4d; color: #fff; }
+button:has(> .icon-grid) { background: #2f5f9e; border-color: #2f5f9e; color: #fff; }
+button:has(> .icon-chevron-left) { background: #4a5d73; border-color: #4a5d73; color: #fff; }
+button:has(> .icon-svg) .icon-svg { color: #fff; }
+button:has(> .icon-svg):hover:not(:disabled) { filter: brightness(1.18); }
+button[data-error="true"]:has(> .icon-svg) { box-shadow: 0 0 0 2px #ff5c6c inset; }
+.inv-pin:has(> .icon-svg) { background: none; border-color: transparent; }
+.inv-pin:has(> .icon-svg) .icon-svg { color: #f5c451; }
+.inv-pin:has(> .icon-svg) { box-shadow: none !important; }
+.drawer-tabs [data-function-tab="auto-farm"] { background: #1f7a4d; border-color: #1f7a4d; color: #fff; }
+.drawer-tabs [data-function-tab="buff"] { background: #6545a8; border-color: #6545a8; color: #fff; }
+.drawer-tabs [data-function-tab="world-boss"] { background: #9a7512; border-color: #9a7512; color: #fff; }
+.drawer-tabs [data-function-tab="settings"] { background: #4a5d73; border-color: #4a5d73; color: #fff; }
+.drawer-tabs [data-function-tab="activity"] { background: #2f5f9e; border-color: #2f5f9e; color: #fff; }
+.drawer-tabs [data-function-tab="market"] { background: #b8621b; border-color: #b8621b; color: #fff; }
+.drawer-tabs [data-function-tab="pk"] { background: #a33a48; border-color: #a33a48; color: #fff; }
+
+/* toggles: ON = filled, OFF = outline in the same colour */
+button[aria-pressed="false"]:has(> .icon-swords), .account-auto-toggle:not([data-active="true"]):has(> .icon-swords) { background: transparent; border-color: #5fd59a; }
+button[aria-pressed="false"]:has(> .icon-swords) .icon-svg, .account-auto-toggle:not([data-active="true"]):has(> .icon-swords) .icon-svg { color: #5fd59a; }
+button[aria-pressed="false"]:has(> .icon-crown), .account-auto-toggle:not([data-active="true"]):has(> .icon-crown) { background: transparent; border-color: #f5c451; }
+button[aria-pressed="false"]:has(> .icon-crown) .icon-svg, .account-auto-toggle:not([data-active="true"]):has(> .icon-crown) .icon-svg { color: #f5c451; }
+button[aria-pressed="false"]:has(> .icon-skull), .account-auto-toggle:not([data-active="true"]):has(> .icon-skull) { background: transparent; border-color: #ff7b86; }
+button[aria-pressed="false"]:has(> .icon-skull) .icon-svg, .account-auto-toggle:not([data-active="true"]):has(> .icon-skull) .icon-svg { color: #ff7b86; }
+button[aria-pressed="false"]:has(> .icon-gear), .account-auto-toggle:not([data-active="true"]):has(> .icon-gear) { background: transparent; border-color: #a9bdd3; }
+button[aria-pressed="false"]:has(> .icon-gear) .icon-svg, .account-auto-toggle:not([data-active="true"]):has(> .icon-gear) .icon-svg { color: #a9bdd3; }
+button[aria-pressed="false"]:has(> .icon-list), .account-auto-toggle:not([data-active="true"]):has(> .icon-list) { background: transparent; border-color: #8ebcff; }
+button[aria-pressed="false"]:has(> .icon-list) .icon-svg, .account-auto-toggle:not([data-active="true"]):has(> .icon-list) .icon-svg { color: #8ebcff; }
+button[aria-pressed="false"]:has(> .icon-check), .account-auto-toggle:not([data-active="true"]):has(> .icon-check) { background: transparent; border-color: #5fd59a; }
+button[aria-pressed="false"]:has(> .icon-check) .icon-svg, .account-auto-toggle:not([data-active="true"]):has(> .icon-check) .icon-svg { color: #5fd59a; }
+button[aria-pressed="false"]:has(> .icon-x), .account-auto-toggle:not([data-active="true"]):has(> .icon-x) { background: transparent; border-color: #ff8a95; }
+button[aria-pressed="false"]:has(> .icon-x) .icon-svg, .account-auto-toggle:not([data-active="true"]):has(> .icon-x) .icon-svg { color: #ff8a95; }
+button[aria-pressed="false"]:has(> .icon-trash), .account-auto-toggle:not([data-active="true"]):has(> .icon-trash) { background: transparent; border-color: #ff8a95; }
+button[aria-pressed="false"]:has(> .icon-trash) .icon-svg, .account-auto-toggle:not([data-active="true"]):has(> .icon-trash) .icon-svg { color: #ff8a95; }
+button[aria-pressed="false"]:has(> .icon-minus), .account-auto-toggle:not([data-active="true"]):has(> .icon-minus) { background: transparent; border-color: #ff9f7a; }
+button[aria-pressed="false"]:has(> .icon-minus) .icon-svg, .account-auto-toggle:not([data-active="true"]):has(> .icon-minus) .icon-svg { color: #ff9f7a; }
+button[aria-pressed="false"]:has(> .icon-plus), .account-auto-toggle:not([data-active="true"]):has(> .icon-plus) { background: transparent; border-color: #6fb3ff; }
+button[aria-pressed="false"]:has(> .icon-plus) .icon-svg, .account-auto-toggle:not([data-active="true"]):has(> .icon-plus) .icon-svg { color: #6fb3ff; }
+button[aria-pressed="false"]:has(> .icon-crosshair), .account-auto-toggle:not([data-active="true"]):has(> .icon-crosshair) { background: transparent; border-color: #5fd4e6; }
+button[aria-pressed="false"]:has(> .icon-crosshair) .icon-svg, .account-auto-toggle:not([data-active="true"]):has(> .icon-crosshair) .icon-svg { color: #5fd4e6; }
+button[aria-pressed="false"]:has(> .icon-copy), .account-auto-toggle:not([data-active="true"]):has(> .icon-copy) { background: transparent; border-color: #b79cff; }
+button[aria-pressed="false"]:has(> .icon-copy) .icon-svg, .account-auto-toggle:not([data-active="true"]):has(> .icon-copy) .icon-svg { color: #b79cff; }
+button[aria-pressed="false"]:has(> .icon-send), .account-auto-toggle:not([data-active="true"]):has(> .icon-send) { background: transparent; border-color: #5fd4e6; }
+button[aria-pressed="false"]:has(> .icon-send) .icon-svg, .account-auto-toggle:not([data-active="true"]):has(> .icon-send) .icon-svg { color: #5fd4e6; }
+button[aria-pressed="false"]:has(> .icon-alert), .account-auto-toggle:not([data-active="true"]):has(> .icon-alert) { background: transparent; border-color: #f5b14f; }
+button[aria-pressed="false"]:has(> .icon-alert) .icon-svg, .account-auto-toggle:not([data-active="true"]):has(> .icon-alert) .icon-svg { color: #f5b14f; }
+button[aria-pressed="false"]:has(> .icon-refresh), .account-auto-toggle:not([data-active="true"]):has(> .icon-refresh) { background: transparent; border-color: #4fd1c5; }
+button[aria-pressed="false"]:has(> .icon-refresh) .icon-svg, .account-auto-toggle:not([data-active="true"]):has(> .icon-refresh) .icon-svg { color: #4fd1c5; }
+button[aria-pressed="false"]:has(> .icon-arrow-right), .account-auto-toggle:not([data-active="true"]):has(> .icon-arrow-right) { background: transparent; border-color: #5fd59a; }
+button[aria-pressed="false"]:has(> .icon-arrow-right) .icon-svg, .account-auto-toggle:not([data-active="true"]):has(> .icon-arrow-right) .icon-svg { color: #5fd59a; }
+button[aria-pressed="false"]:has(> .icon-grid), .account-auto-toggle:not([data-active="true"]):has(> .icon-grid) { background: transparent; border-color: #8ebcff; }
+button[aria-pressed="false"]:has(> .icon-grid) .icon-svg, .account-auto-toggle:not([data-active="true"]):has(> .icon-grid) .icon-svg { color: #8ebcff; }
+button[aria-pressed="false"]:has(> .icon-chevron-left), .account-auto-toggle:not([data-active="true"]):has(> .icon-chevron-left) { background: transparent; border-color: #a9bdd3; }
+button[aria-pressed="false"]:has(> .icon-chevron-left) .icon-svg, .account-auto-toggle:not([data-active="true"]):has(> .icon-chevron-left) .icon-svg { color: #a9bdd3; }
+.drawer-tabs [data-function-tab="auto-farm"][aria-expanded="false"] { background: transparent; border-color: #5fd59a; color: #5fd59a; }
+.drawer-tabs [data-function-tab="buff"][aria-expanded="false"] { background: transparent; border-color: #b79cff; color: #b79cff; }
+.drawer-tabs [data-function-tab="world-boss"][aria-expanded="false"] { background: transparent; border-color: #f5c451; color: #f5c451; }
+.drawer-tabs [data-function-tab="settings"][aria-expanded="false"] { background: transparent; border-color: #a9bdd3; color: #a9bdd3; }
+.drawer-tabs [data-function-tab="activity"][aria-expanded="false"] { background: transparent; border-color: #8ebcff; color: #8ebcff; }
+.drawer-tabs [data-function-tab="market"][aria-expanded="false"] { background: transparent; border-color: #ffa45c; color: #ffa45c; }
+.drawer-tabs [data-function-tab="pk"][aria-expanded="false"] { background: transparent; border-color: #ff7b86; color: #ff7b86; }
+.drawer-tabs [data-function-tab="activity"] { margin-top: auto; }

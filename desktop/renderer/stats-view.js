@@ -7,7 +7,7 @@ const SVG = 'http://www.w3.org/2000/svg';
 const SERIES = ['#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b', '#0aac23', '#9887ef', '#eb6263'];
 const OTHER_COLOR = '#7d8a9c';
 const TIME_STATES = [
-  ['farming', 'ฟาร์มจริง', '#0aac23'], ['walking', 'เดินกลับ/วาป', '#d28e05'], ['dead', 'ตาย/รอฟื้น', '#eb6263'],
+  ['farming', 'ฟาร์มจริง', '#0aac23'], ['walking', 'เดินกลับ/วาป', '#d28e05'], ['dead', 'ตาย/รอฟื้น', '#9b3c48'],
   ['offline', 'หลุด/ไม่ได้เปิด', '#9887ef'], ['idle', 'ว่าง', '#5b6878'],
 ];
 const CATEGORY = { pk: 'PK', death: 'ตาย', unlock: 'Save Mode', farm: 'ฟาร์ม/เดินกลับ', worldboss: 'World Boss', shortcut: 'คีย์ลัด', ram: 'RAM',
@@ -234,29 +234,61 @@ export function createStatsView({ api, root, setStatus }) {
   }
 
   function renderTime() {
-    const node = section('เวลาฟาร์มจริง เทียบเวลาที่เสียไป', 'ฟาร์มจริง = ตัววัดในเกมทำงานหรืออยู่ที่จุดฟาร์ม · เดินกลับ = ระบบพากลับจุดฟาร์ม · หลุด = หน้าเกมไม่พร้อมหรืออ่านข้อมูลไม่ได้');
+    const tl = data.timeline;
+    const node = section('Timeline เวลาฟาร์ม (เมื่อวาน + วันนี้)', 'แต่ละแถบคือ 0–24 น. ของวันนั้น ขีดทุก 3 ชั่วโมง · ขีดแดงคือเวลาที่ตาย ชี้เพื่อดูว่าใครฆ่า · ส่วนที่ยังไม่ถึงเวลาจะว่างไว้');
     const legend = el('div', 'stats-legend');
     for (const [, label, color] of TIME_STATES) { const item = el('span', 'stats-legend-item'); const sw = el('i', 'stats-swatch'); sw.style.background = color; item.append(sw, el('span', '', label)); legend.append(item); }
+    const deathItem = el('span', 'stats-legend-item'); const deathSw = el('i', 'stats-swatch stats-swatch-death'); deathSw.style.background = '#ff5c5c';
+    deathItem.append(deathSw, el('span', '', 'ตาย')); legend.append(deathItem);
     node.append(legend);
-    const list = el('div', 'stats-time-list');
-    for (const a of data.accounts) {
-      const total = TIME_STATES.reduce((sum, [key]) => sum + (a.time[key] || 0), 0);
-      if (!total) continue;
-      const row = el('div', 'stats-time-row');
-      row.append(el('span', 'stats-time-name', a.name || a.accountId));
-      const bar = svg('svg', { viewBox: '0 0 600 16', preserveAspectRatio: 'none', class: 'stats-time-bar', role: 'img' });
-      let x = 0;
-      for (const [key, label, color] of TIME_STATES) {
-        const w = ((a.time[key] || 0) / total) * 600; if (w <= 0) continue;
-        const rect = svg('rect', { x: x + (x > 0 ? 1 : 0), y: 0, width: Math.max(0.5, w - (x > 0 ? 1 : 0)), height: 16, fill: color });
-        const title = svg('title'); title.textContent = `${label}: ${hours(a.time[key])} (${Math.round(((a.time[key] || 0) / total) * 100)}%)`; rect.append(title);
-        bar.append(rect); x += w;
-      }
-      row.append(bar, el('span', 'stats-time-pct', `ฟาร์มจริง ${Math.round(((a.time.farming || 0) / total) * 100)}% ของ ${hours(total)}`));
-      list.append(row);
+    if (!tl || !tl.accounts.length) { node.append(el('p', 'stats-empty', 'ยังไม่มีข้อมูล (เริ่มเก็บตั้งแต่เปิดโปรแกรมเวอร์ชันนี้)')); return node; }
+    const colorOf = Object.fromEntries(TIME_STATES.map(([key, , color]) => [key, color]));
+    const labelOf = Object.fromEntries(TIME_STATES.map(([key, label]) => [key, label]));
+    const W = 960, L = 0, BAR = 22, H = 46;
+    for (const account of tl.accounts) {
+      const card = el('div', 'stats-timeline-account');
+      card.append(el('h4', 'stats-subhead', account.name || account.accountId));
+      account.days.forEach((day, index) => {
+        const meta = tl.days[index]; const dayStart = meta.start; const dayEnd = dayStart + 86_400_000;
+        const x = (t) => L + ((Math.min(dayEnd, Math.max(dayStart, t)) - dayStart) / 86_400_000) * (W - L);
+        const row = el('div', 'stats-timeline-row');
+        const dateLabel = new Date(dayStart).toLocaleDateString('th-TH', { weekday: 'short', day: 'numeric', month: 'short' });
+        row.append(el('span', 'stats-timeline-day', `${index === 1 ? 'วันนี้' : 'เมื่อวาน'} · ${dateLabel}`));
+        const chart = svg('svg', { viewBox: `0 0 ${W} ${H}`, class: 'stats-timeline-svg', role: 'img', 'aria-label': `timeline ${account.name} ${dateLabel}` });
+        chart.append(svg('rect', { x: 0, y: 0, width: W, height: BAR, rx: 4, fill: '#18232f' }));
+        if (index === 1 && tl.now < dayEnd) chart.append(svg('rect', { x: x(tl.now), y: 0, width: W - x(tl.now), height: BAR, fill: '#0d141c' }));
+        const totals = {};
+        for (const seg of day.segments) {
+          const x1 = x(seg.s); const x2 = x(seg.e); if (x2 - x1 <= 0) continue;
+          totals[seg.st] = (totals[seg.st] || 0) + (seg.e - seg.s) / 1000;
+          const rect = svg('rect', { x: x1, y: 0, width: Math.max(0.8, x2 - x1), height: BAR, fill: colorOf[seg.st] || '#5b6878' });
+          const title = svg('title'); title.textContent = `${labelOf[seg.st] || seg.st}: ${clock(seg.s)}–${clock(seg.e)} (${hours((seg.e - seg.s) / 1000)})`; rect.append(title);
+          chart.append(rect);
+        }
+        for (let h = 0; h <= 24; h += 3) {
+          const tx = x(dayStart + h * 3_600_000);
+          chart.append(svg('line', { x1: tx, x2: tx, y1: 0, y2: BAR + 4, stroke: '#3a4b5e', 'stroke-width': 1 }));
+          const label = svg('text', { x: tx, y: BAR + 16, 'text-anchor': h === 0 ? 'start' : h === 24 ? 'end' : 'middle', fill: '#8a9bb0', 'font-size': 11 });
+          label.textContent = `${h}`; chart.append(label);
+        }
+        for (const death of day.deaths) {
+          const dx = x(death.t);
+          const g = svg('g');
+          g.append(svg('line', { x1: dx, x2: dx, y1: -2, y2: BAR + 2, stroke: '#ff5c5c', 'stroke-width': 3, 'stroke-linecap': 'round' }));
+          g.append(svg('rect', { x: dx - 6, y: 0, width: 12, height: BAR, fill: 'transparent' }));
+          const title = svg('title'); title.textContent = `ตาย ${clock(death.t)}${death.killer ? ` · ฆ่าโดย ${death.killer}` : ''}${death.cause ? ` · ${death.cause}` : ''}${death.spot ? ` · ${death.spot}` : ''}`; g.append(title);
+          chart.append(g);
+        }
+        row.append(chart);
+        const farmSec = totals.farming || 0;
+        const summary = el('div', 'stats-timeline-summary');
+        summary.append(el('span', '', `ฟาร์ม ${hours(farmSec)}`), el('span', '', `ตาย ${day.deaths.length} ครั้ง`));
+        for (const death of day.deaths) summary.append(el('span', 'stats-death-chip', `${clock(death.t)} ${death.killer ? `โดน ${death.killer}` : death.cause ? death.cause.slice(0, 40) : 'ไม่ทราบสาเหตุ'}`));
+        row.append(summary);
+        card.append(row);
+      });
+      node.append(card);
     }
-    if (!list.children.length) list.append(el('p', 'stats-empty', 'ยังไม่มีข้อมูล'));
-    node.append(list);
     return node;
   }
 

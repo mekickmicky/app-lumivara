@@ -62,7 +62,8 @@ function timeState({ online, data, phase }) {
 function emptyAccount(name) {
   return { name: name || '', silver: 0, spots: {}, time: Object.fromEntries(TIME_STATES.map((key) => [key, 0])), deaths: 0, pkDeaths: 0 };
 }
-function emptyTotals() { return { accounts: {}, killers: {}, episodes: [], wallet: {} }; }
+function emptyTotals() { return { accounts: {}, killers: {}, episodes: [], wallet: {}, timeline: {}, deathLog: {} }; }
+const MAX_SEGMENTS = 3000;
 const MAX_WALLET_STEP = 50_000_000; // ignore misreads bigger than this between two samples
 
 function createStatsRecorder({ dir, fs, now = Date.now }) {
@@ -113,6 +114,15 @@ function createStatsRecorder({ dir, fs, now = Date.now }) {
     const status = timeState({ online, data, phase });
     const seconds = Math.max(0, Math.min(60, elapsedSec || 0));
     row.time[status] = (row.time[status] || 0) + seconds;
+    // Timeline: consecutive ticks with the same state extend one segment.
+    {
+      const t = now(); const dayStart = new Date(t).setHours(0, 0, 0, 0);
+      store.timeline ||= {};
+      const segments = store.timeline[accountId] ||= [];
+      const last = segments[segments.length - 1];
+      if (last && last.st === status && t - last.e <= 60_000) last.e = t;
+      else if (segments.length < MAX_SEGMENTS) segments.push({ s: Math.max(dayStart, t - seconds * 1000), e: t, st: status });
+    }
     const spotName = data?.location?.mapName || '';
     if (spotName && status === 'farming') {
       const spot = row.spots[spotName] ||= { silver: 0, sec: 0 };
@@ -128,6 +138,13 @@ function createStatsRecorder({ dir, fs, now = Date.now }) {
       }
       if (data.lifeState === 'dead' && state.lifeState === 'alive') {
         row.deaths += 1;
+        store.deathLog ||= {};
+        const deathLog = store.deathLog[accountId] ||= [];
+        const cause = (data.deathCause || '').slice(0, 120);
+        // The PK killer can be read a few seconds before this tick sees the death.
+        const early = deathLog.find((d) => d.killer && !d.observed && now() - d.t < 60_000);
+        if (early) Object.assign(early, { observed: true, cause, spot: spotName });
+        else deathLog.push({ t: now(), cause, spot: spotName, killer: '', observed: true });
         recordActivity({ accountId, name, cat: 'death', level: 'warning', text: `ตาย${data.deathCause ? ` · ${data.deathCause.slice(0, 100)}` : ''}${spotName ? ` · ${spotName}` : ''}` });
         if (state.episode && !state.episode.died) state.episode.died = true;
       }
@@ -186,6 +203,10 @@ function createStatsRecorder({ dir, fs, now = Date.now }) {
     const store = await currentTotals();
     const row = account(store, accountId, name);
     row.pkDeaths += 1;
+    store.deathLog ||= {};
+    const log = store.deathLog[accountId] ||= [];
+    const recentDeath = [...log].reverse().find((d) => !d.killer && now() - d.t < 10 * 60_000);
+    if (recentDeath) recentDeath.killer = killer; else log.push({ t: now(), cause: '', spot: '', killer });
     const k = store.killers[killer] ||= { kills: 0, seen: 0 }; k.kills += 1;
     const episode = live.get(accountId)?.episode;
     if (episode && now() - episode.t < 10 * 60_000) { episode.died = true; episode.killer = killer; }
@@ -249,7 +270,22 @@ function createStatsRecorder({ dir, fs, now = Date.now }) {
       ramRows = ramRows.concat((await readLines('ram', day)).filter((row) => row.t >= from));
       activities = activities.concat((await readLines('activity', day)).filter((row) => row.t >= from));
     }
-    return { from, to, ...summarizeTotals(merged), ram: summarizeRam(ramRows, from, to), activity: summarizeActivity(activities), wallet: summarizeWallet(walletRows, from, to) };
+    // Timeline is always yesterday + today, whatever range is picked.
+    const timelineDays = [dayKey(new Date(to).setHours(0, 0, 0, 0) - 86_400_000), dayKey(to)];
+    const timeline = new Map();
+    for (const day of timelineDays) {
+      const dayTotals = day === totalsDay ? totals : await readTotals(day);
+      const ids = new Set([...Object.keys(dayTotals.timeline || {}), ...Object.keys(dayTotals.deathLog || {})]);
+      for (const id of ids) {
+        const entry = timeline.get(id) || { accountId: id, name: dayTotals.accounts?.[id]?.name || '', days: {} };
+        if (dayTotals.accounts?.[id]?.name) entry.name = dayTotals.accounts[id].name;
+        entry.days[day] = { segments: dayTotals.timeline?.[id] || [], deaths: dayTotals.deathLog?.[id] || [] };
+        timeline.set(id, entry);
+      }
+    }
+    const timelineOut = { days: timelineDays.map((day) => { const [y, m, d] = day.split('-').map(Number); return { day, start: new Date(y, m - 1, d).getTime() }; }),
+      now: to, accounts: [...timeline.values()].map((entry) => ({ ...entry, days: timelineDays.map((day) => entry.days[day] || { segments: [], deaths: [] }) })) };
+    return { from, to, timeline: timelineOut, ...summarizeTotals(merged), ram: summarizeRam(ramRows, from, to), activity: summarizeActivity(activities), wallet: summarizeWallet(walletRows, from, to) };
   }
 
   return { observeWallet, observeAccount, recordActivity, recordRam, pkSeen, pkSwitched, pkEnded, pkKilled, flush, prune, summary };

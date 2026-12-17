@@ -252,6 +252,9 @@ function createAutoFarmController({ request, report = () => {}, onTraveling = as
         deadHandled = false; reviveWaitSince = 0; deadSince = null; mapTravelRequested = ''; mapTravelStartedAt = 0;
       }
       if (nativeObserveUntil && now() < nativeObserveUntil) {
+        // The game switches Auto off on revive; let it back on now (the walk-back hold set while dead would keep it off).
+        await setTraveling(false, token);
+        if (!active(token)) return;
         lastProgress = null; travelAttempts = 0; nextPollDelay = 350;
         emit('WAITING_FOR_GAME_RETURN', 'observing-game-return-after-revive');
         return;

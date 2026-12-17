@@ -12,7 +12,7 @@
       <aside id="drawer-content" class="drawer-content" aria-label="ฟังก์ชันของบัญชีที่เลือก" hidden>
         <header class="drawer-heading">
           <div><span id="drawer-account" class="eyebrow"></span><h1 id="drawer-title">ฟังก์ชัน</h1></div>
-          <button id="close-drawer" class="icon-action" type="button" aria-label="ย่อแผง" title="ย่อแผง">‹</button>
+          <button id="close-drawer" class="icon-action" type="button" aria-label="ย่อแผง" title="ย่อแผง"><svg class="icon-svg icon-chevron-left" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg></button>
         </header>
         <section class="drawer-panel" data-function-panel="auto-farm" hidden>
           <div class="section-intro"><div class="section-title-row"><h2>ฟาร์ม</h2><button id="walk-to-farm-once" type="button" class="primary" title="เดินไปจุดฟาร์มที่บันทึกไว้ 1 ครั้ง ถึงแล้วเปิด Auto โดยไม่เปิดโหมดกลับจุดฟาร์ม">เดินไปจุดฟาร์ม</button></div><p id="farm-target-summary">ยังไม่ได้ตั้งจุดฟาร์ม</p></div>
@@ -34,7 +34,7 @@
             </div>
             <label class="field-label" for="farm-point-channel-type">ประเภท Channel</label>
             <select id="farm-point-channel-type"><option value="normal">ปกติ</option><option value="pk">PK</option></select>
-            <div class="action-row"><button id="read-farm-point" class="icon-action" type="button" aria-label="อ่านตำแหน่งปัจจุบัน" title="อ่านตำแหน่งปัจจุบัน">⌖</button><button id="save-farm-point" class="primary icon-action" type="submit" aria-label="บันทึกจุดฟาร์ม" title="บันทึกจุดฟาร์ม">✓</button></div>
+            <div class="action-row"><button id="read-farm-point" class="icon-action" type="button" aria-label="อ่านตำแหน่งปัจจุบัน" title="อ่านตำแหน่งปัจจุบัน"><svg class="icon-svg icon-crosshair" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/><circle cx="12" cy="12" r="1.5"/></svg></button><button id="save-farm-point" class="primary icon-action" type="submit" aria-label="บันทึกจุดฟาร์ม" title="บันทึกจุดฟาร์ม"><svg class="icon-svg icon-check" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg></button></div>
           </form>
           <div id="farm-point-state" class="drawer-state">ยังไม่ได้บันทึก Map / X,Y / Channel</div>
           <p id="farm-point-message" class="action-status" role="status" hidden></p>
@@ -47,7 +47,7 @@
           <div class="option-row"><label for="farm-dash-enabled">Auto Dash</label><label class="switch"><input id="farm-dash-enabled" type="checkbox" /><span class="switch-track"></span></label></div>
           <div class="option-row"><label for="farm-canvas-disabled">ปิด Canvas render</label><label class="switch"><input id="farm-canvas-disabled" type="checkbox" /><span class="switch-track"></span></label></div>
           <div class="subsection-heading"><h3>Preset จุดฟาร์ม</h3></div>
-          <div class="preset-add"><input id="farm-preset-name" type="text" maxlength="40" placeholder="ชื่อ Preset ใหม่ (จากจุดฟาร์มปัจจุบัน)" aria-label="ชื่อ Preset จุดฟาร์ม" /><button id="add-farm-preset" class="primary" type="button" aria-label="บันทึก Preset จุดฟาร์ม" title="บันทึกจุดฟาร์มปัจจุบันเป็น Preset">＋</button></div>
+          <div class="preset-add"><input id="farm-preset-name" type="text" maxlength="40" placeholder="ชื่อ Preset ใหม่ (จากจุดฟาร์มปัจจุบัน)" aria-label="ชื่อ Preset จุดฟาร์ม" /><button id="add-farm-preset" class="primary" type="button" aria-label="บันทึก Preset จุดฟาร์ม" title="บันทึกจุดฟาร์มปัจจุบันเป็น Preset"><svg class="icon-svg icon-plus" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button></div>
           <div id="farm-preset-list" class="preset-list"><p class="empty-state">ยังไม่มี Preset</p></div>
           <p id="auto-farm-message" class="action-status" role="status" hidden></p>
         </section>
@@ -62,10 +62,10 @@
             <label class="field-label" for="buff-point-map">Map</label><select id="buff-point-map" required><option value="">เลือก Map บัพ</option></select>
             <div class="form-grid three"><div><label class="field-label" for="buff-point-x">พิกัด X</label><input id="buff-point-x" type="number" min="0" max="100" step="0.1" required /></div><div><label class="field-label" for="buff-point-y">พิกัด Y</label><input id="buff-point-y" type="number" min="0" max="100" step="0.1" required /></div><div><label class="field-label" for="buff-point-channel">Channel</label><input id="buff-point-channel" type="number" min="1" step="1" /></div></div>
             <label class="field-label" for="buff-point-channel-type">ประเภท Channel</label><select id="buff-point-channel-type"><option value="normal">ปกติ</option><option value="pk">PK</option></select>
-            <div class="action-row"><button id="read-buff-point" class="icon-action" type="button" aria-label="อ่านตำแหน่งปัจจุบัน" title="อ่านตำแหน่งปัจจุบัน">⌖</button><button class="primary icon-action" type="submit" aria-label="บันทึกจุดบัพ" title="บันทึกจุดบัพ">✓</button><button id="buff-point-copy-farm" class="icon-action" type="button" aria-label="คัดลอกจากจุดฟาร์ม" title="คัดลอกจากจุดฟาร์ม">⧉</button></div>
+            <div class="action-row"><button id="read-buff-point" class="icon-action" type="button" aria-label="อ่านตำแหน่งปัจจุบัน" title="อ่านตำแหน่งปัจจุบัน"><svg class="icon-svg icon-crosshair" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/><circle cx="12" cy="12" r="1.5"/></svg></button><button class="primary icon-action" type="submit" aria-label="บันทึกจุดบัพ" title="บันทึกจุดบัพ"><svg class="icon-svg icon-check" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg></button><button id="buff-point-copy-farm" class="icon-action" type="button" aria-label="คัดลอกจากจุดฟาร์ม" title="คัดลอกจากจุดฟาร์ม"><svg class="icon-svg icon-copy" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button></div>
           </form>
           <div class="subsection-heading"><h3>Preset จุดบัพ</h3></div>
-          <div class="preset-add"><input id="buff-preset-name" type="text" maxlength="40" placeholder="ชื่อ Preset ใหม่" aria-label="ชื่อ Preset จุดบัพ" /><button id="add-buff-preset" class="primary" type="button" aria-label="บันทึก Preset จุดบัพ" title="บันทึก Preset จุดบัพ">＋</button></div>
+          <div class="preset-add"><input id="buff-preset-name" type="text" maxlength="40" placeholder="ชื่อ Preset ใหม่" aria-label="ชื่อ Preset จุดบัพ" /><button id="add-buff-preset" class="primary" type="button" aria-label="บันทึก Preset จุดบัพ" title="บันทึก Preset จุดบัพ"><svg class="icon-svg icon-plus" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button></div>
           <div id="buff-preset-list" class="preset-list"><p class="empty-state">ยังไม่มี Preset จุดบัพ</p></div>
           <div class="option-row"><label for="buff-seconds">รอบบัพ (โหมดปกติ)</label><div class="number-with-unit"><input id="buff-seconds" type="number" min="10" max="3600" value="50" /><span>วินาที</span></div></div>
           <div class="option-row"><label for="buff-farm-anchor-enabled">ตรวจพื้นที่จุดฟาร์ม</label><label class="switch"><input id="buff-farm-anchor-enabled" type="checkbox" checked /><span class="switch-track"></span></label></div>
@@ -81,7 +81,7 @@
           <div class="option-row"><label for="buff-first-party-map-check-enabled">รอคนแรกเข้า Map</label><label class="switch"><input id="buff-first-party-map-check-enabled" type="checkbox" /><span class="switch-track"></span></label></div>
           <div class="option-row"><label for="buff-screen-saver-enabled">Screen saver</label><label class="switch"><input id="buff-screen-saver-enabled" type="checkbox" /><span class="switch-track"></span></label></div>
           <div class="subsection-heading"><h3>ประวัติการบัพ</h3></div>
-          <div class="log-tabs"><button type="button" data-buff-log-tab="history" aria-label="ประวัติการทำงาน" title="ประวัติการทำงาน" aria-pressed="true">☷</button><button type="button" data-buff-log-tab="errors" aria-label="ข้อผิดพลาด" title="ข้อผิดพลาด" aria-pressed="false">⚠</button></div>
+          <div class="log-tabs"><button type="button" data-buff-log-tab="history" aria-label="ประวัติการทำงาน" title="ประวัติการทำงาน" aria-pressed="true"><svg class="icon-svg icon-list" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg></button><button type="button" data-buff-log-tab="errors" aria-label="ข้อผิดพลาด" title="ข้อผิดพลาด" aria-pressed="false"><svg class="icon-svg icon-alert" viewBox="0 0 24 24" aria-hidden="true"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/></svg></button></div>
           <ol id="buff-log-list" class="compact-log"><li class="empty-state">ยังไม่มีเหตุการณ์บัพ</li></ol>
           <p id="buff-message" class="action-status" role="status" hidden></p>
         </section>
@@ -97,11 +97,7 @@
           <p id="world-boss-entry-methods" class="drawer-state">วิธีเข้าห้อง: รอข้อมูล</p>
           <div class="subsection-heading"><h3>ทดสอบเข้าห้องทีละวิธี (เข้าจริง ถ้าเข้าได้จะออกให้ทันที)</h3></div>
           <div id="world-boss-method-tests" class="world-boss-method-tests">
-            <button type="button" data-wb-method="packet">1. packet ของเกม</button>
-            <button type="button" data-wb-method="socket">2. websocket ตรง</button>
-            <button type="button" data-wb-method="button">3. กดปุ่มหน้าต่าง</button>
-            <button type="button" data-wb-method="pointer">4. กดปุ่มแบบ pointer event</button>
-            <button type="button" data-wb-method="trusted">5. คลิกเมาส์จริง</button>
+            <button type="button" data-wb-method="socket">ทดสอบเข้าห้อง (websocket)</button>
           </div>
           <div class="world-boss-log-box">
             <p class="world-boss-log-title">บันทึกขั้นตอน World Boss <span id="world-boss-log-count">0</span>/200 รายการ</p>
@@ -111,7 +107,7 @@
         <section class="drawer-panel" data-function-panel="settings" hidden>
           <div class="option-row"><label for="save-mode-on-switch">เข้า Save Mode เมื่อสลับ Tab</label><label class="switch"><input id="save-mode-on-switch" type="checkbox" checked /><span class="switch-track"></span></label></div>
           <p id="save-mode-on-switch-status" class="action-status" role="status" hidden></p>
-          <button id="apply-low-resource-settings" class="primary icon-action" type="button" aria-label="ตั้งค่าเกมประหยัดสุด" title="ตั้งค่าเกมประหยัดสุด (เปิดหน้าตั้งค่าในเกมก่อน)">⚙</button>
+          <button id="apply-low-resource-settings" class="primary icon-action" type="button" aria-label="ตั้งค่าเกมประหยัดสุด" title="ตั้งค่าเกมประหยัดสุด (เปิดหน้าตั้งค่าในเกมก่อน)"><svg class="icon-svg icon-gear" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button>
           <p id="low-resource-status" class="action-status" role="status" hidden></p>
         </section>
         <section class="drawer-panel drawer-activity" data-function-panel="activity" hidden>
@@ -132,17 +128,39 @@
         </section>
         <section class="drawer-panel" data-function-panel="pk-list" hidden>
           <div class="section-intro"><h2>รายชื่อ PK</h2></div>
-          <form id="pk-add-form" class="action-row"><input id="pk-add-name" maxlength="48" required placeholder="ชื่อผู้เล่น" aria-label="ชื่อผู้เล่น" /><button class="icon-action" type="submit" aria-label="เพิ่มรายชื่อ" title="เพิ่มรายชื่อ">＋</button></form>
+          <form id="pk-add-form" class="action-row"><input id="pk-add-name" maxlength="48" required placeholder="ชื่อผู้เล่น" aria-label="ชื่อผู้เล่น" /><button class="icon-action" type="submit" aria-label="เพิ่มรายชื่อ" title="เพิ่มรายชื่อ"><svg class="icon-svg icon-plus" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button></form>
           <p id="pk-list-status" class="drawer-state">เพิ่มชื่อเพื่อเริ่มเฝ้าดูทันที</p><div id="pk-list" class="preset-list"></div>
+        </section>
+        <section class="drawer-panel" data-function-panel="market" hidden>
+          <div class="section-intro"><h2>ค้นหาตลาด</h2><p>กดชื่อเซตใต้สายที่ต้องการ แล้วแอปจะเปิดตลาด (Z) ตั้งตัวเลือกค้นหา Tier VI ให้ และอ่านหน้าแรก · ค้นหาเฉพาะตอนกดเท่านั้น</p></div>
+          <div class="market-options">
+            <span class="field-label">หมวด</span>
+            <select id="market-category"><option value="all">ทั้งหมด</option><option value="armor">ชุดเกราะ</option><option value="set">เซต</option><option value="weapon">อาวุธ</option><option value="accessory">เครื่องประดับ</option></select>
+            <span class="field-label">เรียง</span>
+            <div class="market-toggle" id="market-sort-pick"><button type="button" data-value="priceAsc" aria-pressed="true">ราคาต่ำ→สูง</button><button type="button" data-value="statDesc" aria-pressed="false">สเตตัสสูง→ต่ำ</button></div>
+            <span class="field-label">ออปชั่นพิเศษ</span>
+            <label class="switch"><input id="market-special" type="checkbox" /><span class="switch-track"></span></label>
+            <span class="field-label">ออปชั่นอย่างน้อย</span>
+            <div class="market-toggle" id="market-lines"><button type="button" data-value="0" aria-pressed="true">—</button><button type="button" data-value="6" aria-pressed="false">6+</button></div>
+          </div>
+          <div class="market-extras" id="market-extras">
+            <label><input type="checkbox" value="flee" /> FLEE</label><label><input type="checkbox" value="hit" /> HIT</label><label><input type="checkbox" value="hp" /> HP</label><label><input type="checkbox" value="pierce" /> เจาะกาย</label><label><input type="checkbox" value="mpierce" /> เจาะเวท</label><label><input type="checkbox" value="atkPct" /> ATK %</label><label><input type="checkbox" value="matkPct" /> MATK %</label>
+          </div>
+          <div id="market-presets" class="market-presets"></div>
+          <div class="action-row"><button id="market-reset" type="button">รีเซ็ต (ล้างตัวเลือกในตลาด)</button></div>
+          <p id="market-status" class="drawer-state" role="status">เลือก preset เพื่อค้นหา</p>
+          <p id="market-summary" class="drawer-state" hidden></p>
+          <ol id="market-results" class="market-results"></ol>
         </section>
       </aside>
       <nav class="drawer-tabs" aria-label="เปิดแผงฟังก์ชัน">
-        <button type="button" data-function-tab="auto-farm" aria-controls="drawer-content" aria-expanded="false" aria-label="ฟาร์ม" title="ฟาร์ม">⚔</button>
-        <button type="button" data-function-tab="buff" aria-controls="drawer-content" aria-expanded="false" aria-label="บัพ" title="บัพ" hidden>✦</button>
-        <button type="button" data-function-tab="world-boss" aria-controls="drawer-content" aria-expanded="false" aria-label="World Boss" title="World Boss">☄</button>
-        <button type="button" data-function-tab="settings" aria-controls="drawer-content" aria-expanded="false" aria-label="ตั้งค่า" title="ตั้งค่า">⚙</button>
-        <button type="button" data-function-tab="activity" aria-controls="drawer-content" aria-expanded="false" aria-label="บันทึก" title="บันทึก">☷</button>
-        <button type="button" data-function-tab="pk" aria-controls="drawer-content" aria-expanded="false" aria-label="PK" title="PK">☠</button>
+        <button type="button" data-function-tab="auto-farm" aria-controls="drawer-content" aria-expanded="false" aria-label="ฟาร์ม" title="ฟาร์ม"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 17.5 3 6V3h3l11.5 11.5"/><path d="m13 19 6-6"/><path d="m16 16 4 4"/><path d="m19 21 2-2"/><path d="M9.5 17.5 21 6V3h-3L6.5 14.5"/><path d="m11 19-6-6"/><path d="m8 16-4 4"/><path d="m5 21-2-2"/></svg><span class="tab-label">ฟาร์ม</span></button>
+        <button type="button" data-function-tab="buff" aria-controls="drawer-content" aria-expanded="false" aria-label="บัพ" title="บัพ" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 2.6 6.4L21 12l-6.4 2.6L12 21l-2.6-6.4L3 12l6.4-2.6z"/></svg><span class="tab-label">บัพ</span></button>
+        <button type="button" data-function-tab="world-boss" aria-controls="drawer-content" aria-expanded="false" aria-label="World Boss" title="World Boss"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 18h20"/><path d="M4 18 3 7l5 4 4-7 4 7 5-4-1 11"/></svg><span class="tab-label">บอส</span></button>
+        <button type="button" data-function-tab="market" aria-controls="drawer-content" aria-expanded="false" aria-label="ค้นหาตลาด" title="ค้นหาตลาด"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="20" r="1.5"/><circle cx="18" cy="20" r="1.5"/><path d="M2 3h3l2.7 12.4a2 2 0 0 0 2 1.6h8.6a2 2 0 0 0 2-1.6L22 7H6"/></svg><span class="tab-label">ตลาด</span></button>
+        <button type="button" data-function-tab="pk" aria-controls="drawer-content" aria-expanded="false" aria-label="PK" title="PK"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="12" r="1"/><circle cx="15" cy="12" r="1"/><path d="M8 20v2h8v-2"/><path d="m12.5 17-.5-1-.5 1z"/><path d="M16 20a2 2 0 0 0 1.6-.8A8 8 0 1 0 6.4 19.2 2 2 0 0 0 8 20"/></svg><span class="tab-label">PK</span></button>
+        <button type="button" data-function-tab="activity" aria-controls="drawer-content" aria-expanded="false" aria-label="บันทึก" title="บันทึก"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M8 13h8"/><path d="M8 17h8"/><path d="M8 9h2"/></svg><span class="tab-label">บันทึก</span></button>
+        <button type="button" data-function-tab="settings" aria-controls="drawer-content" aria-expanded="false" aria-label="ตั้งค่า" title="ตั้งค่า"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg><span class="tab-label">ตั้งค่า</span></button>
       </nav>
     </div>
     <script type="module" src="/drawer.js"></script>

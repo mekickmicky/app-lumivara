@@ -88,3 +88,20 @@ test('wallet silver per hour: gains and losses per character and overall', async
   assert.equal(wallet.total.net[nine + 1], 2500);
   assert.equal(alpha.balance, 4500);
 });
+
+test('timeline keeps state segments and deaths with the killer for yesterday and today', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'stats-'));
+  let clock = new Date(2026, 11, 16, 9, 0, 0).getTime();
+  const stats = createStatsRecorder({ dir, fs, now: () => clock });
+  const tick = async (lifeState, phase = 'AT_FARM') => { clock += 10_000; await stats.observeAccount({ accountId: 'a', name: 'Alpha', online: true, data: { lifeState, farmMeter: { running: true } }, phase, elapsedSec: 10 }); };
+  for (let i = 0; i < 6; i++) await tick('alive');
+  await stats.pkKilled('a', 'Alpha', 'Bad');
+  for (let i = 0; i < 3; i++) await tick('dead');
+  for (let i = 0; i < 3; i++) await tick('alive', 'MOVING_TO_POINT');
+  const { timeline } = await stats.summary({ days: 1 });
+  assert.equal(timeline.days.length, 2);
+  const today = timeline.accounts[0].days[1];
+  assert.deepEqual(today.segments.map((s) => s.st), ['farming', 'dead', 'walking']);
+  assert.equal(today.deaths.length, 1);
+  assert.equal(today.deaths[0].killer, 'Bad');
+});

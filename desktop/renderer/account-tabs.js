@@ -1,3 +1,4 @@
+import { setIcon } from './icons.js';
 const classIcons = {
   sword: '⚔️', mage: '🪄', archer: '🏹', cleric: '✨', merchant: '⚒️',
   thief: '🗡️', mamushi: '🥷', nekobaku: '🧪', kensei: '🗡️',
@@ -204,7 +205,7 @@ export function createAccountTabs(tabs, onSelect, onRemove, onToggleAuto) {
       const autoButton = document.createElement('button');
       autoButton.type = 'button';
       autoButton.className = 'account-auto-toggle';
-      autoButton.textContent = '⚔';
+      setIcon(autoButton, 'swords'); autoButton.title = 'Auto ฟาร์ม (กดเพื่อเปิด/ปิด)';
       autoButton.setAttribute('aria-pressed', 'false');
       autoButton.addEventListener('click', (event) => {
         event.stopPropagation();
@@ -214,7 +215,7 @@ export function createAccountTabs(tabs, onSelect, onRemove, onToggleAuto) {
       const removeButton = document.createElement('button');
       removeButton.type = 'button';
       removeButton.className = 'remove-account';
-      removeButton.textContent = '×';
+      setIcon(removeButton, 'x');
       removeButton.setAttribute('aria-label', `ลบบัญชี ${displayName}`);
       removeButton.title = `ลบบัญชี ${displayName}`;
       removeButton.addEventListener('click', () => onRemove(profile.id));
@@ -224,7 +225,7 @@ export function createAccountTabs(tabs, onSelect, onRemove, onToggleAuto) {
         const leaderButton = document.createElement('button');
         leaderButton.type = 'button';
         leaderButton.className = 'party-leader-toggle';
-        leaderButton.textContent = '👑';
+        setIcon(leaderButton, 'crown');
         leaderButton.setAttribute('aria-pressed', String(isLeader));
         leaderButton.setAttribute('aria-label', isLeader ? `${displayName} เป็นตัวบังคับหลัก` : `ตั้ง ${displayName} เป็นตัวบังคับหลัก`);
         leaderButton.title = isLeader ? 'ตัวบังคับหลัก (คลิกเพื่อยกเลิก)' : 'ตั้งเป็นตัวบังคับหลัก';
@@ -232,7 +233,7 @@ export function createAccountTabs(tabs, onSelect, onRemove, onToggleAuto) {
         const minusButton = document.createElement('button');
         minusButton.type = 'button';
         minusButton.className = 'party-remove';
-        minusButton.textContent = '−';
+        setIcon(minusButton, 'minus');
         minusButton.setAttribute('aria-label', `เอา ${displayName} ออกจาก Sync`);
         minusButton.title = 'เอาออกจาก Sync (ไม่ลบบัญชี)';
         minusButton.addEventListener('click', (event) => { event.stopPropagation(); options.onRemoveFromParty?.(profile.id); });

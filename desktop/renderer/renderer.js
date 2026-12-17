@@ -1,9 +1,12 @@
 import './style.css';
+import { setIcon } from './icons.js';
 import { createAccountTabs, classIconFor } from './account-tabs.js';
 import { dashboardWarning } from './dashboard-warning.mjs';
 import { createInventoryView } from './inventory-view.js';
 import { createSellView } from './sell-view.js';
 import { createStatsView } from './stats-view.js';
+import { createJunkView } from './junk-view.js';
+import { createMarketLogView } from './market-log-view.js';
 
 const api = window.lumivaraApp;
 const addButton = document.getElementById('add-account');
@@ -159,6 +162,16 @@ const sellView = createSellView({ api, root: sellDialog, setStatus: (message) =>
 const statsDialog = document.getElementById('stats-dialog');
 const statsStatus = document.getElementById('stats-status');
 const statsView = createStatsView({ api, root: statsDialog, setStatus: (message) => { statsStatus.textContent = message; } });
+const junkDialog = document.getElementById('junk-dialog');
+const junkStatus = document.getElementById('junk-status');
+const junkView = createJunkView({ api, root: junkDialog, setStatus: (message) => { junkStatus.textContent = message; } });
+async function openJunk() { junkDialog.showModal(); api.setRendererOverlay(true); await junkView.refresh(); }
+function closeJunk() { if (junkDialog.open) junkDialog.close(); api?.setRendererOverlay(false); requestLayout(); }
+const marketLogDialog = document.getElementById('market-log-dialog');
+const marketLogStatus = document.getElementById('market-log-status');
+const marketLogView = createMarketLogView({ api, root: marketLogDialog, setStatus: (message) => { marketLogStatus.textContent = message; } });
+async function openMarketLog() { marketLogDialog.showModal(); api.setRendererOverlay(true); await marketLogView.refresh(); }
+function closeMarketLog() { if (marketLogDialog.open) marketLogDialog.close(); api?.setRendererOverlay(false); requestLayout(); }
 let statsRefreshTimer = null;
 async function openStats() {
   statsDialog.showModal();
@@ -609,6 +622,27 @@ function scheduleMemoryAuto(minutes) {
   if (minutes > 0) memoryAutoTimer = window.setInterval(() => { void trimMemory(); }, minutes * 60_000);
 }
 
+const oldMeterReadable = (text) => typeof text === 'string' && /\d/.test(text);
+// 1,530 -> 1.53k, 1,230,000 -> 1.23m (under 1,000 stays a plain number)
+function formatSilverShort(value) {
+  const n = Math.round(Number(value) || 0);
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}m`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(2)}k`;
+  return String(n);
+}
+// Junk loot value per minute per character (last 10 min, else the day's average) (from the junk tracker), shown on each dashboard card.
+let junkRates = {};
+let junkRatesBusy = false;
+async function refreshJunkRates() {
+  if (!api?.getJunkRates || junkRatesBusy || document.hidden) return;
+  junkRatesBusy = true;
+  try {
+    const rates = await api.getJunkRates();
+    if (rates) { junkRates = rates; renderDashboard(); }
+  } catch { /* the card keeps showing its last value */ } finally { junkRatesBusy = false; }
+}
+window.setInterval(() => { void refreshJunkRates(); }, 1_000);
+
 function renderDashboard() {
   const now = Date.now();
   let silverTotal = 0, silverAccounts = 0, storage = 0, storageMax = 0, storageAccounts = 0, bag = 0, bagMax = 0, bagAccounts = 0, deaths = 0, deathAccounts = 0;
@@ -695,6 +729,18 @@ function renderDashboard() {
     const status = document.createElement('span'); status.className = `dashboard-state ${state.state || 'loading'}`; status.dataset.dashboardKey = 'account-state'; status.textContent = state.label || 'กำลังเริ่ม';
     status.hidden = inGame;
     heading.append(title);
+    // Farm time badge (junk session clock: starts at the first junk received, restarts with the farm meter reset), before the Premium badge.
+    const junkRow = junkRates[String(profile.characterName || '').toLowerCase()];
+    {
+      const farmSec = Number.isFinite(junkRow?.elapsedSec) ? junkRow.elapsedSec : 0;
+      const farmBadge = document.createElement('span'); farmBadge.dataset.dashboardKey = 'farm-time-badge'; farmBadge.className = 'dashboard-farm-badge';
+      const two = (n) => String(n).padStart(2, '0');
+      farmBadge.textContent = farmSec >= 3600
+        ? `Farm ${Math.floor(farmSec / 3600)}:${two(Math.floor((farmSec % 3600) / 60))}:${two(farmSec % 60)}`
+        : `Farm ${Math.floor(farmSec / 60)}:${two(farmSec % 60)}`;
+      farmBadge.title = junkRow?.started ? 'เวลาฟาร์ม นับตั้งแต่ได้ขยะชิ้นแรก (นาที:วินาที)' : 'รอได้ขยะชิ้นแรกถึงจะเริ่มนับเวลา';
+      heading.append(farmBadge);
+    }
     const premiumHours = data?.premiumHours;
     if (Number.isFinite(premiumHours) || data?.premiumText) {
       const premium = document.createElement('span'); premium.dataset.dashboardKey = 'premium';
@@ -721,8 +767,13 @@ function renderDashboard() {
       ['คลัง', `${Number.isFinite(data?.storage) ? data.storage.toLocaleString() : '—'} / ${storageMaxValue.toLocaleString()}`, dashboardWarning(Number.isFinite(data?.storage) && data.storageMax > 0 ? data.storage / data.storageMax * 100 : null)],
       ['น้ำหนัก', data && Number.isFinite(data.weight) ? `${data.weight}%` : 'ไม่ทราบ', dashboardWarning(data && Number.isFinite(data.weight) ? data.weight : null)],
       ['กระเป๋า', `${Number.isFinite(data?.bagCount) ? data.bagCount.toLocaleString() : '—'} / ${bagMaxValue.toLocaleString()}`, dashboardWarning(Number.isFinite(data?.bagCount) && data.bagMax > 0 ? data.bagCount / data.bagMax * 100 : null)],
-      ['Silver/นาที', data?.farmMeter?.silverRate || '—', silverRateNumber >= 4900 ? ' good' : ''],
-      ['กำจัด/นาที', data?.farmMeter?.killsRate || '—', killsRateNumber >= 110 ? ' good' : ''],
+      // The game's own meter wins whenever it can be read; the junk calculation only fills the slot when it cannot.
+      oldMeterReadable(data?.farmMeter?.silverRate)
+        ? ['Silver/นาที', data.farmMeter.silverRate, silverRateNumber >= 4900 ? ' good' : '']
+        : ['ขยะ/นาที', (() => { const row = junkRates[String(profile.characterName || '').toLowerCase()]; if (!row || row.perMin === null || (row.perMin === 0 && row.unpriced)) return '—'; return Math.round(row.perMin).toLocaleString('en-US'); })(), ''],
+      oldMeterReadable(data?.farmMeter?.killsRate)
+        ? ['กำจัด/นาที', data.farmMeter.killsRate, killsRateNumber >= 110 ? ' good' : '']
+        : ['ขยะรวม', (() => { const row = junkRates[String(profile.characterName || '').toLowerCase()]; if (!row || !Number.isFinite(row.value) || (row.value === 0 && row.unpriced)) return '—'; return formatSilverShort(row.value); })(), ''],
       ['ASPD', aspd?.value || '—', aspdWarning],
     ];
     for (const [metricIndex, [label, value, warningClass]] of values.entries()) { const item = document.createElement('div'); item.className = `dashboard-metric${warningClass}`; item.dataset.dashboardKey = `metric-${metricIndex}`; const small = document.createElement('span'); small.textContent = label; const strong = document.createElement('strong'); strong.textContent = value; item.title = `${label}: ${value}`; item.append(small, strong); metrics.append(item); }
@@ -730,7 +781,7 @@ function renderDashboard() {
     const farmMeter = data?.farmMeter;
     const farmMeterResetBusy = dashboardFarmMeterResetInFlight.has(profile.id);
     const farmMeterResetButton = document.createElement('button'); farmMeterResetButton.type = 'button'; farmMeterResetButton.className = 'dashboard-action'; farmMeterResetButton.dataset.dashboardKey = 'farm-meter-reset-button';
-    farmMeterResetButton.textContent = farmMeterResetBusy ? '…' : '↺';
+    if (farmMeterResetBusy) farmMeterResetButton.textContent = '…'; else setIcon(farmMeterResetButton, 'refresh');
     farmMeterResetButton.title = farmMeterResetBusy ? 'กำลังรีเซ็ตวัดการฟาร์ม…' : 'รีเซ็ตวัดการฟาร์ม';
     farmMeterResetButton.disabled = farmMeterResetBusy || dashboardFarmMeterResetAllInFlight || !api;
     farmMeterResetButton.setAttribute('aria-label', `รีเซ็ตวัดการฟาร์มของ ${profile.characterName || profile.name}`);
@@ -811,7 +862,7 @@ function renderDashboard() {
     const worldBossOn = dashboardWorldBossDesiredByAccount.has(profile.id)
       ? dashboardWorldBossDesiredByAccount.get(profile.id) : worldBossConfig.enabled === true;
     const worldBossToggle = document.createElement('button'); worldBossToggle.type = 'button'; worldBossToggle.className = 'dashboard-action toggle'; worldBossToggle.dataset.dashboardKey = 'world-boss-toggle';
-    worldBossToggle.textContent = '⚔';
+    setIcon(worldBossToggle, 'crown');
     worldBossToggle.setAttribute('aria-pressed', String(worldBossOn));
     worldBossToggle.disabled = dashboardWorldBossInFlight.has(profile.id) || !api;
     worldBossToggle.setAttribute('aria-label', `World Boss อัตโนมัติของ ${title.textContent}`);
@@ -821,7 +872,7 @@ function renderDashboard() {
     const pkOn = dashboardPkDesiredByAccount.has(profile.id) ? dashboardPkDesiredByAccount.get(profile.id) : pkWatch.enabled === true;
     const pkWarning = dashboardPkErrorByAccount.get(profile.id) || (pkOn && !dashboardPkDesiredByAccount.has(profile.id) ? pkWatch.warning || '' : '');
     const pkToggle = document.createElement('button'); pkToggle.type = 'button'; pkToggle.className = `dashboard-action toggle${pkWarning ? ' warning' : ''}`; pkToggle.dataset.dashboardKey = 'pk-toggle';
-    pkToggle.textContent = '☠';
+    setIcon(pkToggle, 'skull');
     pkToggle.setAttribute('aria-pressed', String(pkOn));
     pkToggle.disabled = dashboardPkInFlight.has(profile.id) || !api;
     pkToggle.setAttribute('aria-label', `สลับอาชีพ PK ของ ${title.textContent}`);
@@ -880,7 +931,7 @@ function renderDashboard() {
     if (rememberedPreset && presets.some((item) => item.id === rememberedPreset)) presetSelect.value = rememberedPreset;
     const farmButton = document.createElement('button'); farmButton.type = 'button'; farmButton.dataset.dashboardKey = 'farm-command-button';
     farmButton.className = 'dashboard-action';
-    farmButton.textContent = dashboardFarmCommandInFlight.has(profile.id) ? '…' : '➜';
+    if (dashboardFarmCommandInFlight.has(profile.id)) farmButton.textContent = '…'; else setIcon(farmButton, 'arrow-right');
     farmButton.setAttribute('aria-label', dashboardFarmCommandInFlight.has(profile.id) ? 'กำลังเริ่มเดินไปฟาร์ม' : 'เดินไปฟาร์ม');
     farmButton.disabled = !presetSelect.value || dashboardFarmCommandInFlight.has(profile.id) || !api;
     farmButton.title = dashboardFarmCommandInFlight.has(profile.id) ? 'กำลังเริ่มเดินไปฟาร์ม…' : presetSelect.value ? 'เดินไปฟาร์ม (Auto Farm ไปยังจุดฟาร์มที่เลือก)' : presets.length ? 'เดินไปฟาร์ม: เลือกจุดฟาร์มก่อน' : 'เดินไปฟาร์ม: ยังไม่มี Farm Point preset';
@@ -1365,6 +1416,13 @@ if (!api) {
   document.getElementById('sell-close').addEventListener('click', closeSell);
   document.getElementById('stats-open-dashboard').addEventListener('click', () => { void openStats(); });
   document.getElementById('stats-close').addEventListener('click', closeStats);
+  document.getElementById('junk-open-dashboard').addEventListener('click', () => { void openJunk(); });
+  document.getElementById('junk-close').addEventListener('click', closeJunk);
+  for (const id of ['market-log-open', 'market-log-open-dashboard']) document.getElementById(id).addEventListener('click', () => { void openMarketLog(); });
+  document.getElementById('market-log-close').addEventListener('click', closeMarketLog);
+  document.getElementById('market-log-refresh').addEventListener('click', () => { void marketLogView.refresh(); });
+  marketLogDialog.addEventListener('cancel', () => { api?.setRendererOverlay(false); requestLayout(); });
+  junkDialog.addEventListener('cancel', () => { api.setRendererOverlay(false); requestLayout(); });
   document.getElementById('stats-refresh').addEventListener('click', () => { void statsView.refresh(); });
   statsDialog.addEventListener('cancel', () => { window.clearInterval(statsRefreshTimer); statsRefreshTimer = null; api.setRendererOverlay(false); requestLayout(); });
   sellDialog.addEventListener('cancel', () => { api.setRendererOverlay(false); requestLayout(); });
