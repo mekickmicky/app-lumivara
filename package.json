@@ -59,7 +59,8 @@
       "allowElevation": false,
       "deleteAppDataOnUninstall": false,
       "artifactName": "${productName}-Setup-${version}.${ext}",
-      "shortcutName": "Lumivara"
+      "shortcutName": "Lumivara",
+      "include": "build/installer.nsh"
     },
     "publish": [
       {

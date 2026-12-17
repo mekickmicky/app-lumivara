@@ -3417,6 +3417,12 @@ ipcMain.handle('app:check-update', async (event) => {
       windowRef?.setProgressBar(-1);
     }
     await flushAccountSessions();
+    // Release game leases now so before-quit does not hold the app open while the installer replaces its files.
+    await Promise.allSettled([
+      ...[...pkAccessReleases.keys()].map((accountId) => releasePkAccess(accountId)),
+      ...[...worldBossAccessLeases.entries()].map(async ([accountId, lease]) => { worldBossAccessLeases.delete(accountId); await lease.release(); }),
+    ]);
+    waitingForPkLeasesBeforeQuit = true;
     setImmediate(() => autoUpdater.quitAndInstall(true, true));
     return { status: 'installing', latest };
   } catch (error) {
