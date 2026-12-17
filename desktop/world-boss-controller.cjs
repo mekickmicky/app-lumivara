@@ -244,6 +244,8 @@ function createWorldBossController({ request, report = () => {}, log = () => {},
   // Dead in the boss room: press revive, and again every REVIVE_RETRY_MS while still dead (the bridge rotates
   // the press method per attempt). A failed press is not an error: the next tick simply tries again.
   let bossHpSince = 0;
+  // Walk to center only after entering, after a revive, or when our % stalls (stops the y≈40 back-and-forth with Auto).
+  let needCenter = true;
   let bossHpLast = -Infinity; // last seen contribution %
   const checkStates = new Map();
   // Log a loop check only when its result changes.
@@ -274,7 +276,7 @@ function createWorldBossController({ request, report = () => {}, log = () => {},
     if (result?.success) {
       if (attempt > 0) stepOnce('', 'info', `ฟื้นในห้องบอสสำเร็จ (ครั้งที่ ${reviveAttempts})`);
       stepOnce('', 'info', 'ข้อ 2: ฟื้นแล้ว · ลูปจะเช็กตำแหน่ง (ข้อ 4) และ Auto (ข้อ 5) ต่อเอง');
-      checkStates.delete('position'); checkStates.delete('auto'); bossHpSince = 0;
+      checkStates.delete('position'); checkStates.delete('auto'); bossHpSince = 0; needCenter = true;
       publish('REVIVING', result.reason || 'world-boss-revived');
       return;
     }
@@ -463,13 +465,13 @@ function createWorldBossController({ request, report = () => {}, log = () => {},
         publish('CONFIGURING');
         try { await configureInRoom(transaction); } catch (failure) { log(`configure in room failed: ${failure?.message || failure}`); }
         if (!live(token)) return;
-        checkStates.clear(); bossHpSince = 0;
+        checkStates.clear(); bossHpSince = 0; needCenter = true;
         check('job', true, '', 'ข้อ 3: ตั้งอาชีพ/ระยะในห้องบอสแล้ว');
         return; // next tick reads a fresh state
       }
       // In-room loop (user plan 2026-12-17): one ordered check per tick, act on the first one that fails.
       // 4. Position: y > 40 means not at the boss yet. Auto off first (Auto pulls the character away), then click the center.
-      if (Number.isFinite(state.y) && state.y > CENTER_MAX_Y) {
+      if (needCenter && Number.isFinite(state.y) && state.y > CENTER_MAX_Y) {
         check('position', false, `ข้อ 4: y=${state.y} เกิน ${CENTER_MAX_Y} · ปิด Auto แล้วกดกลางจอ`);
         if (state.autoOn === true) { await call('worldBossAutoOff', {}, token).catch(() => null); if (!live(token)) return; }
         await walkCenter(token, 'ข้อ 4');
@@ -477,6 +479,7 @@ function createWorldBossController({ request, report = () => {}, log = () => {},
         publish('FIGHTING', `walking-to-center y=${state.y}`);
         return;
       }
+      if (needCenter && Number.isFinite(state.y)) needCenter = false;
       check('position', true, '', `ข้อ 4: ตำแหน่งผ่าน (y=${state.y ?? '?'})`);
       // 5. Auto on (unless the player turned it off with F).
       if (autoWanted() && state.autoOn !== true) {
@@ -500,6 +503,7 @@ function createWorldBossController({ request, report = () => {}, log = () => {},
           await call('worldBossEnsureAuto', {}, token).catch(() => null);
           if (!live(token)) return;
           bossHpSince = now(); bossHpLast = state.contributionPercent;
+          if (Number.isFinite(state.y) && state.y > CENTER_MAX_Y) needCenter = true;
           publish('FIGHTING', 'contribution-stalled');
           return;
         }
@@ -507,7 +511,7 @@ function createWorldBossController({ request, report = () => {}, log = () => {},
       // The combat and navigation actions may take time; only start/continue the timer
       // from a fresh, fully readable state after they finish.
       const fresh = await call('worldBossState', {}, token);
-      if (!fresh?.success || fresh.sceneReady !== true || fresh.room !== true) {
+      if (!fresh?.success || fresh.room !== true) {
         qualifyingSince = 0;
         qualifyingLastReadAt = 0;
         publish('FIGHTING', 'world-boss-state-unavailable');
@@ -579,7 +583,10 @@ function createWorldBossController({ request, report = () => {}, log = () => {},
       } else publish('WAITING_FOR_BREACH', 'world-boss-entry-pending');
       qualifyingSince = 0;
       return;
-    } else if (transaction.enteredRoom && state.sceneReady === true) {
+    } else if (transaction.enteredRoom && (state.sceneReady === true || (state.uiMap && !/breach/i.test(state.uiMap)))) {
+      // Bug 2026-12-17 09:00: after the boss the game moved everyone out, the hidden canvas made the scene unreadable,
+      // and the bot waited 90s. The on-screen map name is enough to know we are out of the room.
+      stepOnce('out-of-room', 'info', `ออกจากห้องบอสแล้ว (ui=${String(state.uiMap).split('|')[0].slice(0, 40)}) · เริ่มคืนอาชีพ/ระยะ และกลับจุดฟาร์ม`);
       transaction.stage = 'RETURNING';
       await restoreTransaction(token);
       return;

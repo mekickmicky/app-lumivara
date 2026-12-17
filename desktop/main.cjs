@@ -1469,7 +1469,12 @@ async function worldBossClickScreenCenter(view, isCurrent, profile) {
   try {
     await new Promise((resolve) => setTimeout(resolve, 300));
     // Auto is the in-room loop's next check (step 5), not part of walking.
-    const clicked = await worldBossClickScreenCenterNow(view, isCurrent);
+    // Mark these clicks as automation: a real mouseDown on a game view closes the feature drawer (bug 2026-12-17:
+    // the center-click burst kept closing the drawer, so no panel could be opened during the boss).
+    automationMouseDispatches.add(view.webContents);
+    let clicked;
+    try { clicked = await worldBossClickScreenCenterNow(view, isCurrent); }
+    finally { automationMouseDispatches.delete(view.webContents); }
     return clicked;
   } finally { syncBackgroundCanvases(); }
 }
@@ -1796,6 +1801,7 @@ function ensureWorldBossController(profile) {
       } finally { worldBossPreparations.delete(profile.id); }
     },
     restore: async (transaction) => {
+      if (transaction?.enteredRoom === true) void Promise.resolve(ensureFarmEffectsController(profile).setBackgrounded(false)).catch(() => {});
       if (!transaction?.originPoint) return { success: false, pending: false, reason: 'world-boss-origin-unavailable' };
       const view = gameViews.get(profile.id);
       const origin = transaction.originPoint;
@@ -1838,16 +1844,8 @@ function ensureWorldBossController(profile) {
         const access = await ensureWorldBossAccess(profile, 'world-boss-return');
         if (!access.success && !overdue) return pendingReturn(access.reason || 'game-access-failed');
       }
-      // Stale transaction from an earlier run: no walking, no channel change (see ensureWorldBossController).
-      const noWalk = overdue || transaction.skipWalk === true;
-      if (transaction.returnPrepared !== true && !noWalk && gameOk) {
-        const prepared = await evaluateBridgeRequest(view.webContents.debugger, { requestId: randomUUID(), action: 'worldBossPrepareReturn' }, 5000).catch((error) => ({ success: false, reason: error.message }));
-        if (!prepared?.success) return pendingReturn(prepared?.reason || 'world-boss-return-not-ready');
-        transaction.returnPrepared = true;
-        const config = profile.automation?.worldBossConfig || {};
-        profile.automation = { ...(profile.automation || {}), worldBossConfig: { ...config, transaction } };
-        await saveProfiles();
-      }
+      // Bug 2026-12-17 09:00: job/range were only put back after reaching the farm spot, and the walk never started
+      // (scene unreadable), so characters farmed in the PK map with the boss job and no range and died. Do them first.
       // User (2026-12-17): getting the old job back matters most. Restore it first, every return round, before walking.
       if (transaction.classRestored !== true && transaction.roomConfigured === true) {
         const configured = profile.automation?.worldBossConfig?.returnClassId || '';
@@ -1865,6 +1863,20 @@ function ensureWorldBossController(profile) {
           transaction.classRestored = true;
         }
         if (returnClassId) startWorldBossJobWatch(profile, returnClassId);
+      }
+      // Put the range back only if it was changed in the boss room (user rule: restore only what was changed).
+      const range = transaction.rangeChanged !== true || !gameOk || (overdue && worldBossOff) ? { success: true } : await evaluateBridgeRequest(view.webContents.debugger, { requestId: randomUUID(), action: 'worldBossSetRange', rangeEnabled: transaction.rangeEnabled === true, rangeRadius: normalizeRangeRadius(transaction.rangeRadius) }, 7000).catch(() => null);
+      if (!range?.success) { blocked = pendingReturn(range?.reason || 'farm-range-restore-unconfirmed'); if (blocked) return blocked; }
+      if (range?.success) transaction.rangeChanged = false;
+      // Stale transaction from an earlier run: no walking, no channel change (see ensureWorldBossController).
+      const noWalk = overdue || transaction.skipWalk === true;
+      if (transaction.returnPrepared !== true && !noWalk && gameOk) {
+        const prepared = await evaluateBridgeRequest(view.webContents.debugger, { requestId: randomUUID(), action: 'worldBossPrepareReturn' }, 5000).catch((error) => ({ success: false, reason: error.message }));
+        if (!prepared?.success) return pendingReturn(prepared?.reason || 'world-boss-return-not-ready');
+        transaction.returnPrepared = true;
+        const config = profile.automation?.worldBossConfig || {};
+        profile.automation = { ...(profile.automation || {}), worldBossConfig: { ...config, transaction } };
+        await saveProfiles();
       }
       const nearOrigin = (state) => [state.mapKey, state.uiMapKey, state.sceneMapKey, state.uiMapName].some((value) => sameWorldBossMap(value, origin))
         && Math.abs(Number(state.x) - Number(origin.x)) <= 2 && Math.abs(Number(state.y) - Number(origin.y)) <= 2;
@@ -1886,9 +1898,6 @@ function ensureWorldBossController(profile) {
         if (!finalReadback?.success || finalReadback.state.lifeState !== 'alive' || !nearOrigin(finalReadback.state)) return pendingReturn('return-location-unconfirmed');
       }
       const farmConfig = transaction.farmConfig || {};
-      // Put the range back only if it was changed in the boss room (user rule: restore only what was changed).
-      const range = transaction.rangeChanged !== true || !gameOk || (overdue && worldBossOff) ? { success: true } : await evaluateBridgeRequest(view.webContents.debugger, { requestId: randomUUID(), action: 'worldBossSetRange', rangeEnabled: transaction.rangeEnabled === true, rangeRadius: normalizeRangeRadius(transaction.rangeRadius) }, 7000).catch(() => null);
-      if (!range?.success) { blocked = pendingReturn(range?.reason || 'farm-range-restore-unconfirmed'); if (blocked) return blocked; }
       const accessLease = worldBossAccessLeases.get(profile.id);
       if (accessLease) {
         const released = await accessLease.release().catch(() => ({ success: false }));
@@ -1906,6 +1915,7 @@ function ensureWorldBossController(profile) {
       worldBossLog(profile, `returned to ${transaction.returnPresetName || origin.mapKey} ${origin.x},${origin.y}`);
       if (transaction.previousFarmEnabled) ensureAutoFarmController(profile).start(transaction.farmPoint || profile.automation?.farmPoint || origin, farmConfig);
       ensureAutoControlController(profile).setReady(true);
+      syncBackgroundCanvases(); // canvas was shown for the walk back; normal hide rules again
       return { success: true, arrived: true };
     },
     report: (status) => {
