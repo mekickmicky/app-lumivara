@@ -28,6 +28,7 @@
     "artifactName": "${productName}-${version}-win.${ext}",
     "files": [
       "desktop/*.cjs",
+      "desktop/*.json",
       "desktop/dist/**/*",
       "src/domain/map-catalog.mjs",
       "package.json"
