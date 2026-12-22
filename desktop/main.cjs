@@ -14,6 +14,7 @@ const { writeSnapshot, readAllSnapshots } = require('./inventory-store.cjs');
 const { updateHistory, loadHistory } = require('./market-history.cjs');
 const marketSearch = require('./market-search.cjs');
 const { estimatePrice } = require('./price-estimator.cjs');
+const itemTriage = require('./item-triage.cjs');
 const { gearReadScript, normalizeWornGear } = require('./gear-reader.cjs');
 const {
   accountTabDataScript,
@@ -213,6 +214,34 @@ const dashboardFarmAccessLeases = new Map();
 const dashboardFarmOneShot = new Set();
 // Farm mode that was on when the game page reloaded; it is switched back on once the page is ready again.
 const farmResumeAfterReload = new Set();
+// Stuck-dead watchdog (2026-12-17): characters lay dead for hours when town revive never went through.
+// Dead for 3 min with farm on -> reload the game page once (farm restarts by itself) and tell Telegram.
+const FARM_DEAD_PHASES = new Set(['WAITING_DEAD', 'DEATH_DETECTED', 'WAITING_FOR_TOWN_REVIVE', 'WAITING_FOR_REVIVE_READBACK', 'RETURNING_TO_TOWN', 'RECOVERING']);
+const FARM_STUCK_DEAD_MS = 3 * 60_000;
+const farmDeadSince = new Map();
+const farmStuckReloadAt = new Map();
+function watchFarmStuckDead(profile, status) {
+  if (!status.enabled || !FARM_DEAD_PHASES.has(status.phase)) { farmDeadSince.delete(profile.id); return; }
+  if (!farmDeadSince.has(profile.id)) { farmDeadSince.set(profile.id, Date.now()); return; }
+  if (Date.now() - farmDeadSince.get(profile.id) < FARM_STUCK_DEAD_MS) return;
+  farmDeadSince.set(profile.id, Date.now());
+  const name = profile.automation?.characterName || profile.name || profile.id;
+  const lastReload = farmStuckReloadAt.get(profile.id) || 0;
+  if (Date.now() - lastReload < 15 * 60_000) {
+    recordEvent(profile, 'error', 'ตายค้างเกิน 3 นาทีอีกครั้งหลังรีเฟรช · รอให้กดเกิดเอง');
+    void sendTelegramMessage(`⚠️ ${name} ตายค้างเกิน 3 นาที (รีเฟรชไปแล้วไม่หาย) · ${status.phase} ${status.error || ''}`).catch(() => {});
+    return;
+  }
+  farmStuckReloadAt.set(profile.id, Date.now());
+  recordEvent(profile, 'warning', `ตายค้างเกิน 3 นาที (${status.phase} ${status.error || ''}) · รีเฟรชหน้าเกม 1 ครั้ง`);
+  autoDebugLog(profile, 'farm', `stuck dead ${status.phase} ${status.error || ''} -> reload page`);
+  void sendTelegramMessage(`⚠️ ${name} ตายค้างเกิน 3 นาที · รีเฟรชหน้าเกมแล้ว · ${status.phase} ${status.error || ''}`).catch(() => {});
+  const view = gameViews.get(profile.id);
+  if (view && !view.webContents.isDestroyed()) {
+    if (!dashboardFarmOneShot.has(profile.id)) farmResumeAfterReload.add(profile.id);
+    view.webContents.reload();
+  }
+}
 // PK vs farm walk-back (user plan 2026-12-16): deaths by a player while farming, per account, for the death-loop guard.
 const PK_FARM_LOOP_WINDOW_MS = 10 * 60_000;
 const pkFarmDeaths = new Map(); // accountId -> [{ killerKey, killer, at, channel, channelType }]
@@ -476,7 +505,7 @@ async function runPkSafeReturnLoop(profile, runtime, txn, generation) {
     txn.waitResolve = resolve;
     txn.waitTimer = setTimeout(() => { txn.waitTimer = null; txn.waitResolve = null; resolve(); }, ms);
   });
-  const watchedPresent = (state) => (state?.foes || []).some((foe) =>
+  const watchedPresent = (state) => pkLeaderTargeted(profile, state) || (state?.foes || []).some((foe) =>
     pkLedger.some((row) => row.watched && row.key === String(foe.name || '').toLocaleLowerCase()));
   const safeState = (state) => {
     return pkClassReadback(state, txn.safeKey);
@@ -676,6 +705,12 @@ function pkFastScan() {
   }
 }
 
+// "ตรวจดู leader" (user 2026-12-19): a selected MONSTER whose name contains "leader" counts like a watched player,
+// so the PK switch moves to the threat class and back to the safe class 30 s after it is gone.
+function pkLeaderTargeted(profile, pkStateValue) {
+  const target = pkStateValue?.targetFrame;
+  return profile?.automation?.pkWatch?.watchLeader === true && target?.monster === true && /leader/i.test(String(target.name || ''));
+}
 async function processPkWatch(profile, data) {
   if (worldBossTransactions.has(profile.id) || worldBossPreparations.has(profile.id)) return;
   const character = data.characterName || '';
@@ -723,7 +758,19 @@ async function processPkWatch(profile, data) {
     runtime.error = runtime.blockedReason; pkRuntime.set(profile.id, runtime); return;
   }
   const foes = data.nearbyFoes || [];
-  const watchedPresent = foes.some((foe) => pkLedger.some((row) => row.watched && row.key === foe.name.toLocaleLowerCase()));
+  const foeWatched = foes.some((foe) => pkLedger.some((row) => row.watched && row.key === foe.name.toLocaleLowerCase()));
+  // The target frame is not in the dashboard sample, so read it from the page when leader watching is on.
+  let leaderPresent = false;
+  if (state.watchLeader === true && !foeWatched) {
+    const leaderRead = await evaluateBridgeRequest(view.webContents.debugger, { requestId: randomUUID(), action: 'pkState' }, 5000).catch((error) => ({ success: false, reason: error.message }));
+    if (!leaderRead?.success) autoDebugLog(profile, 'pk-leader', `target read failed: ${leaderRead?.reason || 'unknown'}`);
+    leaderPresent = pkLeaderTargeted(profile, leaderRead?.state);
+    if (leaderPresent !== (runtime.leaderLogged === true)) {
+      runtime.leaderLogged = leaderPresent;
+      recordEvent(profile, 'info', leaderPresent ? `PK: เลือกเป้าเป็น leader (${leaderRead.state.targetFrame.name}) · สลับเป็นอาชีพเตือน` : 'PK: เป้าไม่ใช่ leader แล้ว');
+    }
+  }
+  const watchedPresent = foeWatched || leaderPresent;
   const now = Date.now();
   const sampleTime = Date.parse(data.sampledAt) || now;
   const previousTarget = runtime.target;
@@ -812,7 +859,7 @@ async function processPkWatch(profile, data) {
     if (!read.success) { runtime.blockedReason = read.reason || 'pk-state-read-failed'; runtime.error = runtime.blockedReason; return; }
     if (pkRuntime.get(profile.id) !== runtime || generation !== (pageGenerations.get(profile.id) || 0)) return;
     const getClassTarget = (state) => pkClassReadback(state, runtime.target);
-    const bridgeHasWatchedFoe = (state) => (state.foes || []).some((foe) =>
+    const bridgeHasWatchedFoe = (state) => pkLeaderTargeted(profile, state) || (state.foes || []).some((foe) =>
       pkLedger.some((row) => row.watched && row.key === String(foe.name || '').toLocaleLowerCase()));
     let classTarget = getClassTarget(read.state);
     {
@@ -1017,7 +1064,8 @@ function rememberRecentFoes(accountId, data) {
   if (data.region) {
     lastKnownRegion.set(accountId, data.region);
     const profile = profiles.find((item) => item.id === accountId);
-    if (profile && profile.lastRegion !== data.region) { profile.lastRegion = data.region; void saveProfiles().catch(() => {}); }
+    // lastServer replaces the old lastRegion field, which could only ever hold SEA (old region regex).
+    if (profile && (profile.lastServer !== data.region || 'lastRegion' in profile)) { profile.lastServer = data.region; delete profile.lastRegion; void saveProfiles().catch(() => {}); }
   }
 }
 function recentFoeSummary(accountId) {
@@ -1092,12 +1140,13 @@ async function processTelegramTransitions(profile, data) {
     const detail = deathPk ? `\nประเภท: ถูกผู้เล่นฆ่า (PK)${deathPkLog ? `\nบันทึก PK: ${deathPkLog}` : ''}` : '';
     const suspects = recentFoeSummary(profile.id);
     // Nearby players stay in the ☷ log only (not in the Telegram message).
-    if (!region && !lastKnownRegion.get(profile.id) && !profile.lastRegion) recordEvent(profile, 'info', `ตาย: อ่านเซิร์ฟเวอร์ไม่ได้ · socket: ${data.socketHost || '-'}`);
+    if (!region && !lastKnownRegion.get(profile.id) && !profile.lastServer) recordEvent(profile, 'info', `ตาย: อ่านเซิร์ฟเวอร์ไม่ได้ · socket: ${data.socketHost || '-'}`);
     if (cause === 'ไม่ทราบ') recordEvent(profile, 'warning', `ตาย: อ่านสาเหตุไม่ได้ (Save Mode ${data.screenSaver === true ? 'เปิด' : 'ปิด'})${suspects ? ` · ใกล้ตัว: ${suspects}` : ''}`);
-    const channel = Number.isSafeInteger(channelNumber) && channelNumber > 0 ? `CH ${channelNumber} (${channelType === 'pk' ? 'PK' : 'ปกติ'})` : 'CH ไม่ทราบ';
-    const rememberedRegion = lastKnownRegion.get(profile.id) || profile.lastRegion || '';
-    region = region || (rememberedRegion ? `${rememberedRegion} (ค่าล่าสุดที่อ่านได้)` : 'ไม่ทราบ');
-    void sendTelegramMessage(`💀 ตัวละคร ${character} ตาย\nสาเหตุ: ${cause}${detail}\nช่อง: ${channel}\nเซิร์ฟเวอร์: ${region}`);
+    // One line, e.g. "SEA CH8 (PK)" / "EUR CH3". "?" after the server = last value read, not read at death.
+    const channel = Number.isSafeInteger(channelNumber) && channelNumber > 0 ? `CH${channelNumber}${channelType === 'pk' ? ' (PK)' : ''}` : 'CH?';
+    const rememberedRegion = lastKnownRegion.get(profile.id) || profile.lastServer || '';
+    region = region || (rememberedRegion ? `${rememberedRegion}?` : '?');
+    void sendTelegramMessage(`💀 ${character}\nสาเหตุ: ${cause}${detail}\n${region} ${channel}`);
     }
   }
   if (telegramSettings.inventoryFull && data.storageVisible && data.storageFull && !state.storageFull) {
@@ -1402,13 +1451,15 @@ async function readWorldBossClass(view) {
 
 // Switch class with the same packet PK uses, then confirm it from the game. Best effort: up to 3 sends.
 async function switchWorldBossClass(profile, view, classId, label) {
+  // Checklist key in the World Boss drawer: set on entering, restored before leaving.
+  const stepKey = label === 'ในห้องบอส' ? 'job-set' : label === 'ก่อนออกจากห้องบอส' ? 'job-restored' : 'job';
   if (!classId || !WORLD_BOSS_CLASS_IDS.has(classId)) return { success: true, skipped: true };
   for (let attempt = 1; attempt <= 3; attempt += 1) {
     let current;
     try { current = await readWorldBossClass(view); } catch (error) { current = { success: false, reason: error.message }; }
     if (current.success && current.classId === classId) {
       worldBossLog(profile, `${label}: อาชีพ ${classId} ยืนยันแล้ว`);
-      worldBossStep(profile, 'info', `${label}: เปลี่ยนอาชีพเป็น ${classId} แล้ว (ยืนยันจากเกม)`);
+      worldBossStep(profile, 'info', `${label}: เปลี่ยนอาชีพเป็น ${classId} แล้ว (ยืนยันจากเกม)`, stepKey);
       return { success: true };
     }
     if (current.success && current.state?.lifeState === 'dead') {
@@ -1424,15 +1475,15 @@ async function switchWorldBossClass(profile, view, classId, label) {
     const final = await readWorldBossClass(view);
     if (final.success && final.classId === classId) {
       worldBossLog(profile, `${label}: อาชีพ ${classId} ยืนยันแล้ว`);
-      worldBossStep(profile, 'info', `${label}: เปลี่ยนอาชีพเป็น ${classId} แล้ว (ยืนยันจากเกม)`);
+      worldBossStep(profile, 'info', `${label}: เปลี่ยนอาชีพเป็น ${classId} แล้ว (ยืนยันจากเกม)`, stepKey);
       return { success: true };
     }
     if (final.success && !final.classId) {
-      worldBossStep(profile, 'warning', `${label}: ส่งคำสั่งเปลี่ยนเป็น ${classId} แล้ว แต่อ่านอาชีพยืนยันไม่ได้ (ไม่แน่ใจ)`);
+      worldBossStep(profile, 'warning', `${label}: ส่งคำสั่งเปลี่ยนเป็น ${classId} แล้ว แต่อ่านอาชีพยืนยันไม่ได้ (ไม่แน่ใจ)`, stepKey);
       return { success: false, reason: 'world-boss-class-unverified' };
     }
   } catch {}
-  worldBossStep(profile, 'error', `${label}: เปลี่ยนอาชีพเป็น ${classId} ไม่สำเร็จหลังลอง 3 ครั้ง`);
+  worldBossStep(profile, 'error', `${label}: เปลี่ยนอาชีพเป็น ${classId} ไม่สำเร็จหลังลอง 3 ครั้ง`, stepKey);
   worldBossLog(profile, `${label}: เปลี่ยนอาชีพ ${classId} ไม่สำเร็จหลังลอง 3 ครั้ง · ทำขั้นต่อไปเลย`);
   recordEvent(profile, 'warning', `World Boss: ${label} เปลี่ยนอาชีพ ${classId} ไม่สำเร็จ`);
   return { success: false, reason: 'world-boss-class-unconfirmed' };
@@ -1547,10 +1598,10 @@ async function loadWorldBossSteps() {
     for (const [accountId, rows] of Object.entries(parsed || {})) if (Array.isArray(rows)) worldBossSteps.set(accountId, [...rows, ...(worldBossSteps.get(accountId) || [])].slice(-WORLD_BOSS_STEP_LIMIT));
   } catch {}
 }
-function worldBossStep(profile, level, message) {
+function worldBossStep(profile, level, message, key = '') {
   if (!profile) return;
   const rows = worldBossSteps.get(profile.id) || [];
-  rows.push({ at: new Date().toISOString(), level: ['info', 'warning', 'error'].includes(level) ? level : 'info', message: String(message) });
+  rows.push({ at: new Date().toISOString(), level: ['info', 'warning', 'error'].includes(level) ? level : 'info', message: String(message), ...(key ? { key: String(key) } : {}) });
   worldBossSteps.set(profile.id, rows.slice(-WORLD_BOSS_STEP_LIMIT));
   worldBossLog(profile, `STEP ${level}: ${message}`);
   if (worldBossStepsSaveTimer) clearTimeout(worldBossStepsSaveTimer);
@@ -1647,7 +1698,7 @@ function ensureWorldBossController(profile) {
       await new Promise((resolve) => setTimeout(resolve, 600));
       return { success: true, acquired: true };
     },
-    step: (level, message) => worldBossStep(profile, level, message),
+    step: (level, message, key) => worldBossStep(profile, level, message, key),
     // Last method that got into the room goes first; then the others by success count.
     entryOrder: () => worldBossEntryOrder(profile),
     recordEntry: (method, ok, reason) => {
@@ -1873,6 +1924,7 @@ function ensureWorldBossController(profile) {
       if (transaction.returnPrepared !== true && !noWalk && gameOk) {
         const prepared = await evaluateBridgeRequest(view.webContents.debugger, { requestId: randomUUID(), action: 'worldBossPrepareReturn' }, 5000).catch((error) => ({ success: false, reason: error.message }));
         if (!prepared?.success) return pendingReturn(prepared?.reason || 'world-boss-return-not-ready');
+        autoDebugLog(profile, 'world-boss-return', `prepared: ${prepared.reason || 'ok'}`);
         transaction.returnPrepared = true;
         const config = profile.automation?.worldBossConfig || {};
         profile.automation = { ...(profile.automation || {}), worldBossConfig: { ...config, transaction } };
@@ -1912,11 +1964,11 @@ function ensureWorldBossController(profile) {
         // Keep the farm point in step with the preset the character came back to.
         try { profile.automation = applyFarmPreset(profile.automation || {}, sharedFarmPresets, transaction.returnPresetId); await saveProfiles(); } catch {}
       }
-      worldBossLog(profile, `returned to ${transaction.returnPresetName || origin.mapKey} ${origin.x},${origin.y}`);
+      worldBossLog(profile, overdue ? `return gave up before reaching ${transaction.returnPresetName || origin.mapKey} ${origin.x},${origin.y}` : `returned to ${transaction.returnPresetName || origin.mapKey} ${origin.x},${origin.y}`);
       if (transaction.previousFarmEnabled) ensureAutoFarmController(profile).start(transaction.farmPoint || profile.automation?.farmPoint || origin, farmConfig);
       ensureAutoControlController(profile).setReady(true);
       syncBackgroundCanvases(); // canvas was shown for the walk back; normal hide rules again
-      return { success: true, arrived: true };
+      return { success: true, arrived: true, gaveUp: overdue === true && !worldBossOff };
     },
     report: (status) => {
       const prior = profile.automation?.worldBossConfig || {};
@@ -2028,6 +2080,19 @@ function ensureAutoFarmController(profile) {
   if (autoFarmControllers.has(profile.id)) return autoFarmControllers.get(profile.id);
   const controller = createAutoFarmController({
     chooseChannel: async (current) => chooseFarmChannel(profile, current),
+    onWalkAuto: async (on) => {
+      // On the farm map: let Auto fight while walking to the spot; crossing maps: hold it off again.
+      if (on) farmTravelAutoSuppressed.delete(profile.id); else farmTravelAutoSuppressed.add(profile.id);
+      // Walking on the farm map: the game drops Auto when the walk command lands; re-forcing it would stop the walk.
+      // Hold re-enabling until the walk ends (onTraveling(false) releases it and switches Auto back on).
+      autoControlControllers.get(profile.id)?.setHeld(on);
+      autoControlControllers.get(profile.id)?.setDesired(effectiveGameAuto(profile));
+      autoDebugLog(profile, 'farm', `walk Auto ${on ? 'on (farm map), auto re-enable held while walking' : 'held off'}`);
+      const view = gameViews.get(profile.id);
+      if (gameAutoDesired(profile) && !worldBossTransactions.has(profile.id) && view && !view.webContents.isDestroyed() && view.webContents.debugger.isAttached()) {
+        await evaluateBridgeRequest(view.webContents.debugger, { requestId: randomUUID(), action: 'farmSetAuto' }, 5000).catch(() => {});
+      }
+    },
     onTraveling: async (traveling) => {
       if (traveling && !farmTravelAccessLeases.has(profile.id)) {
         const access = await acquireDashboardGameAccess(profile, `farm-travel:${randomUUID()}`);
@@ -2042,7 +2107,13 @@ function ensureAutoFarmController(profile) {
         if (gameAutoDesired(profile) && !worldBossTransactions.has(profile.id) && view && !view.webContents.isDestroyed() && view.webContents.debugger.isAttached()) {
           await evaluateBridgeRequest(view.webContents.debugger, { requestId: randomUUID(), action: 'farmSetAuto' }, 5000).catch(() => {});
         }
-      } else if (!traveling && farmTravelAutoSuppressed.has(profile.id)) {
+      }
+      if (!traveling && autoControlControllers.get(profile.id)?.snapshot()?.held) {
+        // Walk ended: release the hold; setHeld reconciles at once, so Auto comes back on now.
+        autoControlControllers.get(profile.id).setHeld(false);
+        autoDebugLog(profile, 'farm', 'walk ended, auto re-enable hold released');
+      }
+      if (!traveling && farmTravelAutoSuppressed.has(profile.id)) {
         farmTravelAutoSuppressed.delete(profile.id);
         autoControlControllers.get(profile.id)?.setDesired(effectiveGameAuto(profile));
         // Arrived (or stopped): switch Auto back on right away instead of waiting for the Auto-sync loop,
@@ -2091,6 +2162,7 @@ function ensureAutoFarmController(profile) {
           }
         });
       }
+      watchFarmStuckDead(profile, status);
       if (dashboardFarmOneShot.has(profile.id)) {
         if (status.phase === 'AT_FARM') {
           dashboardFarmOneShot.delete(profile.id);
@@ -3490,6 +3562,11 @@ ipcMain.handle('inventory:read-gear', async (event, accountId) => {
     const characterName = String(raw.characterName || profile.characterName || '').trim().slice(0, 48);
     if (!characterName) return { success: false, reason: 'character-name-unavailable' };
     const worn = (Array.isArray(raw.items) ? raw.items : []).map(normalizeWornGear).filter(Boolean);
+    if (!worn.length) {
+      // An empty read means the bag grid's gear-slot selector found nothing; keep the last good read instead of wiping it.
+      console.warn(`[inventory:read-gear] ${characterName}: bag opened but 0 gear slots matched 'button.bag-slot.gear-slot' (raw items: ${Array.isArray(raw.items) ? raw.items.length : 'none'}); check gear-reader.cjs selectors`);
+      return { success: false, reason: 'no-gear-found' };
+    }
     const dir = path.join(app.getPath('userData'), 'inventory');
     const existing = (await readAllSnapshots(dir)).find((item) => item.characterName.toLowerCase() === characterName.toLowerCase());
     const snapshot = existing || { version: 1, characterName, classId: profile.className || '', level: 0, syncedAt: 0, gearHidden: false, gear: [] };
@@ -3552,6 +3629,32 @@ ipcMain.handle('market:sell-list', async (event, options = {}) => {
     }
   }
   return { items, sales: history.sales.length, updatedAt: history.updatedAt || 0, oldestTime: history.oldestTime || 0 };
+});
+// Keep / sell / salvage / review advice for every Tier VI piece in bags and storage (reads saved snapshots only, never the game).
+ipcMain.handle('inventory:triage', async (event, options = {}) => {
+  if (event.sender !== windowRef?.webContents) return { items: [], characters: [], sales: 0 };
+  const minSell = Number.isFinite(Number(options?.minSell)) && Number(options.minSell) > 0 ? Math.round(Number(options.minSell)) : itemTriage.MIN_SELL;
+  const history = await loadHistory(marketHistoryFile());
+  const snapshots = await readAllSnapshots(path.join(app.getPath('userData'), 'inventory'));
+  const items = [];
+  const characters = [];
+  const jobsByCharacter = {};
+  for (const snapshot of snapshots) {
+    jobsByCharacter[snapshot.characterName] = snapshot.classId ? [snapshot.classId] : [];
+    const gear = snapshot.gear || [];
+    characters.push({ name: snapshot.characterName, classId: snapshot.classId, syncedAt: snapshot.syncedAt, gearHidden: snapshot.gearHidden,
+      bag: gear.filter((item) => item.source === 'bag').length, storage: gear.filter((item) => item.source === 'storage').length });
+    for (const item of gear) {
+      if (item.tier !== 6) continue; // other tiers are rare and sorted by hand
+      items.push({
+        key: `${snapshot.characterName}:${item.source}:${item.serial || item.name}`, character: snapshot.characterName, serial: item.serial, name: item.name,
+        slot: item.slot, tier: item.tier, refine: item.refine, set: item.set, source: item.source, bonuses: item.bonuses, refineGain: item.refineGain,
+        cards: item.cards, top: item.top, estimate: estimatePrice(item, history.sales),
+      });
+    }
+  }
+  return { items: itemTriage.triage(items, { profiles: marketSearch.PRESETS, jobsByCharacter, minSell }), characters, minSell,
+    sales: history.sales.length, updatedAt: history.updatedAt || 0 };
 });
 ipcMain.handle('telegram:get-settings', (event) => event.sender === windowRef?.webContents ? publicTelegramSettings() : null);
 ipcMain.handle('telegram:save-settings', async (event, raw = {}) => {
@@ -4324,7 +4427,7 @@ ipcMain.handle('pk:get-state', async (event, accountId) => {
       deadline: storedRuntime.safeReturnTxn.deadline, packetAt: storedRuntime.safeReturnTxn.packetAt,
       screenSaverBefore: storedRuntime.safeReturnTxn.screenSaverBefore } : null } : null;
   const storedSettings = profile?.automation?.pkWatch || {};
-  const settings = { enabled: storedSettings.enabled === true, threatClassId: storedSettings.threatClassId || '', safeClassId: storedSettings.safeClassId || '', useDivineScroll: storedSettings.useDivineScroll === true, useBerserk: storedSettings.useBerserk === true, legacyClassKeys: Boolean((storedSettings.threatKey || storedSettings.safeKey) && !(storedSettings.threatClassId || storedSettings.safeClassId)) };
+  const settings = { enabled: storedSettings.enabled === true, threatClassId: storedSettings.threatClassId || '', safeClassId: storedSettings.safeClassId || '', useDivineScroll: storedSettings.useDivineScroll === true, useBerserk: storedSettings.useBerserk === true, watchLeader: storedSettings.watchLeader === true, legacyClassKeys: Boolean((storedSettings.threatKey || storedSettings.safeKey) && !(storedSettings.threatClassId || storedSettings.safeClassId)) };
   const jobs = livePkState?.jobMenuPresent ? livePkState.jobs : cachedPkJobs(accountId, livePkState?.characterName);
   return { settings, jobs, jobCatalogAvailable: jobs.length > 0, slots,
     diagnostics: sample ? { screenSaver: liveScreenSaver ?? sample.screenSaver, screenSaverObservedAt: liveScreenSaver === null ? sample.sampledAt : classReadAt,
@@ -4369,7 +4472,7 @@ ipcMain.handle('pk:save-settings', async (event, accountId, raw = {}) => {
   const jobs = liveState?.jobMenuPresent ? liveState.jobs : cachedPkJobs(accountId, liveState?.characterName);
   if (hasClasses && !jobs.length) return { success: false, reason: 'pk-job-list-unavailable' };
   if (hasClasses && (!jobs.some((job) => job.classId === threatClassId) || !jobs.some((job) => job.classId === safeClassId))) return { success: false, reason: 'pk-class-unavailable' };
-  profile.automation = { ...(profile.automation || {}), pkWatch: { enabled: raw.enabled === true, threatClassId, safeClassId, useDivineScroll: existing.useDivineScroll === true, useBerserk: existing.useBerserk === true } };
+  profile.automation = { ...(profile.automation || {}), pkWatch: { enabled: raw.enabled === true, threatClassId, safeClassId, useDivineScroll: existing.useDivineScroll === true, useBerserk: existing.useBerserk === true, watchLeader: existing.watchLeader === true } };
   await releasePkAccess(accountId); pkRuntime.delete(accountId); await saveProfiles(); return { success: true };
 });
 // Boss-only log for the drawer's World Boss page: last 150 lines of world-boss.log for this account.
@@ -4459,7 +4562,7 @@ ipcMain.handle('world-boss:save-jobs', async (event, accountId, raw = {}) => {
 ipcMain.handle('pk:save-buff-items', async (event, accountId, raw = {}) => {
   assertDrawerAccountRequest(event, accountId); const profile = profiles.find((item) => item.id === accountId); if (!profile) return { success: false };
   const existing = profile.automation?.pkWatch || {};
-  profile.automation = { ...(profile.automation || {}), pkWatch: { ...existing, useDivineScroll: raw.useDivineScroll === true, useBerserk: raw.useBerserk === true } };
+  profile.automation = { ...(profile.automation || {}), pkWatch: { ...existing, useDivineScroll: raw.useDivineScroll === true, useBerserk: raw.useBerserk === true, ...(typeof raw.watchLeader === 'boolean' ? { watchLeader: raw.watchLeader } : {}) } };
   await saveProfiles(); return { success: true };
 });
 ipcMain.handle('pk:add', async (event, raw = '') => {
@@ -5006,6 +5109,7 @@ function junkDebug(profile, data, counted) {
   const lines = [];
   const stamp = new Date().toISOString();
   for (const row of data.bagTrace || []) lines.push(`${stamp} [${profile.characterName}] packet ${JSON.stringify(row)}`);
+  if ((data.killTimes || []).length) lines.push(`${stamp} [${profile.characterName}] kills +${data.killTimes.length}`);
   for (const gain of data.bagGains || []) lines.push(`${stamp} [${profile.characterName}] gain ${gain.id} +${gain.n} (${gain.before} -> ${gain.after}, via ${gain.via}) at ${new Date(gain.at).toISOString()} map=${data.location?.mapKey || '-'} counted=${counted && counted[gain.id] ? 'yes' : 'no'}`);
   if (!lines.length) return;
   const dir = path.join(app.getAppPath(), 'logs');
@@ -5017,7 +5121,7 @@ function junkObserveBag(profile, data) {
   const now = Date.now();
   junkBagReadAt.set(profile.id, now);
   // Real time: the page records every increase it sees on the socket (with its own time); each dashboard poll hands them over.
-  void junkLoot.addGains({ name: profile.characterName, gains: data.bagGains || [], bag: data.bagItems, now, mapKey: data.location?.mapKey, mapName: data.location?.mapName }).then((counted) => junkDebug(profile, data, counted)).catch(() => {});
+  void junkLoot.addGains({ name: profile.characterName, gains: data.bagGains || [], kills: data.killTimes || [], bag: data.bagItems, now, mapKey: data.location?.mapKey, mapName: data.location?.mapName }).then((counted) => junkDebug(profile, data, counted)).catch(() => {});
 }
 async function junkPoll() {
   if (!junkLoot || junkPolling) return;
@@ -5047,6 +5151,14 @@ ipcMain.handle('junk:rates', async (event) => {
     rates[key] = { perMin: null, ...(rates[key] || {}), source };
   }
   return rates;
+});
+ipcMain.handle('junk:export-prices', async (event) => {
+  if (event.sender !== windowRef?.webContents || !junkLoot) return null;
+  return JSON.stringify(await junkLoot.exportPrices());
+});
+ipcMain.handle('junk:import-prices', async (event, text) => {
+  if (event.sender !== windowRef?.webContents || !junkLoot || typeof text !== 'string' || text.length > 100_000) return -1;
+  try { return await junkLoot.importPrices(JSON.parse(text)); } catch { return -1; }
 });
 ipcMain.handle('junk:set-price', async (event, id, value) => {
   if (event.sender !== windowRef?.webContents || !junkLoot) return false;

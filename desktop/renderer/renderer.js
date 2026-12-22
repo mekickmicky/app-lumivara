@@ -4,6 +4,7 @@ import { createAccountTabs, classIconFor } from './account-tabs.js';
 import { dashboardWarning } from './dashboard-warning.mjs';
 import { createInventoryView } from './inventory-view.js';
 import { createSellView } from './sell-view.js';
+import { createTriageView } from './triage-view.js';
 import { createStatsView } from './stats-view.js';
 import { createJunkView } from './junk-view.js';
 import { createMarketLogView } from './market-log-view.js';
@@ -16,7 +17,7 @@ const accountCount = document.getElementById('account-count');
 const emptyState = document.getElementById('empty-state');
 const panel = document.getElementById('account-panel');
 const panelName = document.getElementById('active-account-name');
-const panelState = document.getElementById('active-account-state');
+const gameStrip = document.getElementById('game-strip');
 const panelError = document.getElementById('panel-error');
 const viewport = document.getElementById('game-viewport');
 const dashboardPanel = document.getElementById('dashboard-panel');
@@ -196,6 +197,11 @@ function closeSell() {
   api?.setRendererOverlay(false);
   requestLayout();
 }
+const triageDialog = document.getElementById('triage-dialog');
+const triageStatus = document.getElementById('triage-status');
+const triageView = createTriageView({ api, root: triageDialog, setStatus: (message) => { triageStatus.textContent = message; } });
+async function openTriage() { triageDialog.showModal(); api.setRendererOverlay(true); await triageView.refresh(); }
+function closeTriage() { if (triageDialog.open) triageDialog.close(); api?.setRendererOverlay(false); requestLayout(); }
 
 async function syncInventory(accountId = null) {
   inventoryStatus.textContent = 'กำลังดึงข้อมูล…';
@@ -553,16 +559,8 @@ function renderPanel() {
   panel.hidden = showingDashboard || !profile;
   const dashboardNavButton = document.getElementById('show-dashboard-nav');
   dashboardNavButton.setAttribute('aria-pressed', String(showingDashboard));
-  if (profile) {
-    const state = accountState(profile.id);
-    const readiness = readinessByAccount.get(profile.id);
-    panelName.textContent = profile.characterName || profile.name;
-    const gameLabel = readiness?.game?.state === 'ready' ? 'ตรวจพบ socket เปิดและตัวละครแล้ว'
-      : readiness?.game?.state === 'unavailable' ? 'ตรวจ Game Bridge ไม่สำเร็จ'
-        : 'สถานะเกมยังไม่ยืนยัน';
-    panelState.textContent = entryStatusByAccount.get(profile.id)?.message || `${state.label} · ${gameLabel}`;
-    panelState.dataset.state = state.state;
-  }
+  if (profile) panelName.textContent = profile.characterName || profile.name;
+  renderGameStrip();
   requestLayout();
 }
 
@@ -633,6 +631,28 @@ function formatSilverShort(value) {
 // Junk loot value per minute per character (last 10 min, else the day's average) (from the junk tracker), shown on each dashboard card.
 let junkRates = {};
 let junkRatesBusy = false;
+const junkRowFor = (profile) => junkRates[String(profile?.characterName || '').toLowerCase()];
+function junkPerMinText(profile) {
+  const row = junkRowFor(profile);
+  if (!row || row.perMin === null || (row.perMin === 0 && row.unpriced)) return '—';
+  return Math.round(row.perMin).toLocaleString('en-US');
+}
+function junkTotalText(profile) {
+  const row = junkRowFor(profile);
+  if (!row || !Number.isFinite(row.value) || (row.value === 0 && row.unpriced)) return '—';
+  return formatSilverShort(row.value);
+}
+// Own kills per minute since the first kill after the last reset (socket "defeat" events credited to this character).
+function killsPerMinText(profile) {
+  const row = junkRowFor(profile);
+  return Number.isFinite(row?.killsPerMin) ? row.killsPerMin.toLocaleString('en-US') : '—';
+}
+function aspdMetric(data) {
+  const aspd = data?.statusDerived?.find((row) => row.key.toLowerCase() === 'aspd');
+  const aspdText = aspd?.value == null ? '' : String(aspd.value).trim();
+  const aspdNumber = aspdText ? Number(aspdText) : NaN;
+  return { aspd, aspdWarning: !Number.isFinite(aspdNumber) ? '' : aspdNumber === 193 ? ' good' : ' danger' };
+}
 async function refreshJunkRates() {
   if (!api?.getJunkRates || junkRatesBusy || document.hidden) return;
   junkRatesBusy = true;
@@ -757,10 +777,7 @@ function renderDashboard() {
     const metrics = document.createElement('div'); metrics.className = 'dashboard-metrics'; metrics.dataset.dashboardKey = 'metrics';
     const storageMaxValue = Number.isFinite(data?.storageMax) && data.storageMax > 0 ? data.storageMax : 600;
     const bagMaxValue = Number.isFinite(data?.bagMax) && data.bagMax > 0 ? data.bagMax : 300;
-    const aspd = data?.statusDerived?.find((row) => row.key.toLowerCase() === 'aspd');
-    const aspdText = aspd?.value == null ? '' : String(aspd.value).trim();
-    const aspdNumber = aspdText ? Number(aspdText) : NaN;
-    const aspdWarning = !Number.isFinite(aspdNumber) ? '' : aspdNumber === 193 ? ' good' : ' danger';
+    const { aspd, aspdWarning } = aspdMetric(data);
     const silverRateNumber = parseGameAmount(data?.farmMeter?.silverRate);
     const killsRateNumber = parseGameAmount(data?.farmMeter?.killsRate);
     const values = [
@@ -770,10 +787,10 @@ function renderDashboard() {
       // The game's own meter wins whenever it can be read; the junk calculation only fills the slot when it cannot.
       oldMeterReadable(data?.farmMeter?.silverRate)
         ? ['Silver/นาที', data.farmMeter.silverRate, silverRateNumber >= 4900 ? ' good' : '']
-        : ['ขยะ/นาที', (() => { const row = junkRates[String(profile.characterName || '').toLowerCase()]; if (!row || row.perMin === null || (row.perMin === 0 && row.unpriced)) return '—'; return Math.round(row.perMin).toLocaleString('en-US'); })(), ''],
+        : ['ขยะ/นาที', junkPerMinText(profile), ''],
       oldMeterReadable(data?.farmMeter?.killsRate)
         ? ['กำจัด/นาที', data.farmMeter.killsRate, killsRateNumber >= 110 ? ' good' : '']
-        : ['ขยะรวม', (() => { const row = junkRates[String(profile.characterName || '').toLowerCase()]; if (!row || !Number.isFinite(row.value) || (row.value === 0 && row.unpriced)) return '—'; return formatSilverShort(row.value); })(), ''],
+        : ['ขยะรวม', junkTotalText(profile), ''],
       ['ASPD', aspd?.value || '—', aspdWarning],
     ];
     for (const [metricIndex, [label, value, warningClass]] of values.entries()) { const item = document.createElement('div'); item.className = `dashboard-metric${warningClass}`; item.dataset.dashboardKey = `metric-${metricIndex}`; const small = document.createElement('span'); small.textContent = label; const strong = document.createElement('strong'); strong.textContent = value; item.title = `${label}: ${value}`; item.append(small, strong); metrics.append(item); }
@@ -909,7 +926,7 @@ function renderDashboard() {
       : autoError ? autoError
         : autoControl.phase === 'ERROR' ? `ตรวจ Auto ไม่สำเร็จ: ${autoControl.error || 'ไม่ทราบสาเหตุ'}`
           : autoControl.phase === 'WAITING_FOR_GAME' ? `รอเกมพร้อม · ต้องการ${autoDesired ? 'เปิด' : 'ปิด'} / ขณะนี้${observedAuto}`
-            : `${autoControl.phase === 'SYNCED' ? 'ตรงกับสวิตช์' : 'กำลังปรับ'} · ต้องการ${autoDesired ? 'เปิด' : 'ปิด'} / ขณะนี้${observedAuto}`;
+            : `${autoControl.phase === 'SYNCED' ? 'ตรงกับสวิตช์' : autoControl.phase === 'HELD' ? 'พักระหว่างเดินกลับจุดฟาม' : 'กำลังปรับ'} · ต้องการ${autoDesired ? 'เปิด' : 'ปิด'} / ขณะนี้${observedAuto}`;
     if (autoError || autoControl.phase === 'ERROR' || accessState.phase === 'error') autoStatus.classList.add('error');
     const worldBossState = snapshot.worldBoss || {};
     const worldBossError = dashboardWorldBossErrorByAccount.get(profile.id);
@@ -1020,6 +1037,95 @@ function renderDashboard() {
   const totalsText = document.createElement('span'); totalsText.className = 'dashboard-totals-text';
   totalsText.textContent = `บัญชี ${profiles.length} · คลัง ${storageAccounts ? `${storage.toLocaleString()} / ${storageMax.toLocaleString()} (${storageAccounts}/${profiles.length} อ่านได้)` : `— / ${storageMax.toLocaleString()}`} · กระเป๋า ${bagAccounts ? `${bag.toLocaleString()} / ${bagMax.toLocaleString()} ช่อง (${bagAccounts}/${profiles.length} อ่านได้)` : `— / ${bagMax.toLocaleString()} ช่อง`} · ตาย ${deathAccounts ? `${deaths} ครั้ง (${deathAccounts} บัญชี)` : 'ไม่ทราบ'}${Number.isFinite(memoryTotalMb) ? ` · RAM ทั้งแอป ${memoryTotalMb.toLocaleString()} MB` : ''}`;
   dashboardTotals.replaceChildren(silverBox, totalsText);
+  renderGameStrip();
+}
+
+// Top strip of the game page (selected account): junk/min, junk total, ASPD, kills/min, farm preset, and the same
+// icon actions as its Dashboard card (reset farm meter, World Boss, PK, go to farm). Shares the Dashboard's state maps,
+// so a change made here shows on the card and back. Nodes are synced in place (an open preset list is not rebuilt), and the
+// listeners read activeAccountId when used, because the same nodes are kept when another account is selected.
+function renderGameStrip() {
+  if (!gameStrip) return;
+  const profile = profiles.find((item) => item.id === activeAccountId);
+  if (!profile) { gameStrip.replaceChildren(); return; }
+  const snapshot = dashboardByAccount.get(profile.id) || {};
+  const data = snapshot.data && Date.now() - Date.parse(snapshot.data.sampledAt) <= 15_000 ? snapshot.data : null;
+  const name = profile.characterName || profile.name;
+  const next = document.createElement('section');
+  const metrics = document.createElement('div'); metrics.className = 'game-strip-metrics'; metrics.dataset.dashboardKey = 'strip-metrics';
+  const { aspd, aspdWarning } = aspdMetric(data);
+  const values = [
+    ['strip-junk-rate', 'ขยะ/นาที', junkPerMinText(profile), '', 'มูลค่าขยะต่อนาที นับตั้งแต่ได้ขยะชิ้นแรกหลังรีเซ็ต'],
+    ['strip-junk-total', 'ขยะรวม', junkTotalText(profile), '', 'มูลค่าขยะรวมตั้งแต่รีเซ็ต'],
+    ['strip-aspd', 'ASPD', aspd?.value || '—', aspdWarning, 'ASPD (เขียว = 193)'],
+    ['strip-kills-rate', 'ฆ่า/นาที', killsPerMinText(profile), '', `มอนที่ตัวนี้ฆ่าต่อนาที นับตั้งแต่ตัวแรกหลังรีเซ็ต · รวม ${(junkRowFor(profile)?.kills || 0).toLocaleString('en-US')} ตัว`],
+  ];
+  for (const [key, label, value, tone, hint] of values) {
+    const item = document.createElement('div'); item.className = `dashboard-metric${tone}`; item.dataset.dashboardKey = key; item.title = `${hint}: ${value}`;
+    const small = document.createElement('span'); small.textContent = label;
+    const strong = document.createElement('strong'); strong.textContent = value;
+    item.append(small, strong); metrics.append(item);
+  }
+  const presets = snapshot.farmPresets || [];
+  const presetSelect = document.createElement('select'); presetSelect.className = 'game-strip-preset'; presetSelect.dataset.dashboardKey = 'strip-preset';
+  presetSelect.setAttribute('aria-label', `เลือก Farm Point ของ ${name}`); presetSelect.title = 'จุดฟาร์มที่เลือก';
+  const placeholder = document.createElement('option'); placeholder.value = ''; placeholder.textContent = presets.length ? 'เลือกจุดฟาร์ม' : 'ไม่มี Farm Point preset'; presetSelect.append(placeholder);
+  for (const preset of presets) { const option = document.createElement('option'); option.dataset.dashboardKey = `strip-preset-${preset.id}`; option.value = preset.id; option.textContent = preset.name; presetSelect.append(option); }
+  const rememberedPreset = dashboardSelectedFarmPresetByAccount.has(profile.id) ? dashboardSelectedFarmPresetByAccount.get(profile.id) : snapshot.dashboardFarmPresetId || '';
+  if (rememberedPreset && presets.some((item) => item.id === rememberedPreset)) presetSelect.value = rememberedPreset;
+  const actions = document.createElement('div'); actions.className = 'dashboard-actions game-strip-actions'; actions.dataset.dashboardKey = 'strip-actions';
+  const resetBusy = dashboardFarmMeterResetInFlight.has(profile.id);
+  const resetButton = document.createElement('button'); resetButton.type = 'button'; resetButton.className = 'dashboard-action'; resetButton.dataset.dashboardKey = 'strip-reset';
+  if (resetBusy) resetButton.textContent = '…'; else setIcon(resetButton, 'refresh');
+  resetButton.title = resetBusy ? 'กำลังรีเซ็ตวัดการฟาร์ม…' : 'รีเซ็ตวัดการฟาร์ม (ขยะ + ฆ่า/นาที)';
+  resetButton.setAttribute('aria-label', `รีเซ็ตวัดการฟาร์มของ ${name}`);
+  resetButton.disabled = resetBusy || dashboardFarmMeterResetAllInFlight || !api;
+  const worldBossOn = dashboardWorldBossDesiredByAccount.has(profile.id) ? dashboardWorldBossDesiredByAccount.get(profile.id) : snapshot.worldBossConfig?.enabled === true;
+  const bossToggle = document.createElement('button'); bossToggle.type = 'button'; bossToggle.className = 'dashboard-action toggle'; bossToggle.dataset.dashboardKey = 'strip-world-boss';
+  setIcon(bossToggle, 'crown'); bossToggle.setAttribute('aria-pressed', String(worldBossOn));
+  bossToggle.disabled = dashboardWorldBossInFlight.has(profile.id) || !api;
+  bossToggle.setAttribute('aria-label', `World Boss อัตโนมัติของ ${name}`);
+  bossToggle.title = `World Boss อัตโนมัติ: ${worldBossOn ? 'เปิด' : 'ปิด'} (กดเพื่อ${worldBossOn ? 'ปิด' : 'เปิด'})${dashboardWorldBossErrorByAccount.get(profile.id) ? `\n⚠ ${dashboardWorldBossErrorByAccount.get(profile.id)}` : ''}`;
+  const pkOn = dashboardPkDesiredByAccount.has(profile.id) ? dashboardPkDesiredByAccount.get(profile.id) : snapshot.pkWatch?.enabled === true;
+  const pkWarning = dashboardPkErrorByAccount.get(profile.id) || (pkOn && !dashboardPkDesiredByAccount.has(profile.id) ? snapshot.pkWatch?.warning || '' : '');
+  const pkToggle = document.createElement('button'); pkToggle.type = 'button'; pkToggle.className = `dashboard-action toggle${pkWarning ? ' warning' : ''}`; pkToggle.dataset.dashboardKey = 'strip-pk';
+  setIcon(pkToggle, 'skull'); pkToggle.setAttribute('aria-pressed', String(pkOn));
+  pkToggle.disabled = dashboardPkInFlight.has(profile.id) || !api;
+  pkToggle.setAttribute('aria-label', `สลับอาชีพ PK ของ ${name}`);
+  pkToggle.title = `สลับอาชีพ PK: ${pkOn ? 'เปิด' : 'ปิด'} (กดเพื่อ${pkOn ? 'ปิด' : 'เปิด'})${pkWarning ? `\n⚠ ${pkWarning}` : ''}`;
+  const farmBusy = dashboardFarmCommandInFlight.has(profile.id);
+  const farmButton = document.createElement('button'); farmButton.type = 'button'; farmButton.className = 'dashboard-action'; farmButton.dataset.dashboardKey = 'strip-farm';
+  if (farmBusy) farmButton.textContent = '…'; else setIcon(farmButton, 'arrow-right');
+  farmButton.setAttribute('aria-label', farmBusy ? 'กำลังเริ่มกลับจุดฟาร์ม' : 'กลับจุดฟาร์ม');
+  farmButton.disabled = !presetSelect.value || farmBusy || !api;
+  const farmStatus = dashboardFarmCommandByAccount.get(profile.id);
+  farmButton.title = farmBusy ? 'กำลังเริ่มกลับจุดฟาร์ม…' : presetSelect.value ? `กลับจุดฟาร์มที่เลือก${farmStatus?.error ? `\n⚠ ${farmStatus.error}` : ''}` : presets.length ? 'กลับจุดฟาร์ม: เลือกจุดฟาร์มก่อน' : 'กลับจุดฟาร์ม: ยังไม่มี Farm Point preset';
+  actions.append(resetButton, bossToggle, pkToggle, farmButton);
+  next.append(metrics, presetSelect, actions);
+  if (!gameStrip.dataset.wired) {
+    // Wired once: the synced nodes keep these listeners for every account.
+    gameStrip.dataset.wired = 'true';
+    gameStrip.addEventListener('click', (event) => {
+      const button = event.target.closest('button[data-dashboard-key]');
+      const accountId = activeAccountId;
+      if (!button || button.disabled || !accountId) return;
+      const key = button.dataset.dashboardKey;
+      if (key === 'strip-reset') void resetDashboardFarmMeter(accountId);
+      else if (key === 'strip-world-boss') void setDashboardWorldBoss(accountId, button.getAttribute('aria-pressed') !== 'true');
+      else if (key === 'strip-pk') void setDashboardPk(accountId, button.getAttribute('aria-pressed') !== 'true');
+      else if (key === 'strip-farm') { const select = gameStrip.querySelector('select.game-strip-preset'); if (select?.value) void commandDashboardFarm(accountId, select.value); }
+    });
+    gameStrip.addEventListener('change', (event) => {
+      const select = event.target.closest('select.game-strip-preset');
+      const accountId = activeAccountId;
+      if (!select || !accountId) return;
+      dashboardSelectedFarmPresetByAccount.set(accountId, select.value);
+      dashboardFarmPresetSaveErrorByAccount.delete(accountId);
+      void saveDashboardFarmPresetSelection(accountId, select.value);
+      renderDashboard();
+    });
+  }
+  syncDashboardChildren(gameStrip, next);
 }
 
 function setDashboard(snapshot) {
@@ -1414,6 +1520,10 @@ if (!api) {
   document.getElementById('inventory-close').addEventListener('click', closeInventory);
   document.getElementById('sell-open').addEventListener('click', () => { closeInventory(); void openSell(); });
   document.getElementById('sell-close').addEventListener('click', closeSell);
+  document.getElementById('triage-open').addEventListener('click', () => { closeInventory(); void openTriage(); });
+  document.getElementById('triage-close').addEventListener('click', closeTriage);
+  document.getElementById('triage-refresh').addEventListener('click', () => { void triageView.refresh(); });
+  triageDialog.addEventListener('cancel', () => { api.setRendererOverlay(false); requestLayout(); });
   document.getElementById('stats-open-dashboard').addEventListener('click', () => { void openStats(); });
   document.getElementById('stats-close').addEventListener('click', closeStats);
   document.getElementById('junk-open-dashboard').addEventListener('click', () => { void openJunk(); });
@@ -1428,7 +1538,12 @@ if (!api) {
   sellDialog.addEventListener('cancel', () => { api.setRendererOverlay(false); requestLayout(); });
   document.getElementById('inventory-sync').addEventListener('click', () => { void syncInventory(); });
   inventoryDialog.addEventListener('cancel', () => { api.setRendererOverlay(false); requestLayout(); });
-  inventoryDialog.addEventListener('click', (event) => { if (event.target === inventoryDialog) closeInventory(); });
+  inventoryDialog.addEventListener('click', (event) => {
+    // Close only on a real backdrop click: event.target is the dialog for its own padding too (e.g. around the status line).
+    if (event.target !== inventoryDialog) return;
+    const box = inventoryDialog.getBoundingClientRect();
+    if (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom) closeInventory();
+  });
   document.getElementById('telegram-settings-open').addEventListener('click', openTelegramSettings);
   document.getElementById('telegram-settings-open-dashboard').addEventListener('click', openTelegramSettings);
   document.getElementById('farm-shortcuts-open').addEventListener('click', openFarmShortcuts);

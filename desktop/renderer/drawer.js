@@ -263,7 +263,7 @@ function renderAutomation() {
   if (!farmPointDetailsOpenByAccount.has(activeAccountId)) farmPointDetailsOpenByAccount.set(activeAccountId, !point);
   pointDetails.open = farmPointDetailsOpenByAccount.get(activeAccountId);
   const signature = JSON.stringify(point || null);
-  if (pointFormAccountId !== activeAccountId || pointFormSignature !== signature) {
+  if (!editingFarmPresetId && (pointFormAccountId !== activeAccountId || pointFormSignature !== signature)) {
     fillPointForm(point);
     pointFormAccountId = activeAccountId;
     pointFormSignature = signature;
@@ -363,24 +363,59 @@ function syncBuffControls() {
   if (!rotation || fixed) partyFollow.checked = false;
 }
 
+let editingFarmPresetId = null;
+
+
+function setFarmPresetEditMode(preset) {
+  editingFarmPresetId = preset?.id || null;
+  const banner = document.getElementById('farm-preset-edit');
+  const saveButton = document.getElementById('save-farm-point');
+  banner.hidden = !preset;
+  document.getElementById('farm-point-form').classList.toggle('editing-preset', Boolean(preset));
+  const label = preset ? 'บันทึกทับ Preset' : 'บันทึกจุดฟาร์ม';
+  saveButton.title = label; saveButton.setAttribute('aria-label', label);
+  if (preset) {
+    document.getElementById('farm-preset-edit-name').value = preset.name;
+    fillPointForm(preset.point);
+  } else {
+    const snapshot = automationByAccount.get(activeAccountId) || {};
+    fillPointForm(snapshot.farmPoint);
+    pointFormAccountId = activeAccountId;
+    pointFormSignature = JSON.stringify(snapshot.farmPoint || null);
+  }
+  renderFarmPresets(automationByAccount.get(activeAccountId) || {});
+}
+
+function startFarmPresetEdit(preset) {
+  setFarmPresetEditMode(preset);
+  const details = document.getElementById('farm-point-details');
+  details.open = true;
+  if (activeAccountId) farmPointDetailsOpenByAccount.set(activeAccountId, true);
+  details.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  setActionMessage('farm-point-message', `กำลังแก้ Preset ${preset.name} · แก้ค่าหรือกดอ่านตำแหน่ง แล้วกดบันทึกเพื่อเขียนทับ`);
+}
+
 function renderFarmPresets(snapshot = {}) {
   const list = document.getElementById('farm-preset-list');
   if (!list) return;
   list.replaceChildren();
   const presets = snapshot.farmPresets || [];
+  if (editingFarmPresetId && !presets.some((item) => item.id === editingFarmPresetId)) { editingFarmPresetId = null; document.getElementById('farm-preset-edit').hidden = true; document.getElementById('farm-point-form').classList.remove('editing-preset'); }
   if (!presets.length) {
     const empty = document.createElement('p'); empty.className = 'empty-state'; empty.textContent = 'ยังไม่มี Preset'; list.append(empty); return;
   }
   for (const preset of presets) {
     const row = document.createElement('div'); row.className = 'preset-row';
     const summary = document.createElement('span'); summary.className = 'preset-summary';
-    const presetName = document.createElement('strong'); presetName.textContent = preset.name;
     const point = preset.point;
     const channel = point.channel ? ` · ${point.channelType === 'pk' ? 'PK ' : ''}CH ${point.channel}` : '';
+    const mapLine = document.createElement('small'); mapLine.textContent = point.mapName;
     const meta = document.createElement('small');
-    meta.textContent = `${point.mapName} (${point.x}, ${point.y})${channel}${preset.farmConfig?.rangeEnabled ? ` · รัศมี ${preset.farmConfig?.rangeRadius ?? 300}` : ''}`;
-    summary.title = `${preset.name} · ${meta.textContent}`;
-    summary.append(presetName, meta);
+    meta.textContent = `X ${point.x}, Y ${point.y}${channel}${preset.farmConfig?.rangeEnabled ? ` · รัศมี ${preset.farmConfig?.rangeRadius ?? 300}` : ''}`;
+    summary.title = `${preset.name} · ${point.mapName} · ${meta.textContent}`;
+    const presetName = document.createElement('strong'); presetName.textContent = preset.name;
+    summary.append(presetName, mapLine, meta);
+    if (editingFarmPresetId === preset.id) row.classList.add('editing');
     const apply = document.createElement('button'); apply.type = 'button'; apply.className = 'icon-action'; setIcon(apply, 'check'); apply.setAttribute('aria-label', `ใช้ Preset ${preset.name}`); apply.title = `ใช้ Preset ${preset.name}`;
     apply.addEventListener('click', async () => {
       const accountId = activeAccountId;
@@ -391,9 +426,13 @@ function renderFarmPresets(snapshot = {}) {
         setAccountActionMessage(accountId, 'auto-farm-message', `ใช้ Preset ${preset.name} แล้ว`);
       } catch (error) { setAccountActionMessage(accountId, 'auto-farm-message', error.message || 'ใช้ Preset ไม่สำเร็จ', true); }
     });
+    const rename = document.createElement('button'); rename.type = 'button'; rename.className = 'icon-action'; setIcon(rename, 'pencil');
+    rename.setAttribute('aria-label', `แก้ไข Preset ${preset.name}`); rename.title = `แก้ไข Preset ${preset.name} ในฟอร์มจุดฟาร์ม`;
+    rename.addEventListener('click', () => startFarmPresetEdit(preset));
     const remove = document.createElement('button'); remove.type = 'button'; remove.className = 'icon-action'; setIcon(remove, 'x'); remove.setAttribute('aria-label', `ลบ Preset ${preset.name}`); remove.title = `ลบ Preset ${preset.name}`;
     remove.addEventListener('click', () => saveAutomationSettings({ farmPresets: presets.filter((item) => item.id !== preset.id) }));
-    row.append(summary, apply, remove); list.append(row);
+    const actions = document.createElement('div'); actions.className = 'preset-actions'; actions.append(apply, rename, remove);
+    row.append(summary, actions); list.append(row);
   }
 }
 
@@ -487,7 +526,7 @@ async function refreshPkState() {
   try {
     const state = await api.getPkState(accountId); if (activeAccountId !== accountId || !state) return;
     const enabled = document.getElementById('pk-enabled'); enabled.checked = state.settings.enabled === true;
-    for (const [id, key] of [['pk-use-divine-scroll', 'useDivineScroll'], ['pk-use-berserk', 'useBerserk']]) {
+    for (const [id, key] of [['pk-use-divine-scroll', 'useDivineScroll'], ['pk-use-berserk', 'useBerserk'], ['pk-watch-leader', 'watchLeader']]) {
       const input = document.getElementById(id); if (document.activeElement !== input) input.checked = state.settings[key] === true;
     }
     lastPkEntries = state.entries || [];
@@ -653,11 +692,11 @@ async function savePkSettings() {
 }
 
 document.getElementById('pk-enabled').addEventListener('change', () => { void savePkSettings(); });
-for (const id of ['pk-use-divine-scroll', 'pk-use-berserk']) document.getElementById(id).addEventListener('change', async () => {
+for (const id of ['pk-use-divine-scroll', 'pk-use-berserk', 'pk-watch-leader']) document.getElementById(id).addEventListener('change', async () => {
   if (!activeAccountId) return;
   const result = await api.savePkBuffItems(activeAccountId, { useDivineScroll: document.getElementById('pk-use-divine-scroll').checked,
-    useBerserk: document.getElementById('pk-use-berserk').checked }).catch(() => null);
-  if (!result?.success) document.getElementById('pk-status').textContent = 'บันทึกการใช้ไอเทมไม่สำเร็จ';
+    useBerserk: document.getElementById('pk-use-berserk').checked, watchLeader: document.getElementById('pk-watch-leader').checked }).catch(() => null);
+  if (!result?.success) document.getElementById('pk-status').textContent = id === 'pk-watch-leader' ? 'บันทึกการตรวจดู leader ไม่สำเร็จ' : 'บันทึกการใช้ไอเทมไม่สำเร็จ';
 });
 for (const id of ['pk-threat-class', 'pk-safe-class']) document.getElementById(id).addEventListener('change', () => { void savePkSettings(); });
 document.getElementById('pk-add-form').addEventListener('submit', async (event) => {
@@ -686,29 +725,48 @@ function showFunction(name) {
   if (activeFunction === 'market') void loadMarketPresets();
 }
 
-for (const methodButton of document.querySelectorAll('[data-wb-method]')) methodButton.addEventListener('click', async (event) => {
-  const button = event.currentTarget; const accountId = activeAccountId;
-  if (!accountId) return;
-  const buttons = [...document.querySelectorAll('[data-wb-method]')];
-  for (const item of buttons) item.disabled = true;
-  setActionMessage('world-boss-message', `กำลังทดสอบ ${button.textContent}...`);
-  const result = await api.testWorldBossEntry(accountId, button.dataset.wbMethod).catch((error) => ({ success: false, reason: error.message }));
-  for (const item of buttons) item.disabled = false;
-  if (accountId !== activeAccountId) return;
-  setActionMessage('world-boss-message', result?.success ? `${button.textContent}: ${result.detail}` : `ทดสอบไม่สำเร็จ: ${result?.reason || 'unknown'}`, !result?.success || result.outcome !== 'ok');
-  void refreshWorldBossLog();
-});
-
-document.getElementById('world-boss-check-entry').addEventListener('click', async (event) => {
-  const button = event.currentTarget; const accountId = activeAccountId;
-  if (!accountId) return;
-  button.disabled = true; setActionMessage('world-boss-message', 'กำลังทดสอบ...');
-  const result = await api.checkWorldBossEntry(accountId).catch((error) => ({ success: false, reason: error.message }));
-  button.disabled = false;
-  if (accountId !== activeAccountId) return;
-  setActionMessage('world-boss-message', result?.success ? 'ทดสอบเสร็จ · ดูผลในบันทึกด้านล่าง' : `ทดสอบไม่สำเร็จ: ${result?.reason || 'unknown'}`, !result?.success);
-  void refreshWorldBossLog();
-});
+// Steps of one World Boss round, in the order the app runs them. Each step is judged by the latest log
+// entry carrying one of its keys in the current round: info = done, warning/error = failed, none = not reached.
+const WORLD_BOSS_CHECKLIST = [
+  { label: 'พบ World Boss เกิด', ok: ['spawned'] },
+  { label: 'เข้าห้องบอส', ok: ['enter-ok'], fail: ['enter-failed', 'enter-timeout', 'no-quota'] },
+  { label: 'ยืนยันว่าอยู่ในห้องบอส', ok: ['room-confirmed'], fail: ['room-unconfirmed', 'room-unconfirmed-exit'] },
+  { label: 'ปิดระยะในห้องบอส', ok: ['range-off'] },
+  { label: 'เปลี่ยนอาชีพตอนเข้าบอส', ok: ['job-set', 'check-job'] },
+  { label: 'เดินถึงระยะตีบอส', ok: ['walk-center', 'check-position'] },
+  { label: 'เปิด Auto', ok: ['check-auto'] },
+  { label: '% ของเราขยับ (กำลังตีบอส)', ok: ['check-hitting'] },
+  { label: 'ได้สิทธิ์รับรางวัล แล้วตีต่อ 10 วินาที', ok: ['qualified'], pending: ['qualifying'] },
+  { label: 'สลับอาชีพกลับ', ok: ['job-restored'] },
+  { label: 'คืนระยะ', ok: ['range-restored'] },
+  { label: 'ออกจากห้องบอส', ok: ['left-room'] },
+  { label: 'กลับถึงจุดฟาร์ม', ok: ['complete'] },
+];
+function renderWorldBossChecklist(steps) {
+  const list = document.getElementById('world-boss-checklist');
+  let start = -1;
+  for (let index = steps.length - 1; index >= 0; index -= 1) if (steps[index].key === 'spawned') { start = index; break; }
+  const round = start >= 0 ? steps.slice(start) : [];
+  document.getElementById('world-boss-round-at').textContent = start >= 0
+    ? `(เริ่ม ${new Date(steps[start].at).toLocaleString('th-TH', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })})` : '(ยังไม่มีรอบที่บันทึกไว้)';
+  const items = WORLD_BOSS_CHECKLIST.map((entry, index) => {
+    const keys = [...entry.ok, ...(entry.fail || []), ...(entry.pending || [])];
+    let latest = null;
+    for (const row of round) if (keys.includes(row.key)) latest = row;
+    let status = 'todo'; let mark = '○';
+    if (latest && (entry.fail || []).includes(latest.key)) { status = 'fail'; mark = '✗'; }
+    else if (latest && (entry.pending || []).includes(latest.key)) { status = 'doing'; mark = '…'; }
+    else if (latest) { status = latest.level === 'info' ? 'ok' : 'fail'; mark = latest.level === 'info' ? '✓' : '✗'; }
+    const item = document.createElement('li');
+    item.dataset.status = status;
+    const head = document.createElement('span');
+    head.textContent = `${mark} ${index + 1}. ${entry.label}`;
+    item.append(head);
+    if (latest && status !== 'ok') { const why = document.createElement('small'); why.textContent = latest.message; item.append(why); }
+    return item;
+  });
+  list.replaceChildren(...items);
+}
 
 async function refreshWorldBossLog() {
   const accountId = activeAccountId;
@@ -717,16 +775,11 @@ async function refreshWorldBossLog() {
   if (activeAccountId !== accountId || activeFunction !== 'world-boss') return;
   const methodLabels = { packet: 'packet ของเกม', socket: 'websocket ตรง', button: 'ปุ่มหน้าต่าง', pointer: 'pointer event', trusted: 'คลิกเมาส์จริง' };
   const stats = result?.entryStats || {};
-  const tests = result?.entryTests || {};
   document.getElementById('world-boss-entry-methods').textContent = `ลำดับวิธีเข้าห้องตอนบอสเกิด: ${(result?.entryOrder || Object.keys(methodLabels))
     .map((method, index) => `${index + 1}. ${methodLabels[method] || method} (สำเร็จ ${stats[method]?.ok || 0} / ไม่สำเร็จ ${stats[method]?.fail || 0})`).join(' · ')}`;
-  for (const button of document.querySelectorAll('[data-wb-method]')) {
-    const test = tests[button.dataset.wbMethod];
-    button.dataset.outcome = test?.outcome || '';
-    button.title = test ? `ทดสอบล่าสุด ${new Date(test.at).toLocaleString('th-TH')} · ${test.detail}` : 'ยังไม่เคยทดสอบ';
-  }
   const list = document.getElementById('world-boss-log');
   const steps = result?.steps || [];
+  renderWorldBossChecklist(steps);
   document.getElementById('world-boss-log-count').textContent = String(steps.length);
   const items = steps.slice().reverse().map((step) => {
     const item = document.createElement('li');
@@ -886,6 +939,10 @@ farmMinimapPreview.addEventListener('click', async (event) => {
     if (session === farmPreviewSession) document.getElementById('farm-minimap-status').textContent = 'ส่งคำสั่งเดินไม่ได้';
   }
 });
+document.getElementById('farm-preset-edit-cancel').addEventListener('click', () => {
+  setFarmPresetEditMode(null);
+  setActionMessage('farm-point-message', 'ยกเลิกการแก้ Preset แล้ว');
+});
 document.getElementById('farm-point-details').addEventListener('toggle', (event) => {
   if (activeAccountId) farmPointDetailsOpenByAccount.set(activeAccountId, event.currentTarget.open);
 });
@@ -961,6 +1018,27 @@ document.getElementById('farm-point-form').addEventListener('submit', async (eve
   if (sameAsObserved) {
     point.source = 'game-read';
     point.observedAt = observed.observedAt;
+  }
+  if (editingFarmPresetId) {
+    const presets = (automationByAccount.get(accountId) || {}).farmPresets || [];
+    const target = presets.find((item) => item.id === editingFarmPresetId);
+    const nameInput = document.getElementById('farm-preset-edit-name');
+    const name = nameInput.value.trim();
+    if (!target) { setFarmPresetEditMode(null); setAccountActionMessage(accountId, 'farm-point-message', 'ไม่พบ Preset นี้แล้ว', true); return; }
+    if (!name) { nameInput.focus(); setAccountActionMessage(accountId, 'farm-point-message', 'กรอกชื่อ Preset ก่อนบันทึก', true); return; }
+    button.disabled = true;
+    setAccountActionMessage(accountId, 'farm-point-message', `กำลังบันทึกทับ Preset ${name}...`);
+    try {
+      const next = presets.map((item) => (item.id === target.id ? { ...item, id: item.id, name, point } : item));
+      const result = await api.saveAutomationSettings(accountId, { farmPresets: next });
+      if (!result?.success) throw new Error(result?.reason || 'บันทึก Preset ไม่สำเร็จ');
+      updateAutomation(result);
+      setFarmPresetEditMode(null);
+      setAccountActionMessage(accountId, 'farm-point-message', `บันทึกทับ Preset ${name} แล้ว`);
+    } catch (error) {
+      setAccountActionMessage(accountId, 'farm-point-message', error.message || 'บันทึก Preset ไม่สำเร็จ', true);
+    } finally { button.disabled = !activeAccountId; }
+    return;
   }
   button.disabled = true;
   setAccountActionMessage(accountId, 'farm-point-message', 'กำลังบันทึกจุดฟาร์ม...');

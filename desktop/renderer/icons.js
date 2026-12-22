@@ -18,6 +18,7 @@ export const ICONS = {
  "crown": "<svg class=\"icon-svg icon-crown\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M2 18h20\"/><path d=\"M4 18 3 7l5 4 4-7 4 7 5-4-1 11\"/></svg>",
  "refresh": "<svg class=\"icon-svg icon-refresh\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M3 12a9 9 0 1 0 3-6.7L3 8\"/><path d=\"M3 3v5h5\"/></svg>",
  "arrow-right": "<svg class=\"icon-svg icon-arrow-right\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M5 12h14M13 6l6 6-6 6\"/></svg>",
+ "pencil": "<svg class=\"icon-svg icon-pencil\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M12 20h9\"/><path d=\"M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z\"/></svg>",
  "pin": "<svg class=\"icon-svg icon-pin\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M12 17v5\"/><path d=\"M9 10.8a2 2 0 0 1-1.1 1.8l-1.8.9A2 2 0 0 0 5 15.2V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.8a2 2 0 0 0-1.1-1.8l-1.8-.9a2 2 0 0 1-1.1-1.8V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z\"/></svg>"
 };
 export function setIcon(element, name) { element.innerHTML = ICONS[name] || ''; return element; }

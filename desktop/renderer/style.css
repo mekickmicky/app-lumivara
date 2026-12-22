@@ -398,6 +398,16 @@ h1 { margin: 4px 0 6px; font-size: 22px; line-height: 1.2; }
 .sell-est small { color: #9fb1c6; }
 .sell-price { width: 100%; }
 .sell-steps { display: flex; gap: 4px; }
+.triage-tabs { display: flex; gap: 4px; }
+.triage-tabs .active { background: #4f8fd6; border-color: #4f8fd6; color: #fff; }
+.triage-summary { display: grid; gap: 2px; max-height: 120px; overflow: auto; color: #9fb1c6; font-size: 12px; }
+.triage-row { display: grid; grid-template-columns: minmax(0, 1fr) 190px; gap: 10px; align-items: center; padding: 8px 10px; border: 1px solid #34475d; border-left-width: 4px; border-radius: 8px; background: #16222f; }
+.triage-sell { border-left-color: #2ecc71; }
+.triage-salvage { border-left-color: #e74c3c; }
+.triage-review { border-left-color: #f2b84b; }
+.triage-keep { border-left-color: #5aa0ff; }
+.triage-reason { color: #f2d48b !important; }
+#triage-open { background: #8e44ad; border-color: #8e44ad; color: #fff; }
 
 .dashboard-action.toggle.warning[aria-pressed="true"] { border-color: #c98a2b; background: #3a2a12; color: #ffd08a; }
 
@@ -612,3 +622,16 @@ button[aria-pressed="false"]:has(> .icon-grid), .account-auto-toggle:not([data-a
 button[aria-pressed="false"]:has(> .icon-grid) .icon-svg, .account-auto-toggle:not([data-active="true"]):has(> .icon-grid) .icon-svg { color: #8ebcff; }
 button[aria-pressed="false"]:has(> .icon-chevron-left), .account-auto-toggle:not([data-active="true"]):has(> .icon-chevron-left) { background: transparent; border-color: #a9bdd3; }
 button[aria-pressed="false"]:has(> .icon-chevron-left) .icon-svg, .account-auto-toggle:not([data-active="true"]):has(> .icon-chevron-left) .icon-svg { color: #a9bdd3; }
+
+/* Game page top strip (selected account): 4 farm numbers, farm preset, icon actions. Colors come from the dashboard classes. */
+.status-strip.game-strip { display: flex; align-items: center; gap: 8px; padding: 6px 12px; background: #101821; }
+.game-strip:empty { display: none; }
+.game-strip-metrics { display: grid; flex: 0 1 auto; grid-template-columns: repeat(4, minmax(72px, 1fr)); gap: 5px; min-width: 0; }
+.game-strip-metrics .dashboard-metric { padding: 3px 8px; }
+.game-strip-metrics .dashboard-metric strong { font-size: 12px; }
+.game-strip-preset { flex: 1 1 160px; min-width: 110px; max-width: 260px; min-height: 30px; padding: 3px 6px; border: 1px solid #334357; border-radius: 7px; background: #172231; color: #dce8f7; font-size: 12px; }
+.game-strip-actions.dashboard-actions { flex: none; margin-top: 0; }
+.game-strip-actions .dashboard-action { width: 34px; min-height: 30px; flex: none; }
+@media (max-width: 900px) {
+  .status-strip.game-strip { flex-wrap: wrap; }
+}

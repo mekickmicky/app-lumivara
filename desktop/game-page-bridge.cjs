@@ -149,12 +149,42 @@ function pageBridgeSource() {
       if (Array.isArray(packet?.unset) && packet.unset.includes('inventory')) { inventoryState.map = {}; inventoryState.ready = true; }
       inventoryState.at = Date.now();
     };
+    // The server (region) the game actually put this character on. Full snapshots
+    // (connect / channel or server change) carry {region:'sea'|'ne'|'eur'|'nam'|'oc', channel, regions:{...}}.
+    // The dashboard poll reads it through the shared symbol (Telegram death alert, etc.).
+    const serverRegionKey = Symbol.for('app-lumivara.serverRegion');
+    const observeServerRegion = (data) => {
+      if (data.indexOf('"regions":{') < 0) return;
+      let packet;
+      try { packet = JSON.parse(data); } catch { return; }
+      if (!CHANNEL_REGIONS.includes(packet?.region)) return;
+      window[serverRegionKey] = { region: packet.region, channel: Number.isSafeInteger(packet.channel) ? packet.channel : null, at: Date.now() };
+    };
+    // Own monster kills from the socket. The server keeps a running kill count in self.kills (sent as a delta field
+    // whenever it changes; the Save Mode screen's "ล้มมอนสเตอร์ N ตัว" counts the same thing). Each increase is one or
+    // more kills by this character. The first value seen (or a drop, e.g. after a reconnect) only sets the baseline.
+    const killState = { lastCount: null, kills: [] }; // kills: timestamps, drained by the dashboard poll
+    window[Symbol.for('lumivara.controller.kills')] = killState;
+    const observeKills = (data) => {
+      if (data.indexOf('"kills":') < 0) return;
+      let packet;
+      try { packet = JSON.parse(data); } catch { return; }
+      const count = packet?.self?.kills;
+      if (!Number.isSafeInteger(count) || count < 0) return;
+      const previous = killState.lastCount;
+      killState.lastCount = count;
+      if (previous === null || count <= previous) return;
+      const now = Date.now();
+      for (let index = 0; index < Math.min(count - previous, 50) && killState.kills.length < 2000; index += 1) killState.kills.push(now);
+    };
     const observeIncomingPacket = (event) => {
       const data = event?.data;
       if (typeof data !== 'string') return;
+      observeKills(data);
       observePlayers(data);
       observeSelfStatuses(data);
       observeInventory(data);
+      observeServerRegion(data);
       const at = data.indexOf('"channelOnline":[');
       if (at < 0) return;
       const end = data.indexOf(']', at);
@@ -672,7 +702,7 @@ function pageBridgeSource() {
       const readyReason = life.lifeState === 'dead' ? 'character-dead'
         : selectorVisible ? 'character-selector-visible'
           : !characterName && !currentClassName && !jobs.length ? 'game-context-unavailable' : '';
-      return { foes, slots, rawSlots, jobs, jobMenuPresent: Boolean(document.querySelector('#job-menu')), characterName, classId: document.querySelector('#job-menu .job-opt.is-current[data-id]')?.getAttribute('data-id') || '', className: currentClassName,
+      return { foes, targetFrame: readTargetFrame(), slots, rawSlots, jobs, jobMenuPresent: Boolean(document.querySelector('#job-menu')), characterName, classId: document.querySelector('#job-menu .job-opt.is-current[data-id]')?.getAttribute('data-id') || '', className: currentClassName,
         ready: !readyReason, readyReason, lifeState: life.lifeState, lifeStateReason: life.lifeStateReason,
         selectorVisible, screenSaver: saverActive, saverText, saverClassId,
         classReliable: !saverActive || Boolean(saverClassId),
@@ -1219,19 +1249,30 @@ function pageBridgeSource() {
       const button = document.getElementById('auto-play');
       if (scene && typeof scene.setAuto === 'function') scene.setAuto(true);
       else if (button && button.getAttribute('aria-pressed') !== 'true') button.click();
+      const isOn = () => (typeof scene?.autoPlay === 'boolean' ? String(scene.autoPlay) : button?.getAttribute('aria-pressed')) === 'true';
+      let buttonTried = !(scene && typeof scene.setAuto === 'function');
       const deadline = Date.now() + 3000;
       while (Date.now() < deadline) {
-        const value = typeof scene?.autoPlay === 'boolean' ? String(scene.autoPlay) : button?.getAttribute('aria-pressed');
-        if (value === 'true') return { success: true, reason: 'auto-enabled' };
+        if (isOn()) return { success: true, reason: buttonTried ? 'auto-enabled-by-button' : 'auto-enabled' };
+        // 03:03 round: scene.setAuto(true) did not take. After 1.5 s press the game's own Auto button once.
+        if (!buttonTried && deadline - Date.now() <= 1500) {
+          buttonTried = true;
+          if (button && isVisible(button) && button.getAttribute('aria-pressed') !== 'true') button.click();
+        }
         await new Promise((resolve) => setTimeout(resolve, 100));
       }
-      return { success: false, reason: 'world-boss-auto-unconfirmed' };
+      return { success: false, reason: buttonTried ? 'world-boss-auto-unconfirmed-after-button' : 'world-boss-auto-unconfirmed' };
     };
     const worldBossPrepareReturn = async () => {
       const scene = bossScene();
-      if (!scene || scene.mapLoading || typeof scene.area !== 'string' || !scene.area || isBreachArea(scene.area)) {
-        return { success: false, reason: 'world-boss-return-scene-unavailable' };
-      }
+      // Bug 2026-12-19 03:06: after leaving the room the scene object was unreadable for 10 minutes and the return
+      // never started. Only hold the return while the scene says we are still loading or still in the boss room;
+      // with no scene, fall back to the UI map name and the Auto button (farmTravelStep walks without a scene too).
+      const location = readLocation(false);
+      const uiInBossRoom = [location.mapKey, location.mapName, location.mapTip].some((value) => isBreachArea(value));
+      if (scene?.mapLoading) return { success: false, reason: 'world-boss-return-map-loading' };
+      if (scene && typeof scene.area === 'string' && scene.area && isBreachArea(scene.area)) return { success: false, reason: 'world-boss-return-still-in-room' };
+      if (!scene && (location.error || uiInBossRoom)) return { success: false, reason: location.error ? 'world-boss-return-scene-unavailable' : 'world-boss-return-still-in-room-ui' };
       releaseWalkKeys();
       releaseFarmWalkKeys();
       pendingMapKey = '';
@@ -1247,10 +1288,10 @@ function pageBridgeSource() {
       farmCanvasStartPosition = null;
       farmCanvasRetryCount = 0;
       farmTravelReadyMapKey = '';
-      scene.destination = null;
-      scene.paths?.delete?.(scene.player);
-      if (scene.autoPlay === true) {
-        if (typeof scene.setAuto === 'function') scene.setAuto(false);
+      if (scene) { scene.destination = null; scene.paths?.delete?.(scene.player); }
+      const autoButtonOn = document.getElementById('auto-play')?.getAttribute('aria-pressed') === 'true';
+      if (scene ? scene.autoPlay === true : autoButtonOn) {
+        if (typeof scene?.setAuto === 'function') scene.setAuto(false);
         else {
           const auto = document.getElementById('auto-play');
           if (!auto || !isVisible(auto)) return { success: false, reason: 'world-boss-auto-control-unavailable' };
@@ -1259,8 +1300,9 @@ function pageBridgeSource() {
       }
       const deadline = Date.now() + 3000;
       while (Date.now() < deadline) {
-        const actual = typeof scene.autoPlay === 'boolean' ? scene.autoPlay : document.getElementById('auto-play')?.getAttribute('aria-pressed') === 'true';
-        if (actual === false) return { success: true, reason: 'world-boss-return-prepared' };
+        const actual = typeof scene?.autoPlay === 'boolean' ? scene.autoPlay : document.getElementById('auto-play')?.getAttribute('aria-pressed') === 'true';
+        // The caller logs the reason, so a return prepared without the scene object stays visible in the log.
+        if (actual === false) return { success: true, reason: scene ? 'world-boss-return-prepared' : 'world-boss-return-prepared-without-scene' };
         await new Promise((resolve) => setTimeout(resolve, 100));
       }
       return { success: false, reason: 'world-boss-auto-disable-unconfirmed' };
@@ -1389,6 +1431,107 @@ function pageBridgeSource() {
         y: (boss.y + dy * 190 / distance) / scene.areaInfo.height, resumeAuto: false });
       return { success: true, found: true, ready: false, distance, reason: 'world-boss-approach-requested' };
     };
+    // Boss room walk (user plan 2026-12-19): walk to where the boss really is, one short leg per call, instead of
+    // clicking the screen centre. The controller calls this every tick and checks that the distance keeps shrinking.
+    const WORLD_BOSS_ATTACK_RANGE = 200; // px; same reach worldBossApproach treats as "in range"
+    const worldBossWalkToBoss = (legValue) => {
+      const scene = bossScene();
+      if (!scene?.player) return { success: false, reason: 'game-scene-unavailable' };
+      if (readCharacterLifeState().lifeState === 'dead') return { success: false, reason: 'world-boss-walk-not-alive' };
+      const boss = Object.values(scene.mobs || {}).find((mob) => !(typeof mob?.hp === 'number' && mob.hp <= 0)
+        && mob?.body?.getData?.('worldBoss') === true && Number.isFinite(mob.x) && Number.isFinite(mob.y));
+      const px = scene.player.x; const py = scene.player.y;
+      if (!boss) {
+        // Boss not loaded into the scene yet (too far away): head for the room centre, where it stands, until it appears.
+        const area = scene.areaInfo || {};
+        if (!(area.width > 0) || !(area.height > 0)) return { success: true, found: false, ready: false, reason: 'world-boss-target-unavailable' };
+        const centreDistance = Math.round(Math.hypot(px - area.width / 2, py - area.height / 2));
+        if (Number(legValue) === 0 || centreDistance <= WORLD_BOSS_ATTACK_RANGE) return { success: true, found: false, ready: centreDistance <= WORLD_BOSS_ATTACK_RANGE, distance: centreDistance, reason: 'world-boss-target-unavailable' };
+        if (scene.autoPlay === true && typeof scene.setAuto === 'function') scene.setAuto(false);
+        const navigation = window[Symbol.for('lumivara.controller.navigation')];
+        if (typeof navigation?.run !== 'function') return { success: false, found: false, reason: 'navigation-unavailable' };
+        navigation.run('move', { x: 0.5, y: 0.5, resumeAuto: false });
+        return { success: true, found: false, ready: false, distance: centreDistance, command: 'navigation-centre', reason: 'world-boss-target-unavailable' };
+      }
+      const distance = Math.hypot(px - boss.x, py - boss.y);
+      const base = { success: true, found: true, distance: Math.round(distance), range: WORLD_BOSS_ATTACK_RANGE };
+      // leg 0 = read only (the controller uses it to notice the character drifting away once Auto is on).
+      if (Number(legValue) === 0) return { ...base, ready: distance <= WORLD_BOSS_ATTACK_RANGE, reason: 'world-boss-distance-read' };
+      if (distance <= WORLD_BOSS_ATTACK_RANGE) {
+        scene.destination = null; scene.paths?.delete?.(scene.player);
+        return { ...base, ready: true, reason: 'world-boss-in-range' };
+      }
+      // Auto off before walking: Auto pulls the character to other targets, and a walk command drops it anyway.
+      if (scene.autoPlay === true && typeof scene.setAuto === 'function') scene.setAuto(false);
+      // Stop short of the boss on our side; a shorter leg (when the last one made no progress) aims halfway there.
+      const leg = Number(legValue) === 2 ? 2 : 1;
+      const stopShort = Math.min(WORLD_BOSS_ATTACK_RANGE - 60, distance - 1);
+      const full = distance - stopShort;
+      const travel = leg === 2 ? full / 2 : full;
+      const tx = px + (boss.x - px) * travel / distance; const ty = py + (boss.y - py) * travel / distance;
+      const bounds = scene?.physics?.world?.bounds || scene?.cameras?.main?._bounds || null;
+      const width = scene.areaInfo?.width > 0 ? scene.areaInfo.width : (bounds?.width > 0 ? bounds.width : 0);
+      const height = scene.areaInfo?.height > 0 ? scene.areaInfo.height : (bounds?.height > 0 ? bounds.height : 0);
+      if (!(width > 0) || !(height > 0)) return { ...base, success: false, reason: 'map-size-unavailable' };
+      // Minimap click first (the game's own pathfinding, as the user asked); the navigation controller as fallback.
+      const frame = readMinimapGeometry();
+      const gate = frame.success ? minimapClickGate(true) : 'minimap-unavailable';
+      let minimapReason = frame.success ? (frame.zoomIndex !== 0 ? 'minimap-full-map-zoom-required' : gate || '') : (frame.reason || 'minimap-unavailable');
+      if (!minimapReason) {
+        const j = Math.round(256 * height / width);
+        const xFraction = tx / width; const yFraction = (ty * 256 / width) / j;
+        if ([xFraction, yFraction].every((value) => Number.isFinite(value) && value >= 0 && value <= 1) && dispatchMinimapClick(frame.canvas, frame.rect, xFraction, yFraction)) {
+          return { ...base, ready: false, leg, command: 'minimap-click', reason: 'world-boss-walk-requested' };
+        }
+        minimapReason = 'minimap-click-handler-unavailable';
+      }
+      const navigation = window[Symbol.for('lumivara.controller.navigation')];
+      if (typeof navigation?.run !== 'function') return { ...base, success: false, reason: 'navigation-unavailable', minimapReason };
+      navigation.run('move', { x: tx / width, y: ty / height, resumeAuto: false });
+      return { ...base, ready: false, leg, command: 'navigation', minimapReason, reason: 'world-boss-walk-requested' };
+    };
+    // Boss room centre walk (user 2026-12-21): hold W until the minimap Y reaches minY. Held on its own timer, so
+    // Auto being on (or turned on by the controller) does not stop it; the controller renews the lease every tick.
+    let bossWalkTimer = null; let bossWalkLeaseAt = 0; let bossWalkHeld = false; let bossWalkPressedAt = 0; let bossWalkMinY = 35;
+    const releaseBossWalk = () => {
+      if (bossWalkTimer !== null) { clearTimeout(bossWalkTimer); bossWalkTimer = null; }
+      bossWalkLeaseAt = 0;
+      if (bossWalkHeld) { dispatchFarmWalkKey('keyup', 'W'); bossWalkHeld = false; }
+    };
+    const bossWalkInRoom = (loc) => [loc?.mapKey, loc?.mapName, loc?.mapTip, bossScene()?.area].some((value) => isBreachArea(value));
+    const bossWalkTick = () => {
+      bossWalkTimer = null;
+      if (!bossWalkLeaseAt || Date.now() - bossWalkLeaseAt > 3000) { releaseBossWalk(); return; }
+      const loc = readLocation(false);
+      if (!bossWalkInRoom(loc) || readCharacterLifeState().lifeState === 'dead' || (Number.isFinite(loc.y) && loc.y >= bossWalkMinY)) { releaseBossWalk(); return; }
+      if (!bossWalkHeld) { dispatchFarmWalkKey('keydown', 'W'); bossWalkHeld = true; bossWalkPressedAt = Date.now(); }
+      else if (Date.now() - bossWalkPressedAt >= 1500) {
+        // Press again now and then in case the game dropped the held key (Auto, focus change).
+        dispatchFarmWalkKey('keyup', 'W'); dispatchFarmWalkKey('keydown', 'W'); bossWalkPressedAt = Date.now();
+      }
+      bossWalkTimer = setTimeout(bossWalkTick, 100);
+    };
+    const worldBossHoldW = (minYValue, release) => {
+      if (release === true) { releaseBossWalk(); return { success: true, ready: false, holding: false, reason: 'boss-walk-released' }; }
+      const minY = Number.isFinite(Number(minYValue)) && Number(minYValue) > 0 ? Number(minYValue) : 35;
+      bossWalkMinY = minY;
+      const loc = readLocation(false);
+      if (!Number.isFinite(loc.y)) { releaseBossWalk(); return { success: false, ready: false, holding: false, reason: loc.error || 'coordinates-unavailable' }; }
+      if (loc.y >= minY) { releaseBossWalk(); return { success: true, ready: true, holding: false, x: loc.x, y: loc.y, minY, reason: 'boss-centre-reached' }; }
+      if (!bossWalkInRoom(loc)) { releaseBossWalk(); return { success: false, ready: false, holding: false, x: loc.x, y: loc.y, minY, reason: 'not-in-boss-room' }; }
+      if (readCharacterLifeState().lifeState === 'dead') { releaseBossWalk(); return { success: false, ready: false, holding: false, x: loc.x, y: loc.y, minY, reason: 'world-boss-walk-not-alive' }; }
+      bossWalkLeaseAt = Date.now();
+      if (bossWalkTimer === null) bossWalkTick();
+      return { success: true, ready: false, holding: bossWalkHeld, x: loc.x, y: loc.y, minY, reason: 'holding-w' };
+    };
+    // Who the character has selected (#target-frame). Used to check that Auto is hitting the boss and not a mob.
+    const readTargetFrame = () => {
+      const frame = document.getElementById('target-frame');
+      if (!frame || !isVisible(frame)) return { visible: false, name: '', monster: false };
+      const name = frame.querySelector('.tf-name')?.textContent?.trim() || '';
+      const monster = Boolean(frame.querySelector('.tf-portrait.mob'));
+      return { visible: Boolean(name), name, monster };
+    };
     const applyAutoPolicy = () => {
       const current = farmState().auto;
       if (current !== 'true' && current !== 'false') return { success: false, changed: false, reason: 'auto-state-unavailable' };
@@ -1456,7 +1599,7 @@ function pageBridgeSource() {
       // (e.g. it was switched back on mid-walk), turn it off before moving instead of waiting for it.
       if (gameAutoActive && !autoPolicyEnabled) { applyAutoPolicy(); gameAutoActive = readGameAuto(); }
       const movement = sceneMovementState(scene);
-      if (scene && gameAutoActive && autoPolicyEnabled && !farmDestinationKey && !farmCanvasDestinationKey && !farmWalkKeys.size
+      if (scene && anchor.autoWhileWalking !== true && gameAutoActive && autoPolicyEnabled && !farmDestinationKey && !farmCanvasDestinationKey && !farmWalkKeys.size
         && movement.active && !movement.stalled) {
         return { success: true, arrived: false, reason: 'waiting-for-existing-game-movement' };
       }
@@ -1762,10 +1905,12 @@ function pageBridgeSource() {
         if (request.action === 'worldBossEnter') return worldBossEnter(request.method, request.force === true).then((result) => ({ ...result, requestId: request.requestId, action: request.action, phase: 'world-boss-enter', timestamp: new Date().toISOString() }));
         if (request.action === 'worldBossEnsureAuto') return worldBossEnsureAuto().then((result) => ({ ...result, requestId: request.requestId, action: request.action, phase: 'world-boss-auto', timestamp: new Date().toISOString() }));
         if (request.action === 'worldBossPrepareReturn') return worldBossPrepareReturn().then((result) => ({ ...result, requestId: request.requestId, action: request.action, phase: 'world-boss-return-preparation', timestamp: new Date().toISOString() }));
+        if (request.action === 'worldBossWalkToBoss') return { ...worldBossWalkToBoss(request.leg), target: readTargetFrame(), bossName: (() => { const sc = bossScene(); const b = Object.values(sc?.mobs || {}).find((mob) => mob?.body?.getData?.('worldBoss') === true); return String(b?.name || b?.displayName || b?.body?.getData?.('name') || ''); })(), requestId: request.requestId, action: request.action, phase: 'world-boss-walk-to-boss', timestamp: new Date().toISOString() };
         if (request.action === 'worldBossApproach') return { ...worldBossApproach(), requestId: request.requestId, action: request.action, phase: 'world-boss-approach', timestamp: new Date().toISOString() };
         if (request.action === 'worldBossRevive') return worldBossRevive(request.attempt).then((result) => ({ ...result, requestId: request.requestId, action: request.action, phase: 'world-boss-revive', timestamp: new Date().toISOString() }));
         if (request.action === 'worldBossWalkCenter') return worldBossWalkCenter(request.ms).then((result) => ({ ...result, requestId: request.requestId, action: request.action, phase: 'world-boss-walk-center', timestamp: new Date().toISOString() }));
         if (request.action === 'worldBossPosition') { const loc = readLocation(false); return { success: Number.isFinite(loc?.y), x: loc?.x, y: loc?.y, requestId: request.requestId, action: request.action, phase: 'world-boss-position', timestamp: new Date().toISOString() }; }
+        if (request.action === 'worldBossHoldW') return { ...worldBossHoldW(request.minY, request.release), requestId: request.requestId, action: request.action, phase: 'world-boss-hold-w', timestamp: new Date().toISOString() };
         if (request.action === 'worldBossAutoOff') return { ...worldBossAutoOff(), requestId: request.requestId, action: request.action, phase: 'world-boss-auto-off', timestamp: new Date().toISOString() };
         if (request.action === 'worldBossExit') return worldBossExit().then((result) => ({ ...result, requestId: request.requestId, action: request.action, phase: 'world-boss-exit', timestamp: new Date().toISOString() }));
         if (request.action === 'worldBossSetRange') return setFarmRange(request.rangeEnabled, request.rangeRadius, true).then((result) => ({ ...result, requestId: request.requestId, action: request.action, phase: 'world-boss-range', timestamp: new Date().toISOString() }));

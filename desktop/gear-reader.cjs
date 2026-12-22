@@ -9,7 +9,7 @@ function gearReadScript(token) {
     };
     const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
     const saver = () => visible(document.getElementById('battery-saver'));
-    const grid = () => document.querySelector('.bag-grid');
+    const grid = () => document.querySelector('#inventory-window .bag-grid') || document.querySelector('.bag-grid');
     const gridWindow = () => grid()?.closest('[data-window], .window, [role="dialog"]') || grid();
     const canceled = () => window.__lumivaraGearReadToken !== opToken;
     window.__lumivaraGearReadToken = opToken;
@@ -140,7 +140,9 @@ function normalizeWornGear(raw) {
     main: Object.fromEntries(Object.entries(raw.main && typeof raw.main === 'object' ? raw.main : {}).filter(([, value]) => Number.isFinite(Number(value))).map(([key, value]) => [key.replace(/^stat/, ''), Number(value)])),
     rollStat: quality ? quality[1].toLowerCase() : '', rollValue: quality ? Number(quality[2]) : 0, rollMax: quality ? Number(quality[3]) : 0,
     refineGain: parseRefineGain(raw.label),
-    equipped: String(raw.worn).trim() === 'E', source: String(raw.worn).trim() === 'E' ? 'worn' : 'preset',
+    // The game marks equipped slots with an "E" badge and preset slots with data-kind="preset" plus a "P" badge; anything else is plain bag gear.
+    equipped: String(raw.worn).trim() === 'E',
+    source: String(raw.worn).trim() === 'E' ? 'worn' : (raw.kind === 'preset' || String(raw.worn).trim() === 'P') ? 'preset' : 'bag',
   };
 }
 

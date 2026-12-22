@@ -158,3 +158,17 @@ test('farm clock starts at the first junk after a reset, not at the reset', asyn
   assert.equal(r.started, true); assert.equal(r.elapsedSec, 60); // 60 s after the first junk
   assert.equal(r.perMin, 200);
 });
+
+test('counts own kills per minute since the first kill and resets them with the farm meter', async () => {
+  const junk = await make({});
+  const t0 = new Date(2026, 11, 21, 10, 0).getTime();
+  await junk.addGains({ name: 'A', gains: [], kills: [t0, t0 + 1000], now: t0 + 1000 });
+  await junk.addGains({ name: 'A', gains: [], kills: [t0 + 30_000, t0 + 60_000], now: t0 + 60_000 });
+  let rates = await junk.rates({ now: t0 + 2 * MIN });
+  assert.equal(rates.a.kills, 4);
+  assert.equal(rates.a.killsPerMin, 2);
+  junk.resetSession('A', t0 + 2 * MIN);
+  rates = await junk.rates({ now: t0 + 3 * MIN });
+  assert.equal(rates.a.kills, 0);
+  assert.equal(rates.a.killsPerMin, null);
+});

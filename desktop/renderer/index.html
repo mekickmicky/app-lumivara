@@ -81,12 +81,8 @@
             </div>
           </header>
           <p id="panel-error" class="panel-error" role="alert" hidden></p>
-          <section class="status-strip" aria-label="สถานะของบัญชีที่เลือก">
-            <div class="status-item"><span>หน้าเกม</span><strong id="active-account-state" class="account-state">กำลังเริ่ม</strong></div>
-            <div class="status-item"><span>จุดฟาร์ม</span><strong>ยังไม่กำหนด</strong></div>
-            <div class="status-item"><span>Auto Farm</span><strong>ยังไม่พร้อม</strong></div>
-            <div class="status-item" hidden><span>Buff</span><strong>ยังไม่พร้อม</strong></div>
-          </section>
+          <!-- Farm numbers + controls of the selected account; filled by renderGameStrip() in renderer.js. -->
+          <section id="game-strip" class="status-strip game-strip" aria-label="การฟาร์มของบัญชีที่เลือก"></section>
           <div id="game-stage" class="game-stage">
             <div id="game-viewport" class="game-viewport"></div>
           </div>
@@ -112,7 +108,7 @@
       <p id="farm-shortcut-message" class="settings-status" role="status"></p>
     </dialog>
     <dialog id="inventory-dialog" class="settings-dialog inventory-dialog" aria-labelledby="inventory-title">
-      <header><div><span class="eyebrow">INVENTORY</span><h2 id="inventory-title">คลังอุปกรณ์ทุกตัวละคร</h2></div><div class="panel-actions"><button id="inventory-sync" class="icon-action text-action" type="button" title="ดึงข้อมูลคลัง/กระเป๋าล่าสุดจาก Explorer ของเกม">ซิงก์ข้อมูล</button><button id="inventory-read-gear" class="icon-action text-action" type="button" title="เปิดกระเป๋าในเกมเพื่ออ่าน Preset และของที่สวม ทีละตัวละคร">อ่านของที่สวม</button><button id="sell-open" class="icon-action text-action" type="button" title="รายการอุปกรณ์น่าขายพร้อมราคาประเมิน">ขายของ</button><button id="inventory-close" class="icon-action" type="button" aria-label="ปิด" title="ปิด"><svg class="icon-svg icon-x" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div></header>
+      <header><div><span class="eyebrow">INVENTORY</span><h2 id="inventory-title">คลังอุปกรณ์ทุกตัวละคร</h2></div><div class="panel-actions"><button id="inventory-sync" class="icon-action text-action" type="button" title="ดึงข้อมูลคลัง/กระเป๋าล่าสุดจาก Explorer ของเกม">ซิงก์ข้อมูล</button><button id="inventory-read-gear" class="icon-action text-action" type="button" title="เปิดกระเป๋าในเกมเพื่ออ่าน Preset และของที่สวม ทีละตัวละคร">อ่านของที่สวม</button><button id="sell-open" class="icon-action text-action" type="button" title="รายการอุปกรณ์น่าขายพร้อมราคาประเมิน">ขายของ</button><button id="triage-open" class="icon-action text-action" type="button" title="คัดอุปกรณ์ Tier VI เป็น ขาย / ย่อย / รอดู / เก็บ (แนะนำอย่างเดียว ไม่กดในเกม)">จัดของ</button><button id="inventory-close" class="icon-action" type="button" aria-label="ปิด" title="ปิด"><svg class="icon-svg icon-x" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div></header>
       <nav id="inventory-tabs" class="inv-tabs" aria-label="ตัวละคร"></nav>
       <p id="inventory-status" class="settings-status" role="status"></p>
       <div class="inv-layout">
@@ -134,6 +130,19 @@
       <p id="sell-status" class="settings-status" role="status"></p>
       <p id="sell-summary" class="sell-summary" role="status"></p>
       <div id="sell-list" class="sell-list"></div>
+    </dialog>
+    <dialog id="triage-dialog" class="settings-dialog sell-dialog triage-dialog" aria-labelledby="triage-title">
+      <header><div><span class="eyebrow">SORT ITEMS</span><h2 id="triage-title">จัดของ (ขาย / ย่อย / รอดู / เก็บ)</h2></div><div class="panel-actions"><button id="triage-refresh" class="icon-action text-action" type="button">คัดใหม่</button><button id="triage-close" class="icon-action" type="button" aria-label="ปิด" title="ปิด"><svg class="icon-svg icon-x" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div></header>
+      <div class="sell-tools">
+        <div id="triage-tabs" class="triage-tabs"></div>
+        <label>ตัวละคร <select id="triage-character"><option value="all">ทุกตัวละคร</option></select></label>
+        <label>ที่เก็บ <select id="triage-source"><option value="all">กระเป๋า + คลัง</option><option value="bag">เฉพาะกระเป๋า</option><option value="storage">เฉพาะคลัง</option></select></label>
+        <label>ขายเมื่อราคา ≥ <input id="triage-min" type="number" min="0" step="1000" value="10000"></label>
+        <button id="triage-copy" class="icon-action text-action" type="button">คัดลอกรายการในแท็บนี้</button>
+      </div>
+      <p id="triage-status" class="settings-status" role="status"></p>
+      <div id="triage-summary" class="triage-summary"></div>
+      <div id="triage-list" class="sell-list"></div>
     </dialog>
     <dialog id="stats-dialog" class="settings-dialog stats-dialog" aria-labelledby="stats-title">
       <header><div><span class="eyebrow">STATISTICS</span><h2 id="stats-title">สถิติ</h2></div><div class="panel-actions"><button class="icon-action text-action" type="button" data-stats-days="1">วันนี้</button><button class="icon-action text-action" type="button" data-stats-days="7">7 วัน</button><button class="icon-action text-action" type="button" data-stats-days="30">30 วัน</button><button id="stats-refresh" class="icon-action text-action" type="button">รีเฟรช</button><button id="stats-close" class="icon-action" type="button" aria-label="ปิด" title="ปิด"><svg class="icon-svg icon-x" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div></header>

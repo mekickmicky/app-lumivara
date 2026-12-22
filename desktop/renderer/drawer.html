@@ -25,6 +25,10 @@
           <summary>จุดฟาร์มของบัญชีนี้</summary>
           <div class="farm-group-body">
           <form id="farm-point-form">
+            <div id="farm-preset-edit" class="farm-preset-edit" hidden>
+              <label class="field-label" for="farm-preset-edit-name">กำลังแก้ Preset</label>
+              <div class="farm-preset-edit-row"><input id="farm-preset-edit-name" type="text" maxlength="40" aria-label="ชื่อ Preset ที่กำลังแก้" /><button id="farm-preset-edit-cancel" class="icon-action" type="button" aria-label="ยกเลิกการแก้ Preset" title="ยกเลิกการแก้ Preset"><svg class="icon-svg icon-x" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div>
+            </div>
             <label class="field-label" for="farm-point-map">Map</label>
             <select id="farm-point-map" required><option value="">เลือก Map ฟาร์ม</option></select>
             <div class="form-grid three">
@@ -93,11 +97,10 @@
           <label class="field-label" for="world-boss-return-class">อาชีพหลังออกจากบอส</label><select id="world-boss-return-class"><option value="">อาชีพเดิมก่อนเข้าบอส</option></select>
           <p id="world-boss-message" class="action-status" role="status" hidden></p>
           <p class="drawer-state">หลังออกจากห้องบอส จะเดินกลับ Preset จุดฟาร์มที่เลือกไว้บน Dashboard ล่าสุด</p>
-          <button id="world-boss-check-entry" class="primary" type="button" title="เช็กทุกวิธีเข้าห้องบอสโดยไม่เข้าจริง ใช้ได้แม้บอสยังไม่เกิด">ทดสอบวิธีเข้าห้องบอส</button>
           <p id="world-boss-entry-methods" class="drawer-state">วิธีเข้าห้อง: รอข้อมูล</p>
-          <div class="subsection-heading"><h3>ทดสอบเข้าห้องทีละวิธี (เข้าจริง ถ้าเข้าได้จะออกให้ทันที)</h3></div>
-          <div id="world-boss-method-tests" class="world-boss-method-tests">
-            <button type="button" data-wb-method="socket">ทดสอบเข้าห้อง (websocket)</button>
+          <div class="world-boss-log-box">
+            <p class="world-boss-log-title">เช็คขั้นตอนรอบล่าสุด <span id="world-boss-round-at"></span></p>
+            <ol id="world-boss-checklist" class="world-boss-checklist"></ol>
           </div>
           <div class="world-boss-log-box">
             <p class="world-boss-log-title">บันทึกขั้นตอน World Boss <span id="world-boss-log-count">0</span>/200 รายการ</p>
@@ -121,6 +124,7 @@
           <label class="field-label" for="pk-safe-class">อาชีพเมื่อพื้นที่ปลอดภัย</label><select id="pk-safe-class"></select>
           <div class="option-row"><label for="pk-use-divine-scroll">ใช้ Divine Scroll เมื่อคนในรายชื่อ PK มาใกล้</label><label class="switch"><input id="pk-use-divine-scroll" type="checkbox" /><span class="switch-track"></span></label></div>
           <div class="option-row"><label for="pk-use-berserk">ใช้ Berserk (ยาเร่ง) เมื่อคนในรายชื่อ PK มาใกล้</label><label class="switch"><input id="pk-use-berserk" type="checkbox" /><span class="switch-track"></span></label></div>
+          <div class="option-row"><label for="pk-watch-leader" title="ถ้าเป้าที่เลือกเป็นมอนสเตอร์และชื่อมีคำว่า leader จะสลับเป็นอาชีพเมื่อพบผู้เล่นที่เฝ้าดู ใช้ร่วมกับสวิตช์สลับอาชีพอัตโนมัติ">ตรวจดู leader (มอนสเตอร์ที่เลือกเป็นเป้า)</label><label class="switch"><input id="pk-watch-leader" type="checkbox" /><span class="switch-track"></span></label></div>
           <p id="pk-status" class="drawer-state">รออ่านสถานะ PK</p>
           <div id="pk-diagnostics" class="drawer-state" aria-live="polite">สถานะเซฟโหมด/รายชื่อ: รอข้อมูล</div>
           <h3 class="pk-nearby-title">คนใกล้เคียง</h3>

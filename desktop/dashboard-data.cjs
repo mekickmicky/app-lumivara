@@ -158,13 +158,16 @@ const DASHBOARD_POLL_SCRIPT = `(() => {
   const pickerRegionCode = currentRegionRow?.querySelector('.channel-num.channel-code')?.textContent?.trim() || '';
   const regionText = [currentBadge?.getAttribute('data-region'), currentBadge?.getAttribute('aria-label'), currentBadge?.getAttribute('title'), currentBadge?.textContent,
     channelNode?.getAttribute('data-region'), channelNode?.getAttribute('aria-label'), channelNode?.getAttribute('title'), pickerRegionCode].filter(Boolean).join(' ');
-  const regionMatch = regionText.match(/\\b(SEA|EA|EU|NA|AU)\\b/i);
+  // Game server codes: sea, ne, eur, nam, oc.
+  const regionMatch = regionText.match(/\\b(SEA|NE|EUR|NAM|OC)\\b/i);
   // Fallback: the live game socket URL usually names the server (e.g. sea.<host>).
   const pageSocket = window[Symbol.for('app-lumivara.pageSocket')];
   let socketHost = '';
   try { const url = new URL(pageSocket?.url || ''); socketHost = (url.host + url.pathname).slice(0, 120); } catch { socketHost = ''; }
-  const socketRegionMatch = socketHost.match(/(?:^|[^a-z])(sea|ea|eu|na|au)(?:[^a-z]|$)/i);
-  const region = regionMatch ? regionMatch[1].toUpperCase() : socketRegionMatch ? socketRegionMatch[1].toUpperCase() : null;
+  const socketRegionMatch = socketHost.match(/(?:^|[^a-z])(sea|ne|eur|nam|oc)(?:[^a-z]|$)/i);
+  // Primary: the region field of the game's own snapshot packet (seen by the page bridge).
+  const packetRegion = String(window[Symbol.for('app-lumivara.serverRegion')]?.region || '');
+  const region = packetRegion ? packetRegion.toUpperCase() : regionMatch ? regionMatch[1].toUpperCase() : socketRegionMatch ? socketRegionMatch[1].toUpperCase() : null;
   // Premium time left: the crown chip in #status-bar (e.g. "20 วัน"); its tooltip may carry hours too.
   const premiumChip = [...(document.getElementById('status-bar')?.querySelectorAll('.status-chip') || [])].find((chip) => {
     const img = chip.querySelector('img');
@@ -179,7 +182,10 @@ const DASHBOARD_POLL_SCRIPT = `(() => {
   const bagItems = inventoryState && inventoryState.ready ? { ...inventoryState.map } : null;
   const bagGains = inventoryState && inventoryState.gains ? inventoryState.gains.splice(0, 1000) : []; // increases since the last poll
   const bagTrace = inventoryState && inventoryState.trace ? inventoryState.trace.splice(0, 60) : []; // debug: inventory packets seen since the last poll
-  return { storage: storageCurrent, bagItems, bagGains, bagTrace,
+  // Own monster kills seen on the socket since the last poll (timestamps), kept by the page bridge.
+  const killState = window[Symbol.for('lumivara.controller.kills')];
+  const killTimes = killState && Array.isArray(killState.kills) ? killState.kills.splice(0, 2000) : [];
+  return { storage: storageCurrent, bagItems, bagGains, bagTrace, killTimes,
     storageMax: storage ? Number(storage[2].replace(/,/g, '')) : null,
     weight: weight ? Number(weight[1]) : null,
     bagCount: bagSpace ? Number(bagSpace[1].replace(/,/g, '')) : null,
@@ -240,8 +246,9 @@ function normalizeDashboardData(data, now = Date.now()) {
   const bagGains = Array.isArray(data.bagGains)
     ? data.bagGains.filter((row) => row && /^[a-z0-9_]{1,80}$/.test(row.id) && Number.isFinite(row.n) && row.n > 0 && Number.isFinite(row.at)).slice(0, 1000).map((row) => ({ id: row.id, n: row.n, at: row.at, before: row.before, after: row.after, via: row.via })) : [];
   const bagTrace = Array.isArray(data.bagTrace) ? data.bagTrace.slice(0, 60) : [];
+  const killTimes = Array.isArray(data.killTimes) ? data.killTimes.filter((at) => Number.isFinite(at) && at > 0 && at <= now + 60_000).slice(0, 2000) : [];
   return {
-    bagItems, bagGains, bagTrace,
+    bagItems, bagGains, bagTrace, killTimes,
     storage: numericOrNull(data.storage), storageMax: numericOrNull(data.storageMax),
     premiumText: Array.isArray(data.premiumTexts) && typeof data.premiumTexts[0] === 'string' ? data.premiumTexts[0].slice(0, 60) : '',
     premiumHours: numericOrNull(parsePremiumRemaining(data.premiumTexts)),
@@ -274,7 +281,7 @@ function normalizeDashboardData(data, now = Date.now()) {
         channel: Number.isSafeInteger(data.location.channel) && data.location.channel > 0 ? data.location.channel : null,
         channelType: data.location.channelType === 'pk' ? 'pk' : 'normal' } : null,
     channel: Number.isSafeInteger(data.channel) && data.channel > 0 ? data.channel : null,
-    channelType: data.channelType === 'pk' ? 'pk' : 'normal', region: ['SEA','EA','EU','NA','AU'].includes(data.region) ? data.region : null,
+    channelType: data.channelType === 'pk' ? 'pk' : 'normal', region: ['SEA','NE','EUR','NAM','OC'].includes(data.region) ? data.region : null,
     farmMeter, statusDerived, sampledAt: new Date(sampledAt).toISOString(),
   };
 }

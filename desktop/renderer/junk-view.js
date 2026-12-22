@@ -35,6 +35,14 @@ export function createJunkView({ api, root, setStatus }) {
     check.addEventListener('change', () => { onlyUnpriced = check.checked; renderRows(); });
     unpricedLabel.append(check, document.createTextNode(' เฉพาะที่ยังไม่มีราคา'));
     bar.append(search, unpricedLabel); sec.append(bar);
+    // Move prices between computers: copy here, paste on the other one.
+    const move = el('div', 'junk-filter');
+    const box = el('textarea', 'junk-search'); box.rows = 2; box.placeholder = 'วางราคาที่คัดลอกมาจากอีกเครื่องตรงนี้ แล้วกด "นำเข้าราคา"';
+    const copyButton = el('button', 'icon-action text-action', 'คัดลอกราคาทั้งหมด'); copyButton.type = 'button';
+    copyButton.addEventListener('click', async () => { const text = await api.exportJunkPrices(); box.value = text || ''; box.select(); try { await navigator.clipboard.writeText(text || ''); setStatus('คัดลอกราคาแล้ว (อยู่ในช่องด้านข้างด้วย)'); } catch { setStatus('คัดลอกอัตโนมัติไม่ได้ ให้ copy จากช่องข้อความ'); } });
+    const importButton = el('button', 'icon-action text-action', 'นำเข้าราคา'); importButton.type = 'button';
+    importButton.addEventListener('click', async () => { const count = await api.importJunkPrices(box.value); setStatus(count >= 0 ? `นำเข้าราคาแล้ว ${count} รายการ` : 'ข้อความราคาไม่ถูกต้อง'); if (count >= 0) await refresh(); });
+    move.append(box, copyButton, importButton); sec.append(move);
     const holder = el('div'); sec.append(holder);
     function renderRows() {
       holder.replaceChildren();

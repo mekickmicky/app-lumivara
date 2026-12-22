@@ -29,7 +29,7 @@ function canonicalMapKey(value, learned = {}) {
   return learned[head] || MAP_NAME_ALIASES[head] || head;
 }
 
-function createAutoFarmController({ request, report = () => {}, onTraveling = async () => {}, chooseChannel = async () => null, now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout }) {
+function createAutoFarmController({ request, report = () => {}, onTraveling = async () => {}, onWalkAuto = async () => {}, chooseChannel = async () => null, now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout }) {
   let generation = 0; let enabled = false; let stopping = false; let phase = 'OFF'; let error = ''; let timer = null; let running = false;
   let lastReviveRequestAt = 0;
   let point = null; let config = {}; let deadHandled = false; let reviveWaitSince = 0; let lifeUnknownSince = 0; let retries = 0; let mapTravelRequested = ''; let mapTravelStartedAt = 0; let travelAttempts = 0; let lastProgress = null; let missingLocationSince = 0; let nextPollDelay = 1000;
@@ -71,12 +71,22 @@ function createAutoFarmController({ request, report = () => {}, onTraveling = as
     if (!result.success && result.reason !== 'cancelled') throw new Error(result.reason || 'farm-movement-cleanup-failed');
   };
   let traveling = false;
+  // User choice 2026-12-17: on the farm map Auto stays on while walking to the spot (mobs there attack first;
+  // walking with Auto off got characters killed). Auto is held off only while crossing maps.
+  let walkAuto = false;
+  const setWalkAuto = async (value) => {
+    const next = value === true;
+    if (walkAuto === next) return;
+    walkAuto = next;
+    try { await onWalkAuto(next); } catch {}
+  };
   const setTraveling = async (value, token = null) => {
     if (traveling === (value === true)) return;
     const next = value === true;
     if (!next) {
       // Leaving travel must always end in "not traveling", even if cleanup (Save Mode restore etc.) fails,
       // otherwise every later stop/start keeps retrying it and the farm gets stuck.
+      walkAuto = false;
       try { await onTraveling(false); } finally { traveling = false; }
       return;
     }
@@ -190,6 +200,7 @@ function createAutoFarmController({ request, report = () => {}, onTraveling = as
       }
       if (lifeState === 'alive' && !deadHandled) deadSince = null;
       if (lifeState === 'dead') {
+        await setWalkAuto(false);
         lifeUnknownSince = 0;
         await releaseMovement(token, current.walkKeysHeld);
         if (current.auto !== 'true') await setTraveling(true, token);
@@ -383,6 +394,7 @@ function createAutoFarmController({ request, report = () => {}, onTraveling = as
       // Only switch Lock off when it is actually on; an unreadable Lock right after a warp must not stall the walk.
       if (current.lock === 'true') await setControl('lock', false, token);
       if (!mapMatches) {
+        await setWalkAuto(false);
         exactFarmCellArrival = false;
         nextPollDelay = 200;
         emit(mapTravelRequested ? 'WAITING_FOR_MAP' : 'RETURNING_TO_MAP');
@@ -417,13 +429,16 @@ function createAutoFarmController({ request, report = () => {}, onTraveling = as
       if (!lastProgress || lastProgress.mapKey !== current.mapKey || Math.abs(lastProgress.x - Number(current.x)) > 0.05 || Math.abs(lastProgress.y - Number(current.y)) > 0.05) lastProgress = { mapKey: current.mapKey, x: Number(current.x), y: Number(current.y), at: now() };
       else if (now() - lastProgress.at >= 2500) {
         travelAttempts += 1;
-        if (travelAttempts > 3) { await pauseAndRetry('farm-movement-stalled', token); return; }
+        // With Auto on the character stops to fight on the way; that is not a stalled walk.
+        if (walkAuto) travelAttempts = 0;
+        else if (travelAttempts > 3) { await pauseAndRetry('farm-movement-stalled', token); return; }
         lastProgress = { ...lastProgress, at: now() };
         emit('RETRYING', `movement-no-progress (${travelAttempts}/3)`);
       }
+      if (traveling && !deadHandled && config.walkWithAuto !== false) await setWalkAuto(true);
       emit('RETURNING_TO_POINT');
       nextPollDelay = 350;
-      const step = await call('farmTravelStep', { anchor: { mapKey: point.mapKey, mapName: point.mapName, x: point.x, y: point.y, tolerance: config.arrivalTolerance ?? ARRIVAL_TOLERANCE_CELLS } }, token);
+      const step = await call('farmTravelStep', { anchor: { mapKey: point.mapKey, mapName: point.mapName, x: point.x, y: point.y, tolerance: config.arrivalTolerance ?? ARRIVAL_TOLERANCE_CELLS, autoWhileWalking: walkAuto } }, token);
       if (!step.success) throw new Error(step.reason || 'farm-movement-unavailable');
       if (step.reason === 'waiting-for-existing-game-movement') {
         lastProgress = null; travelAttempts = 0; nextPollDelay = 350;

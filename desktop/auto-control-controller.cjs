@@ -18,8 +18,11 @@ function createAutoControlController({ request, report = () => {}, setTimer = se
   let generation = 0;
   let running = false;
   let retryDelay = intervalMs;
+  // Held while the app walks back to the farm spot on the farm map: the game drops Auto when a walk
+  // command is sent, and switching it back on mid-walk cancels the walk. Turning Auto off is still allowed.
+  let held = false;
 
-  const snapshot = () => ({ enabled, actual, phase, error, managed: true, updatedAt: Date.now() });
+  const snapshot = () => ({ enabled, actual, phase, error, held, managed: true, updatedAt: Date.now() });
   const publish = () => report(snapshot());
   const schedule = (token, delay = intervalMs) => {
     if (disposed || !ready || token !== generation) return;
@@ -41,7 +44,9 @@ function createAutoControlController({ request, report = () => {}, setTimer = se
       if (disposed || token !== generation) return;
       actual = observed;
       if (observed === null) throw new Error('auto-state-unavailable');
-      if (observed !== enabled) {
+      if (observed !== enabled && held && enabled) {
+        phase = 'HELD'; error = ''; retryDelay = intervalMs;
+      } else if (observed !== enabled) {
         phase = 'APPLYING'; error = ''; publish();
         const response = await request({ requestId: randomUUID(), action: 'farmSetAuto', enabled, isCurrent: () => !disposed && token === generation });
         if (disposed || token !== generation) return;
@@ -52,7 +57,7 @@ function createAutoControlController({ request, report = () => {}, setTimer = se
         actual = verified;
         if (verified !== enabled) throw new Error('auto-readback-mismatch');
       }
-      phase = actual === enabled ? 'SYNCED' : 'APPLYING'; error = ''; retryDelay = intervalMs;
+      if (phase !== 'HELD' || actual === enabled) { phase = actual === enabled ? 'SYNCED' : 'APPLYING'; error = ''; retryDelay = intervalMs; }
     } catch (failure) {
       if (disposed || token !== generation) return;
       phase = 'ERROR'; error = failure?.message || 'auto-control-failed'; retryDelay = Math.min(MAX_RETRY_MS, Math.max(intervalMs, retryDelay * 2));
@@ -88,12 +93,24 @@ function createAutoControlController({ request, report = () => {}, setTimer = se
     if (ready) void reconcile(generation);
     return snapshot();
   };
+  const setHeld = (value) => {
+    const next = value === true;
+    if (held === next) return snapshot();
+    held = next;
+    generation += 1;
+    if (timer !== null) clearTimer(timer);
+    timer = null;
+    phase = ready ? 'CHECKING' : 'WAITING_FOR_GAME'; error = '';
+    publish();
+    if (ready) void reconcile(generation);
+    return snapshot();
+  };
   const dispose = () => {
     disposed = true; ready = false; generation += 1;
     if (timer !== null) clearTimer(timer);
     timer = null;
   };
-  return { setDesired, setReady, reconcile: () => reconcile(generation), dispose, snapshot };
+  return { setDesired, setReady, setHeld, reconcile: () => reconcile(generation), dispose, snapshot };
 }
 
 module.exports = { createAutoControlController, DEFAULT_INTERVAL_MS, MAX_RETRY_MS };

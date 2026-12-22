@@ -42,11 +42,14 @@ function normalizeGear(raw, source) {
     max: Number.isFinite(quality.max) ? quality.max : 0,
     top: Array.isArray(raw.top) ? raw.top.map((key) => String(key).slice(0, 24)).slice(0, 12) : [],
     refineGain: numericMap(raw.refineGain),
-    source,
+    worn: raw.worn === true,
+    at: String(raw.at || '').slice(0, 24),
+    // The Explorer's bag list includes equipped pieces, flagged worn:true; label them so they never read as "in the bag".
+    source: source === 'bag' && raw.worn === true ? 'worn' : source,
   };
 }
 
-// Keeps wearable gear only (bag + storage), as a small per-character snapshot.
+// Keeps wearable gear only (storage + bag, where equipped bag pieces get source 'worn'), as a small per-character snapshot.
 function buildSnapshot(characterName, data, now = Date.now()) {
   const gear = [
     ...(Array.isArray(data?.storage?.gear) ? data.storage.gear : []).map((item) => normalizeGear(item, 'storage')),

@@ -7,6 +7,7 @@ const MAIN_STATS = ['str', 'agi', 'vit', 'int', 'dex', 'luk'];
 const SLOT_LABEL = { sword: 'อาวุธ', shield: 'มือซ้าย/ธนู', ammo: 'กระสุน', head: 'หัวบน', face: 'หัวกลาง', mouth: 'หัวล่าง', armor: 'ลำตัว', garment: 'ผ้าคลุม', shoes: 'รองเท้า', accessory1: 'เครื่องประดับ', accessory2: 'เครื่องประดับ' };
 const SOURCE_LABEL = { storage: 'คลัง', bag: 'กระเป๋า', preset: 'Preset', worn: 'สวมอยู่' };
 const PRESET_KEY = 'lumivara-inventory-filter-presets';
+const READ_GEAR_REASON = { 'no-gear-found': 'เปิดกระเป๋าได้แต่ไม่พบอุปกรณ์สักชิ้น (หน้าเกมอาจเปลี่ยน) ข้อมูลเดิมยังอยู่' };
 const iconCache = new Map();
 const GRADE_NAME = ['Common', 'Rare', 'Epic', 'Mythic', 'Perfect'];
 const SET_INFO = {};
@@ -116,8 +117,20 @@ function fromWorn(gear, character) {
 export function buildItems(snapshots) {
   const items = [];
   for (const snapshot of snapshots) {
-    for (const gear of snapshot.gear || []) items.push(fromMcp(gear, snapshot.characterName));
-    for (const gear of snapshot.worn || []) items.push(fromWorn(gear, snapshot.characterName));
+    const explorer = (snapshot.gear || []).map((gear) => fromMcp(gear, snapshot.characterName));
+    items.push(...explorer);
+    // The Explorer's bag list also holds pieces that are worn or in a preset; the in-game read knows which. Show each piece once,
+    // under its real place: match by serial first, then by base name + refine + tier.
+    const sameBase = (a, b) => a.base.toLowerCase() === b.base.toLowerCase() && a.refine === b.refine && (a.tier || 0) === (b.tier || 0);
+    const used = new Set();
+    for (const gear of snapshot.worn || []) {
+      const dom = fromWorn(gear, snapshot.characterName);
+      const free = (item) => (item.source === 'bag' || item.source === 'worn') && !used.has(item);
+      const match = (gear.serial && explorer.find((item) => free(item) && item.key.endsWith(`:mcp:${gear.serial}`))) || explorer.find((item) => free(item) && sameBase(item, dom));
+      if (!match) { items.push(dom); continue; }
+      used.add(match); match.source = dom.source;
+      if (!match.level) match.level = dom.level;
+    }
   }
   // Top rolls: the value in the table for the item's tier (2-handed weapons x2) decides; the Explorer's own top flag is only the
   // fallback for stats the table does not cover. Refine bonuses are subtracted first.
@@ -149,6 +162,8 @@ export function matchesFilter(item, filter) {
   if (filter.traits.includes('refined') && item.refine <= 0) return false;
   if (filter.traits.includes('carded') && !item.cards.length) return false;
   if (filter.traits.includes('topRoll') && item.topKeys.size === 0) return false;
+  if (filter.traits.includes('twoMain') && MAIN_STATS.filter((key) => (item.stats[key] || 0) > 0).length < 2) return false;
+  if (filter.traits.includes('special') && !Object.entries(item.stats).some(([key, value]) => groupOf(key) === 'special' && value > 0)) return false;
   if (filter.tiers.length && !filter.tiers.includes(String(item.tier))) return false;
   if (filter.sets.length && !filter.sets.includes(item.set)) return false;
   if (filter.slots.length && !filter.slots.includes(item.slot)) return false;
@@ -225,7 +240,7 @@ export function createInventoryView({ api, root, getProfiles, setStatus }) {
       range.appendChild(input);
     }
     refine.appendChild(range); nodes.push(refine);
-    nodes.push(chips('ลักษณะ (ต้องตรงทุกข้อ)', ['refined', 'carded', 'topRoll'], (v) => ({ refined: 'ตีบวกแล้ว', carded: 'มีการ์ด', topRoll: 'มีค่าสูงสุดของ Tier' })[v], 'traits', true));
+    nodes.push(chips('ลักษณะ (ต้องตรงทุกข้อ)', ['refined', 'carded', 'topRoll', 'twoMain', 'special'], (v) => ({ refined: 'ตีบวกแล้ว', carded: 'มีการ์ด', topRoll: 'มีค่าสูงสุดของ Tier', twoMain: 'มีสเตตัสหลัก 2 อย่าง', special: 'มีออปชันพิเศษ' })[v], 'traits', true));
     nodes.push(chips('คุณภาพ (Tier)', ['0', '1', '2', '3', '4', '5', '6'], (v) => v === '0' ? 'ทั่วไป' : `Tier ${Object.keys(ROMAN)[Number(v) - 1]}`, 'tiers'));
     nodes.push(chips('อาชีพ', JOB_LIST, (v) => v, 'jobs', true));
     {
@@ -367,14 +382,27 @@ export function createInventoryView({ api, root, getProfiles, setStatus }) {
   async function readGear() {
     const profiles = getProfiles().filter((profile) => profile.characterName && (activeTab === 'all' || profile.characterName === activeTab));
     if (!profiles.length) { setStatus('ไม่พบบัญชีที่ออนไลน์ของตัวละครนี้'); return; }
+    // refresh() rewrites the status line, so results are collected and shown after it; otherwise a failed read is never seen.
+    const outcomes = [];
     for (const profile of profiles) {
       setStatus(`กำลังอ่านของที่สวมของ ${profile.characterName}…`);
       const result = await api.readGear(profile.id);
-      if (!result?.success) setStatus(`อ่าน ${profile.characterName} ไม่สำเร็จ: ${result?.reason || 'ไม่ทราบสาเหตุ'}${result?.toggles ? ` (ปุ่มที่พบ: ${result.toggles.join(', ')})` : ''}`);
+      if (!result?.success) {
+        const reason = READ_GEAR_REASON[result?.reason] || result?.reason || 'ไม่ทราบสาเหตุ';
+        outcomes.push(`อ่าน ${profile.characterName} ไม่สำเร็จ: ${reason}${result?.toggles ? ` (ปุ่มที่พบ: ${result.toggles.join(', ')})` : ''}`);
+      } else outcomes.push(`อ่าน ${profile.characterName} ได้ ${result.count} ชิ้น`);
       await refresh();
     }
+    setStatus(outcomes.join(' · '));
   }
 
+  // Any click on the inventory screen outside the detail panel closes it; tiles handle their own open/switch/close.
+  root.addEventListener('click', (event) => {
+    if (!detailEl.classList.contains('open')) return;
+    const target = event.target instanceof Element ? event.target : null;
+    if (target && (target.closest('#inventory-detail') || target.closest('.inv-tile'))) return;
+    closeDetail();
+  });
   root.querySelector('#inventory-read-gear').addEventListener('click', () => { void readGear(); });
   root.querySelector('#inventory-preset-save').addEventListener('click', () => {
     const input = root.querySelector('#inventory-preset-name'); const label = input.value.trim().slice(0, 40);

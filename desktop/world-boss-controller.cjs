@@ -24,7 +24,7 @@ const ENTRY_GIVE_UP_MS = 150_000;
 const MAX_ENTRY_ATTEMPTS = 50; // socket only, resent every ENTRY_RESEND_MS until ENTRY_GIVE_UP_MS
 const ENTRY_RESEND_MS = 3000;
 const BOSS_HP_STALL_MS = 15_000;
-const CENTER_MAX_Y = 40;
+const BOSS_CENTRE_MIN_Y = 35; // user 2026-12-21: boss room centre = minimap Y >= 35, reached by holding W
 // While the game is loading a map (likely the boss room) the entry give-up waits, up to this much longer.
 const ENTRY_LOADING_GRACE_MS = 60_000;
 // An event whose entry failed (never got into the room) is tried this many more times before it is latched as done.
@@ -78,7 +78,8 @@ function createWorldBossController({ request, report = () => {}, log = () => {},
   const stepOnce = (key, level, message) => {
     if (key && stepsDone.has(key)) return;
     if (key) stepsDone.add(key);
-    try { step(level, message); } catch {}
+    // The key lets the drawer build the per-round checklist from the log.
+    try { step(level, message, key); } catch (failure) { log(`world boss step log failed: ${failure?.message || failure}`); }
   };
   let lastEventLogged = '';
   let eventWasActive = initialState.eventWasActive === true;
@@ -244,8 +245,9 @@ function createWorldBossController({ request, report = () => {}, log = () => {},
   // Dead in the boss room: press revive, and again every REVIVE_RETRY_MS while still dead (the bridge rotates
   // the press method per attempt). A failed press is not an error: the next tick simply tries again.
   let bossHpSince = 0;
-  // Walk to center only after entering, after a revive, or when our % stalls (stops the y≈40 back-and-forth with Auto).
+  // Walk to the boss after entering, after a revive, when our % stalls, or when Auto drags the character away.
   let needCenter = true;
+  let walkLeg = 1; let walkStalls = 0; let walkLastDistance = null; let walkNote = ''; let lastTargetName = ''; let walkSentAt = 0;
   let bossHpLast = -Infinity; // last seen contribution %
   const checkStates = new Map();
   // Log a loop check only when its result changes.
@@ -253,13 +255,7 @@ function createWorldBossController({ request, report = () => {}, log = () => {},
     if (checkStates.get(name) === ok) return;
     checkStates.set(name, ok);
     const message = ok ? okMessage : badMessage;
-    if (message) stepOnce('', ok ? 'info' : 'warning', message);
-  };
-  const walkCenter = async (token, label) => {
-    const walk = await call('worldBossWalkCenter', { ms: 8000 }, token).catch((failure) => ({ success: false, reason: failure?.message || 'world-boss-walk-failed' }));
-    if (!live(token)) return;
-    if (walk?.success && walk.clicks === 0 && label === 'ตรวจตำแหน่ง') return;
-    stepOnce('', walk?.success ? 'info' : 'warning', walk?.success ? `${label} · กดกลางจอ ${walk.clicks ?? '?'} ครั้ง (y ${walk.startY ?? '?'} → ${walk.endY ?? '?'})` : `${label} แต่กดกลางจอไม่สำเร็จ (${walk?.reason || 'unknown'})`);
+    if (message) { try { step(ok ? 'info' : 'warning', message, `check-${name}`); } catch (failure) { log(`world boss step log failed: ${failure?.message || failure}`); } }
   };
   const reviveInRoom = async (token) => {
     if (lastReviveAt && now() - lastReviveAt < REVIVE_RETRY_MS) {
@@ -276,7 +272,7 @@ function createWorldBossController({ request, report = () => {}, log = () => {},
     if (result?.success) {
       if (attempt > 0) stepOnce('', 'info', `ฟื้นในห้องบอสสำเร็จ (ครั้งที่ ${reviveAttempts})`);
       stepOnce('', 'info', 'ข้อ 2: ฟื้นแล้ว · ลูปจะเช็กตำแหน่ง (ข้อ 4) และ Auto (ข้อ 5) ต่อเอง');
-      checkStates.delete('position'); checkStates.delete('auto'); bossHpSince = 0; needCenter = true;
+      checkStates.delete('position'); checkStates.delete('auto'); bossHpSince = 0; needCenter = true; walkLastDistance = null; walkStalls = 0; walkLeg = 1; walkNote = ''; walkSentAt = 0;
       publish('REVIVING', result.reason || 'world-boss-revived');
       return;
     }
@@ -313,17 +309,18 @@ function createWorldBossController({ request, report = () => {}, log = () => {},
     if (transaction.entryAttempts === 1 || result.moved) stepOnce(`enter-${transaction.entryAttempts}`, result.moved ? 'info' : 'warning', `ครั้งที่ ${transaction.entryAttempts}: เข้าห้องด้วยวิธี "${ENTRY_METHOD_LABELS[method]}"${result.moved ? ' · เกมเริ่มย้ายแมพ' : ' · ส่งแล้วแต่ยังไม่เห็นแมพเปลี่ยน (ไม่แน่ใจ)'}`);
   };
 
-  // Put the farm range and job back while still inside the boss room, once, right before leaving.
+  // Put the job and farm range back while still inside the boss room, once, right before leaving.
   const exitRoom = async (token) => {
     // Only put back what was actually changed inside the confirmed boss room.
     if (transaction && transaction.roomSettingsRestored !== true && (transaction.rangeChanged === true || transaction.roomConfigured === true)) {
       transaction.roomSettingsRestored = true;
-      log('restoring range and job inside the boss room before leaving');
+      // User order (2026-12-19): job back first, then range, then leave the room.
+      log('restoring job then range inside the boss room before leaving');
+      try { await restoreInRoom(transaction); } catch (failure) { log(`restore in room failed: ${failure?.message || failure}`); }
       const range = await call('worldBossSetRange', { rangeEnabled: transaction.rangeEnabled === true, rangeRadius: normalizeRangeRadius(transaction.rangeRadius) }, token);
       if (!range?.success) log(`range restore in room failed: ${range?.reason || 'unknown'}`);
       stepOnce('range-restored', range?.success ? 'info' : 'error', range?.success
         ? `คืนระยะในห้องบอสแล้ว (${transaction.rangeEnabled === true ? `เปิด ${transaction.rangeRadius}` : 'ปิด'})` : `คืนระยะไม่สำเร็จ: ${range?.reason || 'unknown'}`);
-      try { await restoreInRoom(transaction); } catch (failure) { log(`restore in room failed: ${failure?.message || failure}`); }
     }
     const exited = await action('worldBossExit', token, {});
     if (exited?.exited === true && exited.room !== true) stepOnce('left-room', 'info', 'ออกจากห้องบอสแล้ว');
@@ -465,22 +462,42 @@ function createWorldBossController({ request, report = () => {}, log = () => {},
         publish('CONFIGURING');
         try { await configureInRoom(transaction); } catch (failure) { log(`configure in room failed: ${failure?.message || failure}`); }
         if (!live(token)) return;
-        checkStates.clear(); bossHpSince = 0; needCenter = true;
+        checkStates.clear(); bossHpSince = 0; needCenter = true; walkLastDistance = null; walkStalls = 0; walkLeg = 1; walkNote = ''; walkSentAt = 0;
         check('job', true, '', 'ข้อ 3: ตั้งอาชีพ/ระยะในห้องบอสแล้ว');
         return; // next tick reads a fresh state
       }
       // In-room loop (user plan 2026-12-17): one ordered check per tick, act on the first one that fails.
-      // 4. Position: y > 40 means not at the boss yet. Auto off first (Auto pulls the character away), then click the center.
-      if (needCenter && Number.isFinite(state.y) && state.y > CENTER_MAX_Y) {
-        check('position', false, `ข้อ 4: y=${state.y} เกิน ${CENTER_MAX_Y} · ปิด Auto แล้วกดกลางจอ`);
-        if (state.autoOn === true) { await call('worldBossAutoOff', {}, token).catch(() => null); if (!live(token)) return; }
-        await walkCenter(token, 'ข้อ 4');
-        bossHpSince = 0;
-        publish('FIGHTING', `walking-to-center y=${state.y}`);
-        return;
+      // 4. Position (user 2026-12-21): hold W until the minimap Y is at least BOSS_CENTRE_MIN_Y (the room centre).
+      //    The minimap/navigation walk never reached the centre. W stays held while Auto is on, and the Auto
+      //    check (step 5) still runs every tick, so walking does not end the tick.
+      const walkingToCentre = needCenter || !(Number.isFinite(state.y) && state.y >= BOSS_CENTRE_MIN_Y);
+      let holdingW = false;
+      if (walkingToCentre) {
+        const walk = await call('worldBossHoldW', { minY: BOSS_CENTRE_MIN_Y }, token).catch((failure) => ({ success: false, reason: failure?.message || 'world-boss-hold-w-failed' }));
+        if (!live(token)) return;
+        if (walk?.success && walk.ready === true) {
+          needCenter = false; walkNote = '';
+          check('position', true, '', `ข้อ 4: ถึงจุดกลางห้องแล้ว (Y ${walk.y ?? '?'} ≥ ${BOSS_CENTRE_MIN_Y})`);
+          try { step('info', `ข้อ 4 · ถึงจุดกลางห้องแล้ว · Y ${walk.y ?? '?'}`, 'walk-center'); } catch (failure) { log(`world boss step log failed: ${failure?.message || failure}`); }
+        } else {
+          holdingW = walk?.success === true;
+          checkStates.set('position', false);
+          const note = walk?.success ? `ข้อ 4 · กด W เดินไปจุดกลางห้อง · Y ${walk.y ?? '?'} (ต้อง ≥ ${BOSS_CENTRE_MIN_Y})`
+            : `ข้อ 4 · กด W เดินไปจุดกลางห้องไม่ได้ (${walk?.reason || 'unknown'})`;
+          // Log when what is happening changes, not every tick.
+          const noteKey = note.replace(/Y [\d.?]+ /, '');
+          if (noteKey !== walkNote) { walkNote = noteKey; try { step(walk?.success ? 'info' : 'warning', note, walk?.success ? 'walk-progress' : 'walk-center'); } catch (failure) { log(`world boss step log failed: ${failure?.message || failure}`); } }
+          log(`walk-w ${JSON.stringify({ ok: walk?.success, x: walk?.x, y: walk?.y, holding: walk?.holding, reason: walk?.reason })}`);
+          bossHpSince = 0;
+          publish('FIGHTING', `walking-w y=${walk?.y ?? '?'}`);
+          // No return: keep checking/turning on Auto while W is held.
+        }
+      } else {
+        check('position', true, '', 'ข้อ 4: อยู่จุดกลางห้อง');
+        const probe = await call('worldBossWalkToBoss', { leg: 0 }, token).catch(() => null);
+        if (!live(token)) return;
+        if (probe?.target?.name && probe.target.name !== lastTargetName) { lastTargetName = probe.target.name; log(`target frame: ${probe.target.name} (monster=${probe.target.monster}) boss=${probe.bossName || '?'}`); }
       }
-      if (needCenter && Number.isFinite(state.y)) needCenter = false;
-      check('position', true, '', `ข้อ 4: ตำแหน่งผ่าน (y=${state.y ?? '?'})`);
       // 5. Auto on (unless the player turned it off with F).
       if (autoWanted() && state.autoOn !== true) {
         const auto = await call('worldBossEnsureAuto', {}, token).catch(() => null);
@@ -493,17 +510,13 @@ function createWorldBossController({ request, report = () => {}, log = () => {},
       if (autoWanted()) check('auto', true, '', 'ข้อ 5: Auto เปิดอยู่');
       // 6. Really hitting the boss (user 2026-12-17): many players hit it, so boss HP always drops. Our own
       //    contribution % must rise; if it does not move for 15s the character is not attacking.
-      if (autoWanted() && Number.isFinite(state.contributionPercent)) {
+      if (!holdingW && autoWanted() && Number.isFinite(state.contributionPercent)) {
         if (!bossHpSince || state.contributionPercent > bossHpLast) { bossHpSince = now(); bossHpLast = state.contributionPercent; check('hitting', true, '', `ข้อ 6: % ของเราขยับ (${state.contributionPercent}%) · กำลังตี`); }
         else if (now() - bossHpSince >= BOSS_HP_STALL_MS) {
-          check('hitting', false, `ข้อ 6: % ของเราไม่ขยับ ${BOSS_HP_STALL_MS / 1000} วินาที (${state.contributionPercent}%) · ปิด Auto เดินเข้าหาบอส แล้วเปิด Auto`);
-          await call('worldBossAutoOff', {}, token).catch(() => null);
-          if (!live(token)) return;
-          await action('worldBossApproach', token, {});
-          await call('worldBossEnsureAuto', {}, token).catch(() => null);
-          if (!live(token)) return;
+          check('hitting', false, `ข้อ 6: % ของเราไม่ขยับ ${BOSS_HP_STALL_MS / 1000} วินาที (${state.contributionPercent}%) · เช็กตำแหน่งจุดกลางห้องใหม่`);
+          // Re-check the centre position (step 4 holds W again if Y dropped below the centre).
           bossHpSince = now(); bossHpLast = state.contributionPercent;
-          if (Number.isFinite(state.y) && state.y > CENTER_MAX_Y) needCenter = true;
+          needCenter = true; walkLastDistance = null; walkStalls = 0; walkLeg = 1;
           publish('FIGHTING', 'contribution-stalled');
           return;
         }
@@ -635,7 +648,9 @@ function createWorldBossController({ request, report = () => {}, log = () => {},
       stepOnce('', 'warning', 'กลับถึงจุดฟาร์มแล้ว แต่รอบนี้ยังไม่ได้เข้าห้อง · จะลองเข้าบอสรอบนี้อีก 1 ครั้ง');
       stepsDone.clear();
     } else {
-      stepOnce('complete', 'info', 'กลับถึงจุดฟาร์มแล้ว · จบรอบ World Boss');
+      // A return that ran out of time ends the round too, but must not read as "arrived" in the checklist.
+      if (result.gaveUp === true) stepOnce('complete', 'error', 'เดินกลับจุดฟาร์มไม่สำเร็จในเวลาที่กำหนด · จบรอบ World Boss (ให้ Auto Farm เดินต่อ)');
+      else stepOnce('complete', 'info', 'กลับถึงจุดฟาร์มแล้ว · จบรอบ World Boss');
       completedEventKey = transaction.eventKey === 'latch:active' ? 'latch:completed' : (transaction.eventKey || 'latch:completed');
       completedAt = now();
     }
