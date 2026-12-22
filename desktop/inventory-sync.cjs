@@ -73,4 +73,21 @@ async function downloadItemIcon(id, fetchImpl = fetch) {
   return Buffer.from(await response.arrayBuffer());
 }
 
-module.exports = { fetchCharacter, buildSnapshot, normalizeGear, downloadItemIcon, ICON_ID };
+// Pictures for the worn-equipment panel (frame, empty slots, class sprites), by the paths the Explorer page uses.
+// A sprite folder carries its version, so a new version in the game needs a new path here.
+const EQUIPMENT_ASSETS = Object.freeze({
+  frame: 'ui/equipment/frame.webp',
+  ...Object.fromEntries(['head', 'mouth', 'sword', 'garment', 'accessory', 'face', 'armor', 'shield', 'shoes'].map((slot) => [`slot-${slot}`, `ui/equipment-slots/${slot}.webp`])),
+  'class-novice': 'novice-v10/player.webp',
+  ...Object.fromEntries(['mage-v4', 'swordman-v10', 'archer-v7', 'thief-v9', 'mamushi-v2', 'kensei-v6', 'ironfist-v4', 'necromancer-v1', 'king-v1', 'sinister-v4', 'templar-v3', 'angler-v2',
+    'harvestknight-v3', 'berserker-v1', 'battlechef-v1', 'mechanist-v1', 'spellblade-v1', 'plaguedoctor-v1', 'nekobaku-v2', 'acolyte-v4', 'merchant-v5'].map((folder) => [`class-${folder.replace(/-v\d+$/, '')}`, `jobs/${folder}/player.webp`])),
+});
+
+async function downloadEquipmentAsset(id, fetchImpl = fetch) {
+  if (!Object.hasOwn(EQUIPMENT_ASSETS, id)) return null;
+  const response = await fetchImpl(`https://lumivaraonline.com/${EQUIPMENT_ASSETS[id]}`, { signal: AbortSignal.timeout(15_000) });
+  if (!response.ok || !String(response.headers.get('content-type') || '').startsWith('image/')) return null;
+  return Buffer.from(await response.arrayBuffer());
+}
+
+module.exports = { fetchCharacter, buildSnapshot, normalizeGear, downloadItemIcon, ICON_ID, EQUIPMENT_ASSETS, downloadEquipmentAsset };

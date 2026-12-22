@@ -55,6 +55,15 @@
           <div id="farm-preset-list" class="preset-list"><p class="empty-state">ยังไม่มี Preset</p></div>
           <p id="auto-farm-message" class="action-status" role="status" hidden></p>
         </section>
+        <section class="drawer-panel" data-function-panel="passive" hidden>
+          <div class="section-intro"><h2>Passive</h2></div>
+          <div id="passive-state" class="drawer-state">รออ่าน passive จากเกม</div>
+          <div id="passive-presets" class="passive-presets" role="group" aria-label="Preset ในเกม"></div>
+          <div id="passive-sets" class="passive-sets"></div>
+          <p id="passive-message" class="action-status" role="status" hidden></p>
+          <div class="subsection-heading"><h3 id="passive-picker-title">เลือก passive</h3></div>
+          <div id="passive-picker" class="passive-picker"></div>
+        </section>
         <section class="drawer-panel" data-function-panel="buff" hidden>
           <div class="section-intro"><h2>บัพ</h2></div>
           <div id="buff-state" class="drawer-state">สถานะ: ปิด</div>
@@ -96,7 +105,7 @@
           <label class="field-label" for="world-boss-class">อาชีพตอนเข้าบอส</label><select id="world-boss-class"><option value="">ไม่เปลี่ยนอาชีพ</option></select>
           <label class="field-label" for="world-boss-return-class">อาชีพหลังออกจากบอส</label><select id="world-boss-return-class"><option value="">อาชีพเดิมก่อนเข้าบอส</option></select>
           <p id="world-boss-message" class="action-status" role="status" hidden></p>
-          <p class="drawer-state">หลังออกจากห้องบอส จะเดินกลับ Preset จุดฟาร์มที่เลือกไว้บน Dashboard ล่าสุด</p>
+          <p class="drawer-state">หลังออกจากห้องบอส จะเดินกลับจุดฟาร์มที่เลือกไว้บน Dashboard ล่าสุด (Preset หรือจุดของบัญชี)</p>
           <p id="world-boss-entry-methods" class="drawer-state">วิธีเข้าห้อง: รอข้อมูล</p>
           <div class="world-boss-log-box">
             <p class="world-boss-log-title">เช็คขั้นตอนรอบล่าสุด <span id="world-boss-round-at"></span></p>
@@ -159,6 +168,7 @@
       </aside>
       <nav class="drawer-tabs" aria-label="เปิดแผงฟังก์ชัน">
         <button type="button" data-function-tab="auto-farm" aria-controls="drawer-content" aria-expanded="false" aria-label="ฟาร์ม" title="ฟาร์ม"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 17.5 3 6V3h3l11.5 11.5"/><path d="m13 19 6-6"/><path d="m16 16 4 4"/><path d="m19 21 2-2"/><path d="M9.5 17.5 21 6V3h-3L6.5 14.5"/><path d="m11 19-6-6"/><path d="m8 16-4 4"/><path d="m5 21-2-2"/></svg><span class="tab-label">ฟาร์ม</span></button>
+        <button type="button" data-function-tab="passive" aria-controls="drawer-content" aria-expanded="false" aria-label="Passive" title="Passive"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 2 9 5-9 5-9-5z"/><path d="m3 12 9 5 9-5"/><path d="m3 17 9 5 9-5"/></svg><span class="tab-label">Passive</span><b id="passive-set-badge" class="passive-set-badge" title="Set ที่ใช้อยู่">–</b></button>
         <button type="button" data-function-tab="buff" aria-controls="drawer-content" aria-expanded="false" aria-label="บัพ" title="บัพ" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 2.6 6.4L21 12l-6.4 2.6L12 21l-2.6-6.4L3 12l6.4-2.6z"/></svg><span class="tab-label">บัพ</span></button>
         <button type="button" data-function-tab="world-boss" aria-controls="drawer-content" aria-expanded="false" aria-label="World Boss" title="World Boss"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 18h20"/><path d="M4 18 3 7l5 4 4-7 4 7 5-4-1 11"/></svg><span class="tab-label">บอส</span></button>
         <button type="button" data-function-tab="market" aria-controls="drawer-content" aria-expanded="false" aria-label="ค้นหาตลาด" title="ค้นหาตลาด"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="20" r="1.5"/><circle cx="18" cy="20" r="1.5"/><path d="M2 3h3l2.7 12.4a2 2 0 0 0 2 1.6h8.6a2 2 0 0 0 2-1.6L22 7H6"/></svg><span class="tab-label">ตลาด</span></button>

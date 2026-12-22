@@ -1,105 +1,103 @@
-// Reads equipment from the game's own bag grid (presets + worn pieces) and normalizes it.
+const { splitParts } = require('./equipment-reader.cjs');
+
+// Reads the gear in the game's own bag window: Preset pieces (data-kind="preset", "P" badge) and loose gear.
+// Worn gear is not in the bag; equipment-reader.cjs reads that. The caller unlocks Save Mode first.
+// The bag is only opened, scrolled, read and closed. Nothing inside it is ever clicked.
 
 function gearReadScript(token) {
   return `(${async function readGear(opToken) {
-    const visible = (element) => {
-      if (!element || element.hidden || element.hasAttribute('hidden') || element.getAttribute('aria-hidden') === 'true') return false;
-      const style = getComputedStyle(element);
-      return style.display !== 'none' && style.visibility !== 'hidden';
-    };
-    const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-    const saver = () => visible(document.getElementById('battery-saver'));
-    const grid = () => document.querySelector('#inventory-window .bag-grid') || document.querySelector('.bag-grid');
-    const gridWindow = () => grid()?.closest('[data-window], .window, [role="dialog"]') || grid();
-    const canceled = () => window.__lumivaraGearReadToken !== opToken;
     window.__lumivaraGearReadToken = opToken;
-    const wasSaved = saver();
-    let openedBag = false;
-    let bagToggle = '';
-    const slide = async (cleanup) => {
-      const slider = document.querySelector('.bs-unlock');
-      if (!slider) return false;
-      const knob = slider.querySelector('.bs-unlock-knob') || slider;
-      const box = slider.getBoundingClientRect(), knobBox = knob.getBoundingClientRect();
-      if (box.width <= 0 || box.height <= 0) return false;
-      const y = box.top + box.height / 2;
-      const startX = Math.max(box.left, knobBox.left + knobBox.width / 2);
-      const endX = box.right - Math.max(knobBox.width / 2, 1);
-      const dispatch = (type, x) => {
-        const options = { bubbles: true, cancelable: true, view: window, clientX: x, clientY: y, button: 0, buttons: type.endsWith('up') ? 0 : 1, pointerId: 1, pointerType: 'mouse' };
-        if (type.startsWith('pointer') && typeof PointerEvent === 'function') knob.dispatchEvent(new PointerEvent(type, options));
-        else knob.dispatchEvent(new MouseEvent(type, options));
-      };
-      dispatch('pointerdown', startX); dispatch('mousedown', startX);
-      await pause(150);
-      for (let step = 1; step <= 8; step += 1) { const x = startX + (endX - startX) * step / 8; dispatch('pointermove', x); dispatch('mousemove', x); await pause(50); }
-      await pause(200);
-      dispatch('pointerup', endX); dispatch('mouseup', endX);
+    const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    const canceled = () => window.__lumivaraGearReadToken !== opToken;
+    const saverOn = () => { const saver = document.getElementById('battery-saver'); return Boolean(saver) && !saver.hidden && getComputedStyle(saver).display !== 'none' && getComputedStyle(saver).visibility !== 'hidden'; };
+    const grid = () => document.querySelector('#inventory-window .bag-grid') || document.querySelector('.bag-grid');
+    // The grid stays in the page while its window is closed, so every parent has to be checked, not only the grid itself.
+    const isOpen = () => {
+      const node = grid();
+      if (!node || getComputedStyle(node).visibility === 'hidden') return false;
+      for (let item = node; item && item !== document.documentElement; item = item.parentElement) if (item.hidden || getComputedStyle(item).display === 'none') return false;
       return true;
     };
-    const setSaver = async (target) => {
-      if (saver() === target) return true;
-      if (!target) { if (!await slide()) return false; }
-      else {
-        const button = document.getElementById('hud-battery-saver');
-        if (!button || button.disabled) return false;
-        const options = { bubbles: true, cancelable: true, view: window };
-        button.dispatchEvent(new MouseEvent('mousedown', options)); button.dispatchEvent(new MouseEvent('mouseup', options)); button.dispatchEvent(new MouseEvent('click', options));
-      }
-      const deadline = Date.now() + 5000;
-      while (Date.now() < deadline) { if (saver() === target) return true; await pause(100); }
-      return false;
+    const text = (element) => (element?.textContent || '').replace(/\s+/g, ' ').trim();
+    const waitFor = async (ready, ms) => {
+      const deadline = Date.now() + ms;
+      while (Date.now() < deadline && !canceled() && !ready()) await pause(80);
+      return ready();
     };
-    const text = (element) => (element?.textContent || '').replace(/\\s+/g, ' ').trim();
+    const findToggle = () => {
+      const buttons = [...document.querySelectorAll('button[data-toggle]')];
+      const id = grid()?.closest('[id$="-window"]')?.id || '';
+      return (id && buttons.find((button) => button.dataset.toggle === id)) || buttons.find((button) => /bag|inventory/i.test(button.dataset.toggle)) || null;
+    };
+    const readSlot = (slot) => ({
+      id: slot.dataset.gearId || '', kind: slot.classList.contains('gear-preset') || slot.querySelector('.gear-preset') ? 'preset' : slot.dataset.kind || '',
+      slot: slot.dataset.slot || '', part: slot.dataset.part || '', name: slot.dataset.name || '', level: slot.dataset.level || '', tier: slot.dataset.tier || '', set: slot.dataset.set || '',
+      main: Object.fromEntries(Object.entries(slot.dataset).filter(([key]) => /^stat[a-z]+$/.test(key))),
+      refine: text(slot.querySelector('.gear-refine')),
+      grade: slot.querySelector('.gear-grade')?.dataset.grade || '', gradeName: text(slot.querySelector('.gear-grade-part')).replace(/\s*[A-Z]{3}$/, ''),
+      setName: text(slot.querySelector('.gear-set-word')), setRarity: slot.querySelector('.gear-grade')?.dataset.setRarity || '',
+      icon: slot.querySelector('img')?.getAttribute('src') || '', label: slot.getAttribute('aria-label') || '', tip: slot.dataset.tip || '',
+    });
+    let toggle = ''; let scroller = null; let scrollBack = 0;
     try {
-      if (wasSaved && !await setSaver(false)) return { success: false, reason: 'unlock-not-confirmed' };
-      if (!visible(grid())) {
+      if (saverOn()) return { success: false, reason: 'save-mode-on' };
+      if (!isOpen()) {
         const premium = document.getElementById('menu-premium-button');
-        const find = () => [...document.querySelectorAll('button[data-toggle]')].find((button) => /bag|inventory|item/i.test(button.getAttribute('data-toggle') || ''));
-        let button = find();
-        if (!button && premium && premium.getAttribute('aria-expanded') !== 'true') { premium.click(); await pause(250); button = find(); }
-        if (!button || button.disabled) {
-          return { success: false, reason: 'bag-open-control-unavailable', toggles: [...new Set([...document.querySelectorAll('[data-toggle]')].map((item) => item.getAttribute('data-toggle')))].slice(0, 40) };
-        }
-        bagToggle = button.getAttribute('data-toggle');
+        let button = findToggle();
+        if (!button && premium && premium.getAttribute('aria-expanded') !== 'true') { premium.click(); await pause(250); button = findToggle(); }
+        if (!button || button.disabled) return { success: false, reason: 'bag-open-control-unavailable' };
+        toggle = button.dataset.toggle;
         button.click();
-        openedBag = true;
-        const deadline = Date.now() + 10000;
-        while (Date.now() < deadline && !canceled() && !visible(grid())) await pause(100);
+        if (!await waitFor(isOpen, 8000)) return { success: false, reason: canceled() ? 'cancelled' : 'bag-window-not-opened' };
       }
-      if (canceled()) return { success: false, reason: 'cancelled' };
-      if (!visible(grid())) return { success: false, reason: 'bag-window-not-confirmed' };
-      await pause(300);
-      const items = [...grid().querySelectorAll('button.bag-slot.gear-slot')].map((slot) => ({
-        id: slot.dataset.gearId || '', kind: slot.dataset.kind || '', slot: slot.dataset.slot || '', part: slot.dataset.part || '',
-        name: slot.dataset.name || '', level: slot.dataset.level || '', tier: slot.dataset.tier || '', set: slot.dataset.set || '',
-        rarity: slot.dataset.rarity || '', locked: slot.dataset.locked === 'true',
-        main: Object.fromEntries(Object.entries(slot.dataset).filter(([key]) => /^stat[a-z]+$/.test(key))),
-        refine: text(slot.querySelector('.gear-refine')), worn: text(slot.querySelector('.gear-worn')),
-        grade: slot.querySelector('.gear-grade')?.dataset.grade || '', gradeName: text(slot.querySelector('.gear-grade-part')).replace(/\\s[A-Z]{3}$/, ''),
-        style: text(slot.querySelector('.gear-style')), setName: text(slot.querySelector('.gear-set-word')),
-        setRarity: slot.querySelector('.gear-grade')?.dataset.setRarity || '', icon: slot.querySelector('img')?.getAttribute('src') || '',
-        label: slot.getAttribute('aria-label') || '', tip: slot.dataset.tip || '',
-      }));
-      return { success: true, characterName: text(document.getElementById('mm-player-name')), bagToggle, items };
+      await waitFor(() => grid()?.querySelector('.bag-slot'), 5000);
+      // Only the rows on screen exist in the page (".bag-pad" stands for the others), so scroll through the whole bag.
+      for (let node = grid(); node && node !== document.body; node = node.parentElement) {
+        if (node.scrollHeight > node.clientHeight + 2 && /auto|scroll/.test(getComputedStyle(node).overflowY)) { scroller = node; break; }
+      }
+      scrollBack = scroller?.scrollTop || 0;
+      const shown = () => [...(grid()?.querySelectorAll('.bag-slot') || [])].map((slot) => slot.dataset.itemDetail || slot.dataset.name || '').join('|');
+      const scrollTo = async (top) => {
+        const before = shown();
+        if (Math.abs(scroller.scrollTop - top) < 1) return;
+        scroller.scrollTo({ top, behavior: 'instant' });
+        scroller.dispatchEvent(new Event('scroll')); // a page that is not on screen may not send its own
+        await waitFor(() => shown() !== before, 500);
+        await pause(60);
+      };
+      const found = new Map(); let complete = false;
+      const deadline = Date.now() + 20000;
+      do {
+        if (scroller) await scrollTo(0);
+        complete = !grid()?.firstElementChild?.classList.contains('bag-pad');
+        for (;;) {
+          if (canceled()) return { success: false, reason: 'cancelled' };
+          if (!isOpen()) return { success: false, reason: 'bag-window-closed' };
+          for (const slot of grid().querySelectorAll('button.bag-slot.gear-slot')) if (slot.dataset.gearId) found.set(slot.dataset.gearId, readSlot(slot));
+          const end = scroller ? scroller.scrollHeight - scroller.clientHeight : 0;
+          if (!scroller || scroller.scrollTop >= end - 2 || Date.now() > deadline) break;
+          await scrollTo(Math.min(end, scroller.scrollTop + Math.max(60, scroller.clientHeight * 0.6)));
+        }
+        complete = complete && Date.now() <= deadline && !grid()?.lastElementChild?.classList.contains('bag-pad');
+        if (!found.size) await pause(500);
+      } while (!found.size && Date.now() < deadline - 12000);
+      return { success: true, complete, characterName: text(document.getElementById('mm-player-name')), items: [...found.values()] };
     } catch (cause) {
       return { success: false, reason: cause?.message || 'gear-read-failed' };
     } finally {
-      if (openedBag && visible(grid())) {
-        const close = document.querySelector('button[data-close="' + bagToggle + '"]') || document.querySelector('button[data-close*="bag"], button[data-close*="inventory"]');
-        if (close) close.click();
-      }
-      if (saver() !== wasSaved) await setSaver(wasSaved);
+      if (scroller) scroller.scrollTop = scrollBack;
+      if (toggle && isOpen()) document.querySelector(`[data-close="${toggle}"]`)?.click();
     }
   }.toString()})(${JSON.stringify(token)})`;
 }
 
 const ICON_FILE = /^\/items\/([a-z0-9_]{1,80})\.webp$/;
-const clean = (value, max) => String(value ?? '').replace(/[\u0000-\u001f]/g, '').trim().slice(0, max);
+const clean = (value, max) => String(value ?? '').replace(/[\u0000-\u001f\u200b-\u200f\u2060-\u2064\ufeff]/g, '').trim().slice(0, max);
 
 function parseStats(label) {
   const stats = {}; const cards = [];
-  for (const part of String(label || '').split(' · ').slice(1)) {
+  // Not inside brackets: a card's own bonuses must not be counted as the item's.
+  for (const part of splitParts(String(label || '')).slice(1)) {
     const text = clean(part, 160);
     if (!text || text.startsWith('เซต ') || text.startsWith('ตีบวก')) continue;
     if (/ Card\b/.test(text)) { cards.push(text); continue; }
@@ -123,10 +121,10 @@ function parseRefineGain(label) {
   return gain;
 }
 
-function normalizeWornGear(raw) {
-  if (!raw || typeof raw !== 'object' || !clean(raw.name, 120)) return null;
+function normalizeBagGear(raw) {
+  if (!raw || typeof raw !== 'object' || !clean(raw.name, 120) || !['preset', 'equipment'].includes(raw.kind)) return null; // costumes (kind "cash") are not gear
   const { stats, cards } = parseStats(raw.label);
-  const tip = clean(raw.tip.replace(/[\u0011-\u0015]/g, ''), 2000);
+  const tip = clean(raw.tip, 2000);
   const job = /ใช้ได้โดย · ([^·\n]+)/.exec(tip)?.[1]?.trim() || '';
   const quality = /คุณภาพทั้งชิ้น · \S+ · (\w+) (\d+)\/(\d+)/.exec(tip);
   const icon = ICON_FILE.exec(String(raw.icon || ''))?.[1] || '';
@@ -140,10 +138,8 @@ function normalizeWornGear(raw) {
     main: Object.fromEntries(Object.entries(raw.main && typeof raw.main === 'object' ? raw.main : {}).filter(([, value]) => Number.isFinite(Number(value))).map(([key, value]) => [key.replace(/^stat/, ''), Number(value)])),
     rollStat: quality ? quality[1].toLowerCase() : '', rollValue: quality ? Number(quality[2]) : 0, rollMax: quality ? Number(quality[3]) : 0,
     refineGain: parseRefineGain(raw.label),
-    // The game marks equipped slots with an "E" badge and preset slots with data-kind="preset" plus a "P" badge; anything else is plain bag gear.
-    equipped: String(raw.worn).trim() === 'E',
-    source: String(raw.worn).trim() === 'E' ? 'worn' : (raw.kind === 'preset' || String(raw.worn).trim() === 'P') ? 'preset' : 'bag',
+    equipped: false, source: raw.kind === 'preset' ? 'preset' : 'bag', worn: false, preset: raw.kind === 'preset',
   };
 }
 
-module.exports = { gearReadScript, normalizeWornGear, parseStats, parseRefineGain };
+module.exports = { gearReadScript, normalizeBagGear, parseStats, parseRefineGain };

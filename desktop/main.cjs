@@ -7,15 +7,18 @@ const https = require('node:https');
 const os = require('node:os');
 const { spawn } = require('node:child_process');
 const { checkForUpdate, compareVersions } = require('./app-updater.cjs');
-const { lowResourceSettingsScript, autoLowResourceSettingsScript, batterySaverIdleScript } = require('./low-resource-settings.cjs');
+const { lowResourceSettingsScript, autoLowResourceSettingsScript, batterySaverIdleScript, playerDisplayScript } = require('./low-resource-settings.cjs');
 const { readMemoryUsage, trimAccounts } = require('./memory-trimmer.cjs');
-const { fetchCharacter, buildSnapshot, downloadItemIcon, ICON_ID } = require('./inventory-sync.cjs');
-const { writeSnapshot, readAllSnapshots } = require('./inventory-store.cjs');
+const { fetchCharacter, buildSnapshot, downloadItemIcon, ICON_ID, EQUIPMENT_ASSETS, downloadEquipmentAsset } = require('./inventory-sync.cjs');
+const { writeSnapshot, readAllSnapshots, deleteSnapshot } = require('./inventory-store.cjs');
 const { updateHistory, loadHistory } = require('./market-history.cjs');
 const marketSearch = require('./market-search.cjs');
 const { estimatePrice } = require('./price-estimator.cjs');
-const itemTriage = require('./item-triage.cjs');
-const { gearReadScript, normalizeWornGear } = require('./gear-reader.cjs');
+const { createTriageStore } = require('./triage-store.cjs');
+const { normalizeJobs, actionTimeoutMs, bagActionScript } = require('./bag-actions.cjs');
+const { gearReadScript, normalizeBagGear } = require('./gear-reader.cjs');
+const { equipmentReadScript, normalizeEquipment } = require('./equipment-reader.cjs');
+const { mailClaimScript } = require('./mail-claim.cjs');
 const {
   accountTabDataScript,
   normalizeAccountTabData,
@@ -26,7 +29,7 @@ const { drawerBounds } = require('./drawer-layout.cjs');
 const { installEarlyPageBridge, loadWithEarlyPageBridge, evaluateBridgeRequest: evaluateBridgeRequestRaw, dispatchLoginAndConfirm, dispatchSelectorAndConfirm } = require('./game-page-bridge.cjs');
 const { normalizeFarmPoint, storedFarmPoint } = require('./farm-point-data.cjs');
 const { normalizeBuffPresets, applyBuffPreset } = require('./buff-presets.cjs');
-const { normalizeSharedFarmPresets, applyFarmPreset, readSharedFarmPresets, writeSharedFarmPresets } = require('./farm-presets-store.cjs');
+const { ACCOUNT_FARM_POINT_ID, normalizeSharedFarmPresets, applyFarmPreset, readSharedFarmPresets, writeSharedFarmPresets } = require('./farm-presets-store.cjs');
 const { executeDashboardFarmCommand } = require('./dashboard-farm-command.cjs');
 const { runAccountEntryFlow, persistConfirmedManualCharacterIndex } = require('./account-entry-flow.cjs');
 const { writeProfileStore, readProfileStore } = require('./profile-store.cjs');
@@ -48,14 +51,15 @@ const junkCatalog = require('./junk-catalog.json');
 const junkMaps = require('./junk-maps.json');
 const { createPartySync } = require('./party-sync.cjs');
 const { dungeonSetupScript, normalizeTicketAmount } = require('./dungeon-setup.cjs');
+const { DAILY_TASK_KINDS, createDailyTasksController, dailyTaskScript } = require('./daily-tasks.cjs');
 const { analyzeCapture } = require('./packet-capture.cjs');
 const { lanternBoonsScript } = require('./lantern-boons.cjs');
+const passiveSets = require('./passive-sets.cjs');
 
 const GAME_URL = 'https://lumivaraonline.com/';
 const GOOGLE_HOST_SUFFIX = '.google.com';
 const MIN_VIEW_WIDTH = 300;
 const MIN_VIEW_HEIGHT = 180;
-const MAX_ACCOUNTS = 12;
 const MAX_EVENTS_PER_ACCOUNT = 500;
 const CHARACTER_REFRESH_MS = 3000;
 // HP/SP (and other account-tab info) follow the game every second, including in Save Mode.
@@ -88,13 +92,15 @@ let farmShortcutStorePath = '';
 const FARM_SHORTCUT_DEFAULTS = Object.freeze({
   previousChannel: 'Ctrl+Z', nextChannel: 'Ctrl+X', toggleDash: 'Ctrl+D', openCharacter: 'Ctrl+E',
   toggleCanvas: 'Ctrl+C', commandPreset: 'Ctrl+F', savePoint: 'Ctrl+S', toggleScreenSaver: 'Ctrl+V', toggleGameAuto: 'F',
-  togglePartySync: 'Ctrl+B',
+  togglePartySync: 'Ctrl+B', passiveSet1: 'Ctrl+1', passiveSet2: 'Ctrl+2', passiveSet3: 'Ctrl+3',
 });
 const FARM_SHORTCUT_LEGACY_DEFAULTS = Object.freeze({
   previousChannel: 'Ctrl+[', nextChannel: 'Ctrl+]', toggleDash: 'Ctrl+G', openCharacter: 'Ctrl+T',
   toggleCanvas: 'Ctrl+Y', commandPreset: 'Ctrl+P', savePoint: 'Ctrl+S', toggleScreenSaver: 'Ctrl+V', toggleGameAuto: 'F',
-  togglePartySync: 'Ctrl+B',
+  togglePartySync: 'Ctrl+B', passiveSet1: 'Ctrl+1', passiveSet2: 'Ctrl+2', passiveSet3: 'Ctrl+3',
 });
+// Wear set 1, 2 or 3 of the Preset in use. "1" is the number row; the numpad is "Num1".
+const PASSIVE_SET_ACTIONS = ['passiveSet1', 'passiveSet2', 'passiveSet3'];
 let farmShortcutBindings = { ...FARM_SHORTCUT_DEFAULTS };
 // Any key combination of 1-3 keys named by physical key (see game-shortcuts-preload.cjs),
 // e.g. "F", "Ctrl+Z", "Ctrl+Shift+1", "Q+W". Needs at least one non-modifier key.
@@ -315,6 +321,7 @@ function refreshPartyAutoDesired() {
 }
 const dashboardAccessStates = new Map();
 let dashboardGameAccess = null;
+let resetEpoch = 0; // +1 on every in-app reset
 const farmEffectsControllers = new Map();
 const buffLogs = new Map();
 const buffPointSessionBaselines = new Map();
@@ -358,6 +365,8 @@ let pkListOverlayOpen = false;
 let dashboardSelectedAccountId = null;
 const dashboardMaintenanceStates = new Map();
 const dashboardStorageRefreshGeneration = new Map();
+const dashboardStorageLoginAt = new Map();
+const dashboardStorageKeyUsed = new Set(); // accounts whose one V press of this login is spent
 const dashboardMaintenanceDesiredSave = new Map();
 const backgroundSaveSyncRequestedAt = new Map();
 const dashboardManagedSavers = new Set();
@@ -404,11 +413,17 @@ async function pollDashboardProfile(profile) {
     dashboardErrors.delete(profile.id);
     dashboardData.set(profile.id, data);
     junkObserveBag(profile, normalized);
-    // Read storage once as soon as the character is in game on this page load; afterwards every 2 hours.
-    if (normalized.characterName && dashboardStorageRefreshGeneration.get(profile.id) !== generation) {
+    // User 2026-12-22: at every login read storage straight away, retry every 5 s until it is read, then every 2 hours.
+    // Back at the character list counts as logged out, so entering again (same page load) reads it again.
+    if (normalized.characterSelectorVisible) dashboardStorageRefreshGeneration.delete(profile.id);
+    else if (normalized.characterName && dashboardStorageRefreshGeneration.get(profile.id) !== generation) {
       dashboardStorageRefreshGeneration.set(profile.id, generation);
-      dashboardMaintenance?.refreshNow(profile.id);
+      dashboardStorageLoginAt.set(profile.id, Date.now());
+      dashboardStorageKeyUsed.delete(profile.id);
+      dashboardMaintenance?.refreshAtLogin(profile.id);
     }
+    // The player opened storage before the app did: the count is known, so don't pay to open it again.
+    if (normalized.storage !== null && normalized.storageMax !== null) dashboardMaintenance?.markStorageRead(profile.id);
     const previous = dashboardDeaths.get(profile.id);
     const next = updateDeathRecord(previous, data);
     dashboardDeaths.set(profile.id, next);
@@ -1166,6 +1181,7 @@ function pollDashboard() {
     const data = dashboardData.get(profile.id);
     if (background && dashboardBaseWantedSave(profile.id) && dashboardWantedSave(profile.id)
       && data?.screenSaver !== true && !worldBossTransactions.has(profile.id) && !worldBossPreparations.has(profile.id)
+      && !dashboardMaintenance?.isRunning(profile.id) // a storage read unlocks for a moment; a request now would cancel it
       && now - (backgroundSaveSyncRequestedAt.get(profile.id) || 0) >= 10_000) {
       backgroundSaveSyncRequestedAt.set(profile.id, now);
       dashboardMaintenance?.request(profile.id, 'mode-sync');
@@ -1184,7 +1200,7 @@ function dashboardAccountSnapshot(profile, extra = {}) {
     gameAuto: { desired: gameAutoDesired(profile), ...(autoControlControllers.get(profile.id)?.snapshot() || { actual: null, phase: 'WAITING_FOR_GAME', error: '' }) },
     gameAccess: dashboardAccessStates.get(profile.id) || { phase: 'idle', error: '' },
     autoFarm: autoFarmControllers.get(profile.id)?.snapshot() || { enabled: false, phase: 'OFF', error: '' },
-    pkWatch: pkWatchDashboardState(profile), ...extra };
+    pkWatch: pkWatchDashboardState(profile), dailyTasks: ensureDailyTasks().snapshot(profile), ...extra };
 }
 
 // PK job switching as shown on the dashboard toggle. The warning explains why an
@@ -1670,6 +1686,7 @@ function dropStaleAccessLeases(profile) {
 
 function ensureWorldBossController(profile) {
   if (worldBossControllers.has(profile.id)) return worldBossControllers.get(profile.id);
+  if (!worldBossLowRenderTimer) worldBossLowRenderTimer = setInterval(() => { void syncWorldBossLowRender().catch(() => {}); }, 2000);
   {
     // A transaction left in accounts.json from a run long ago (app closed mid-boss) must not walk the
     // character or restart the farm hours later: only put back range/job if they were changed, then close it.
@@ -1780,7 +1797,11 @@ function ensureWorldBossController(profile) {
         const returnPreset = profile.dashboardFarmPresetId ? sharedFarmPresets.find((item) => item.id === profile.dashboardFarmPresetId) : null;
         const presetPointOk = returnPreset?.point?.mapKey && Number.isFinite(Number(returnPreset.point.x)) && Number.isFinite(Number(returnPreset.point.y));
         const farmPoint = profile.automation?.farmPoint;
-        const farmPointOk = farm?.enabled && farmPoint?.mapKey && Number.isFinite(Number(farmPoint.x)) && Number.isFinite(Number(farmPoint.y));
+        // Farm mode still waiting to resume after a login (see farmWaitsForLoginStorage) counts as on.
+        const farmOn = farm?.enabled === true || farmResumeAfterReload.has(profile.id);
+        // "จุดของบัญชี" chosen on the Dashboard: return to the account's own point even when farm mode is off.
+        const accountPointSelected = profile.dashboardFarmPresetId === ACCOUNT_FARM_POINT_ID;
+        const farmPointOk = (farmOn || accountPointSelected) && farmPoint?.mapKey && Number.isFinite(Number(farmPoint.x)) && Number.isFinite(Number(farmPoint.y));
         let access = null;
         const releaseAccess = async () => { if (access) await access.release().catch(() => {}); };
         let origin;
@@ -1806,7 +1827,7 @@ function ensureWorldBossController(profile) {
         if (!bossState?.success) { await releaseAccess(); return { success: false, reason: 'world-boss-state-unavailable' }; }
         // Range inputs can be unreadable in Save Mode: fall back to the saved farm range.
         if (!Number.isFinite(bossState.rangeRadius)) bossState = { ...bossState, rangeRadius: Number(farmConfig.rangeRadius) || 300, rangeEnabled: farmConfig.rangeEnabled === true };
-        const transaction = { originPoint: origin.point, farmPoint: { ...origin.point }, previousFarmEnabled: farm?.enabled === true && !dashboardFarmOneShot.has(profile.id),
+        const transaction = { originPoint: origin.point, farmPoint: { ...origin.point }, previousFarmEnabled: farmOn && !dashboardFarmOneShot.has(profile.id),
           returnPresetId: returnPreset?.id || '', returnPresetName: returnPreset?.name || '',
           farmConfig, rangeEnabled: returnPreset ? returnPreset.farmConfig?.rangeEnabled === true : bossState.rangeEnabled === true,
           rangeRadius: normalizeRangeRadius(returnPreset && Number.isFinite(Number(returnPreset.farmConfig?.rangeRadius)) ? Number(returnPreset.farmConfig.rangeRadius) : bossState.rangeRadius),
@@ -1892,7 +1913,13 @@ function ensureWorldBossController(profile) {
       if (!gameOk) { blocked = pendingReturn('bridge-unavailable'); if (blocked) return blocked; }
       if (gameOk) {
         // Re-check the real screen every round: the game turns Save Mode back on by itself after 1 idle minute.
-        const access = await ensureWorldBossAccess(profile, 'world-boss-return');
+        // Bug 2026-12-22: a Save Mode unlock that never answered held this return (and so the transaction and
+        // "world-boss-transaction-active" for farm commands) forever, even with World Boss switched off.
+        // Once overdue, wait at most 15 s for the screen and carry on without it.
+        const access = overdue
+          ? await Promise.race([ensureWorldBossAccess(profile, 'world-boss-return').catch((error) => ({ success: false, reason: error?.message })),
+            new Promise((resolve) => setTimeout(() => resolve({ success: false, reason: 'game-access-timeout' }), 15_000))])
+          : await ensureWorldBossAccess(profile, 'world-boss-return');
         if (!access.success && !overdue) return pendingReturn(access.reason || 'game-access-failed');
       }
       // Bug 2026-12-17 09:00: job/range were only put back after reaching the farm spot, and the walk never started
@@ -1953,7 +1980,11 @@ function ensureWorldBossController(profile) {
       const accessLease = worldBossAccessLeases.get(profile.id);
       if (accessLease) {
         const released = await accessLease.release().catch(() => ({ success: false }));
-        if (!released.success) { blocked = pendingReturn(released.reason || 'screen-saver-restore-pending'); if (blocked) return blocked; }
+        if (!released.success) {
+          // The lease is gone either way; let the background queue put Save Mode back if it should be on.
+          if (dashboardBaseWantedSave(profile.id)) dashboardMaintenance?.request(profile.id, 'mode-sync');
+          blocked = pendingReturn(released.reason || 'screen-saver-restore-pending'); if (blocked) return blocked;
+        }
         worldBossAccessLeases.delete(profile.id);
       }
       worldBossTransactions.delete(profile.id);
@@ -1968,6 +1999,8 @@ function ensureWorldBossController(profile) {
       if (transaction.previousFarmEnabled) ensureAutoFarmController(profile).start(transaction.farmPoint || profile.automation?.farmPoint || origin, farmConfig);
       ensureAutoControlController(profile).setReady(true);
       syncBackgroundCanvases(); // canvas was shown for the walk back; normal hide rules again
+      // The round is over: Save Mode follows the normal dashboard rules again.
+      if (dashboardBaseWantedSave(profile.id)) dashboardMaintenance?.request(profile.id, 'mode-sync');
       return { success: true, arrived: true, gaveUp: overdue === true && !worldBossOff };
     },
     report: (status) => {
@@ -2008,7 +2041,19 @@ function setWorldBossEnabled(profile, enabled) {
     const controller = ensureWorldBossController(profile);
     try {
       if (enabled === true) controller.start();
-      else await controller.stop();
+      else {
+        await controller.stop();
+        // The app-side hold must never outlive the controller's own transaction (user 2026-12-22: after
+        // switching World Boss on and off outside boss time, farm return said world-boss-transaction-active).
+        if (!controller.snapshot().transaction && !worldBossPreparations.has(profile.id) && worldBossTransactions.has(profile.id)) {
+          worldBossTransactions.delete(profile.id);
+          const lease = worldBossAccessLeases.get(profile.id);
+          if (lease) { worldBossAccessLeases.delete(profile.id); void lease.release().catch(() => {}); }
+          worldBossLog(profile, 'world boss off with no open transaction: dropped the leftover transaction hold');
+          ensureAutoControlController(profile).setReady(true);
+          syncBackgroundCanvases();
+        }
+      }
     } catch (error) {
       profile.automation = { ...(profile.automation || {}), worldBossConfig: oldConfig };
       if (oldConfig.enabled === true) controller.start(); else await controller.stop().catch(() => {});
@@ -2230,6 +2275,88 @@ function syncBackgroundCanvases() {
     // User (2026-12-17): in the boss room Save Mode stays off but the canvas stays hidden; it is shown only during the center-click burst.
     void controller.setBackgrounded(suppressBackground && profile.id !== foregroundAccountId);
   }
+  void syncWorldBossLowRender().catch(() => {});
+  drawingPauseTimer ??= setInterval(syncBackgroundDrawing, 2000); // pages that opened or reloaded since
+  syncBackgroundDrawing();
+}
+
+// User rule (2026-12-22): an account that is not on screen never draws its game, also while Save Mode is unlocked
+// (reading storage/equipment, Quest/Daily/Arena, World Boss, walking to the farm). Hiding the canvas alone keeps the
+// GPU busy. Kept apart from setBackgrounded, which the boss room turns off for a moment to be able to click.
+const drawingPauseApplied = new Map(); // accountId -> { paused, generation }
+let drawingPauseTimer = null;
+function syncBackgroundDrawing() {
+  const foregroundAccountId = !dashboardIsOpen ? (dashboardSelectedAccountId || (gameViewport ? visibleAccountId : null)) : null;
+  const suppress = dashboardIsOpen || rendererOverlayOpen || Boolean(foregroundAccountId);
+  for (const { id } of profiles) {
+    const view = gameViews.get(id);
+    if (!view || view.webContents.isDestroyed() || view.webContents.isLoadingMainFrame() || !isAllowedGameUrl(view.webContents.getURL())
+      || !pageBridgeLifecycles.has(id) || !view.webContents.debugger.isAttached()) { drawingPauseApplied.delete(id); continue; }
+    const paused = suppress && id !== foregroundAccountId;
+    const generation = pageGenerations.get(id) || 0;
+    const applied = drawingPauseApplied.get(id);
+    if (applied?.generation === generation ? applied.paused === paused : !paused) continue;
+    const next = { paused, generation };
+    drawingPauseApplied.set(id, next);
+    // A failed request is forgotten, so the timer sends it again. A failed resume is remembered as still paused.
+    const failed = () => { if (drawingPauseApplied.get(id) === next) drawingPauseApplied.set(id, { paused: !paused, generation }); };
+    evaluateBridgeRequest(view.webContents.debugger, { requestId: randomUUID(), action: 'setDrawingPaused', paused }, 5000)
+      .then((result) => { if (!result?.success) failed(); }, failed);
+  }
+}
+
+// Boss room accounts that are not on screen run the game at a low frame rate (user 2026-12-22: open boss
+// screens lag the machine). The account whose tab is open always runs at full speed.
+const WORLD_BOSS_BACKGROUND_FPS = 15;
+const worldBossLowRenderApplied = new Map(); // accountId -> { enabled, generation }
+let worldBossLowRenderTimer = null;
+let worldBossLowRenderBusy = false;
+// In the boss room the game must not drop into its own idle Save Mode (user 2026-12-22); the canvas stays
+// hidden instead (background canvas rules). Idle Save Mode is set back to 1 minute after the round.
+const worldBossIdleApplied = new Map(); // accountId -> { mode, generation }
+async function syncWorldBossIdleSaver(profile, view) {
+  const generation = pageGenerations.get(profile.id) || 0;
+  const inBoss = worldBossTransactions.has(profile.id);
+  const applied = worldBossIdleApplied.get(profile.id);
+  if (!inBoss && (!applied || applied.mode !== 'never')) return;
+  if (inBoss && applied?.mode === 'never' && applied.generation === generation) return;
+  // Dungeon and the party tab own the idle setting while they apply.
+  const keepOff = accountInDungeon(profile.id) || (partySyncViewOpen && partySyncConfig.members.includes(profile.id));
+  const mode = inBoss || keepOff ? 'never' : '1';
+  try {
+    const result = await view.webContents.executeJavaScript(batterySaverIdleScript(mode), true);
+    if (result?.success) {
+      if (inBoss) worldBossIdleApplied.set(profile.id, { mode, generation }); else worldBossIdleApplied.delete(profile.id);
+      if (result.changed) worldBossLog(profile, `game idle Save Mode ${mode === 'never' ? 'off (boss room)' : 'back to 1 minute'}`);
+    }
+  } catch {}
+}
+async function syncWorldBossLowRender() {
+  if (worldBossLowRenderBusy) return;
+  worldBossLowRenderBusy = true;
+  try {
+    const foregroundAccountId = !dashboardIsOpen ? (dashboardSelectedAccountId || (gameViewport ? visibleAccountId : null)) : null;
+    for (const profile of profiles) {
+      const view = gameViews.get(profile.id);
+      if (!view || view.webContents.isDestroyed() || view.webContents.isLoadingMainFrame()
+        || !pageBridgeLifecycles.has(profile.id) || !view.webContents.debugger.isAttached()) { worldBossLowRenderApplied.delete(profile.id); continue; }
+      await syncWorldBossIdleSaver(profile, view);
+      const want = worldBossTransactions.has(profile.id) && profile.id !== foregroundAccountId;
+      const generation = pageGenerations.get(profile.id) || 0;
+      const applied = worldBossLowRenderApplied.get(profile.id);
+      if (applied && applied.generation !== generation) { worldBossLowRenderApplied.delete(profile.id); if (!want) continue; }
+      else if (!applied && !want) continue;
+      else if (applied && applied.enabled === want) continue;
+      try {
+        const result = await evaluateBridgeRequest(view.webContents.debugger, { requestId: randomUUID(), action: 'worldBossLowRender', enabled: want, fps: WORLD_BOSS_BACKGROUND_FPS }, 3000);
+        // Remember the attempt even when it failed, so an unsupported game build is not retried every 2 s.
+        worldBossLowRenderApplied.set(profile.id, { enabled: want, generation });
+        worldBossLog(profile, want
+          ? (result?.success ? `background low render on (${result.fps} fps)` : `background low render unavailable (${result?.reason || 'unknown'})`)
+          : 'background low render off');
+      } catch (error) { worldBossLog(profile, `background low render failed: ${error?.message || error}`); }
+    }
+  } finally { worldBossLowRenderBusy = false; }
 }
 
 function partitionFor(profile) {
@@ -2278,7 +2405,18 @@ function showInputShield(view) {
   };
 }
 
-async function unlockScreenSaverWithDebugger(profile, stillCurrent = () => true, options = {}) {
+// One Save Mode swipe at a time across all accounts (user 2026-12-22: entering the boss room or opening
+// several game screens at once left the tab unlock stuck). The ESC shortcut (fast) does not wait.
+let saveModeSwipeChain = Promise.resolve();
+function unlockScreenSaverWithDebugger(profile, stillCurrent = () => true, options = {}) {
+  if (options.fast) return unlockScreenSaverWithDebuggerNow(profile, stillCurrent, options);
+  const run = saveModeSwipeChain.then(() => unlockScreenSaverWithDebuggerNow(profile, stillCurrent, options));
+  // A swipe that never settles must not hold every later swipe: the queue moves on after 8 s.
+  saveModeSwipeChain = Promise.race([run, new Promise((resolve) => setTimeout(resolve, 8000))]).catch(() => {});
+  return run;
+}
+
+async function unlockScreenSaverWithDebuggerNow(profile, stillCurrent = () => true, options = {}) {
   // fast: used by the ESC shortcut so the slider unlocks without a visible wait.
   const holdMs = options.fast ? 16 : 100;
   const steps = options.fast ? 4 : 10;
@@ -2406,6 +2544,9 @@ function watchDungeonPresence(profile) {
 
 function dashboardBaseWantedSave(accountId) {
   if (accountInDungeon(accountId)) return false;
+  // User 2026-12-22: an account in a World Boss round is never put (back) into Save Mode; its canvas is hidden
+  // instead. Before this, a failed or renewed unlock in the room restored Save Mode because the dashboard was open.
+  if (worldBossTransactions.has(accountId)) return false;
   if (partySync?.isSynced(accountId)) return false;
   // While the "ปาร์ตี้ sync" tab is shown, list accounts never go into Save Mode: their canvas is
   // hidden instead (background canvas suppression), so mirrored clicks are never blocked.
@@ -2417,13 +2558,71 @@ function dashboardBaseWantedSave(accountId) {
 function publishDashboardMaintenance(status) {
   dashboardMaintenanceStates.set(status.accountId, status);
   send('accounts:dashboard-maintenance', status);
+  if (status.loginCheck || status.reason === 'storage-count-unavailable' || (status.status === 'complete' && status.task === 'storage-refresh')) {
+    autoDebugLog(profiles.find((item) => item.id === status.accountId), 'storage', `${status.status} ${status.reason || ''} ${status.storage ?? ''}`.trim());
+  }
+}
+
+// First storage read after a login: unlock with the app's normal swipe, then open storage with the game's own V key.
+// User 2026-12-22: V costs 500 silver and may be pressed once per login, so it is never pressed again after that; later tries use
+// the menu button in the page script. `opened` = storage is open because of this press, and the page script must close it.
+async function openStorageAtLogin(profile, view, generation, signal) {
+  const samePage = () => gameViews.get(profile.id) === view && !view.webContents.isDestroyed() && (pageGenerations.get(profile.id) || 0) === generation;
+  const current = () => samePage() && !signal.aborted;
+  const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const readAccess = async () => {
+    if (!pageBridgeLifecycles.has(profile.id) || !view.webContents.debugger.isAttached()) return null;
+    const access = await evaluateBridgeRequest(view.webContents.debugger, { requestId: randomUUID(), action: 'dashboardAccessState' }, 5000).catch(() => null);
+    return access?.success ? access : null;
+  };
+  let access = await readAccess();
+  if (!current()) return { success: false, reason: 'cancelled' };
+  if (!access) return { success: false, reason: 'game-page-not-ready' };
+  if (access.state?.screenSaver === true) {
+    if (!dashboardIsOpen && visibleAccountId === profile.id) return { success: false, reason: 'account-in-use' }; // the tab unlocks itself
+    const swiped = await unlockScreenSaverWithDebugger(profile, current);
+    if (!swiped?.success) return { success: false, reason: swiped?.reason || 'save-mode-unlock-failed' };
+    const deadline = Date.now() + 5000;
+    do { await pause(200); access = await readAccess(); } while (current() && access?.state?.screenSaver !== false && Date.now() < deadline);
+    if (!current()) return { success: false, reason: 'cancelled' };
+    if (access?.state?.screenSaver !== false) return { success: false, reason: 'save-mode-unlock-unconfirmed' };
+  }
+  if (access.gameReady !== true) return { success: false, reason: 'game-not-ready' };
+  // A Party Sync leader's keys are copied to every member, and a shortcut set to V would run instead of opening storage.
+  if (dashboardStorageKeyUsed.has(profile.id) || partySync?.isSynced(profile.id) || Object.values(farmShortcutBindings).includes('V')) return { success: true, opened: false };
+  const readPage = () => view.webContents.executeJavaScript(`(() => {
+    const box = document.getElementById('storage-window') || document.querySelector('[data-window="storage-window"]');
+    const style = box ? getComputedStyle(box) : null;
+    const active = document.activeElement;
+    return { open: Boolean(box && !box.hidden && box.getAttribute('aria-hidden') !== 'true' && style.display !== 'none' && style.visibility !== 'hidden'),
+      typing: Boolean(active && (active.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName))) };
+  })()`, true).catch(() => null);
+  const page = await readPage();
+  if (!current()) return { success: false, reason: 'cancelled' };
+  if (!page) return { success: false, reason: 'game-page-not-ready' };
+  if (page.open) return { success: true, opened: false };
+  if (page.typing) return { success: false, reason: 'player-typing' };
+  dashboardStorageKeyUsed.add(profile.id);
+  const key = { key: 'v', code: 'KeyV', windowsVirtualKeyCode: 86, nativeVirtualKeyCode: 86 };
+  try {
+    await view.webContents.debugger.sendCommand('Input.dispatchKeyEvent', { type: 'keyDown', text: 'v', unmodifiedText: 'v', ...key });
+    await pause(60);
+  } finally {
+    if (samePage()) await view.webContents.debugger.sendCommand('Input.dispatchKeyEvent', { type: 'keyUp', ...key }).catch(() => {});
+  }
+  // The silver is spent now, so a cancel no longer stops the read: it only takes a moment and must close the window again.
+  const deadline = Date.now() + 5000;
+  let opened = false;
+  while (samePage() && !opened && Date.now() < deadline) { await pause(100); opened = (await readPage())?.open === true; }
+  autoDebugLog(profile, 'storage-key', `V pressed ${new Date().toISOString()} opened=${opened}`);
+  return { success: true, opened };
 }
 
 function createDashboardMaintenance() {
   dashboardMaintenance?.stop();
   dashboardMaintenance = createDashboardMaintenanceController({
-    getAccounts: () => profiles,
-    isEligible: async (profile, reason) => {
+    getAccounts: () => profiles.filter((profile) => !profile.gameOff),
+    isEligible: async (profile, reason, { login = false } = {}) => {
       const view = gameViews.get(profile.id);
       if (!view || view.webContents.isDestroyed() || view.webContents.isCrashed()) return { eligible: false, reason: 'page-unavailable' };
       if (!isAllowedGameUrl(view.webContents.getURL()) || view.webContents.isLoadingMainFrame()) return { eligible: false, reason: 'page-not-ready' };
@@ -2434,16 +2633,25 @@ function createDashboardMaintenance() {
         && !dashboardFarmCommandInFlight.has(profile.id);
       if (dashboardAutomationBusy(profile.id, reason) && !backgroundModeSync) return { eligible: false, reason: 'automation-active' };
       const selectedUnlock = reason === 'mode-sync' && dashboardSelectedAccountId === profile.id && !dashboardWantedSave(profile.id);
-      if (!dashboardIsOpen && visibleAccountId === profile.id && !selectedUnlock) return { eligible: false, reason: 'account-in-use' };
+      const visible = !dashboardIsOpen && visibleAccountId === profile.id;
+      if (login && reason === 'storage-refresh') {
+        if (dashboardStorageRefreshGeneration.get(profile.id) !== (pageGenerations.get(profile.id) || 0)) return { eligible: false, reason: 'not-in-game' };
+        if (settingsInFlight.has(profile.id)) return { eligible: false, reason: 'game-settings-active' };
+        // The login read also runs on the account being shown (it was just logged in there), but never swipes its Save Mode:
+        // the tab's own unlock does that, and two swipes at once leave the slider stuck.
+        if (visible && (selectedUnlockInFlight.has(profile.id) || dashboardData.get(profile.id)?.screenSaver === true)) return { eligible: false, reason: 'account-in-use' };
+        return { eligible: true };
+      }
+      if (visible && !selectedUnlock) return { eligible: false, reason: 'account-in-use' };
       return { eligible: true };
     },
-    runAccount: async (profile, { signal, reason }) => {
+    runAccount: async (profile, { signal, reason, login = false }) => {
       if (dashboardFarmCommandInFlight.has(profile.id)) return { success: false, reason: 'automation-active' };
       const view = gameViews.get(profile.id);
       if (!view || view.webContents.isDestroyed()) return { success: false, reason: 'page-unavailable' };
       const generation = pageGenerations.get(profile.id) || 0;
       const token = ++dashboardOperationToken;
-      const wanted = dashboardWantedSave(profile.id);
+      let openedByKey = false;
       let canceledTask = false;
       const cancelPageOperation = () => {
         if (canceledTask || view.webContents.isDestroyed()) return;
@@ -2455,8 +2663,14 @@ function createDashboardMaintenance() {
       if (signal.aborted) cancelPageOperation();
       try {
         if (signal.aborted) return { success: false, reason: 'cancelled' };
-        const raw = await view.webContents.executeJavaScript(dashboardMaintenanceScript(reason, wanted, token), true);
-        if (signal.aborted || view.webContents.isDestroyed() || gameViews.get(profile.id) !== view
+        if (login && reason === 'storage-refresh') {
+          const prepared = await openStorageAtLogin(profile, view, generation, signal);
+          if (!prepared.success) return prepared;
+          openedByKey = prepared.opened;
+          if (signal.aborted && !openedByKey) return { success: false, reason: 'cancelled' };
+        }
+        const raw = await view.webContents.executeJavaScript(dashboardMaintenanceScript(reason, dashboardWantedSave(profile.id), token, openedByKey), true);
+        if ((signal.aborted && !openedByKey) || view.webContents.isDestroyed() || gameViews.get(profile.id) !== view
           || (pageGenerations.get(profile.id) || 0) !== generation) return { success: false, reason: 'cancelled' };
         if (raw?.success && reason === 'storage-refresh') {
           const characterName = typeof raw.characterName === 'string' ? raw.characterName.trim().slice(0, 48) : '';
@@ -2468,6 +2682,7 @@ function createDashboardMaintenance() {
             state.storageFull = full;
             telegramTransitions.set(transitionKey, state);
           }
+          if (signal.aborted) dashboardMaintenance?.markStorageRead(profile.id); // cancelled after V was paid for, but the count was read
           const previous = dashboardData.get(profile.id) || {};
           const data = { ...previous, storage: raw.storage, storageMax: raw.storageMax, sampledAt: new Date().toISOString() };
           dashboardData.set(profile.id, data);
@@ -2488,7 +2703,14 @@ function createDashboardMaintenance() {
 
 function ensureDashboardGameAccess() {
   if (dashboardGameAccess) return dashboardGameAccess;
+  // After a reset, steps of the old instance must not touch the reopened pages.
+  const epoch = resetEpoch;
+  const stale = () => epoch !== resetEpoch;
   dashboardGameAccess = createDashboardGameAccess({
+    // Swipes wait their turn in saveModeSwipeChain (one account at a time). The unlock limit must cover that
+    // wait: with 6 accounts entering the boss room together, 15 s ran out in the queue and the failure path
+    // restored Save Mode on accounts that were about to be unlocked.
+    stepTimeoutMs: { maintenance: 20_000, readState: 10_000, unlock: 90_000, restore: 20_000 },
     isWantedSave: dashboardBaseWantedSave,
     waitForMaintenance: async (accountId) => {
       if (dashboardMaintenance?.isRunning(accountId)) dashboardMaintenance.invalidate(accountId);
@@ -2499,6 +2721,7 @@ function ensureDashboardGameAccess() {
         : { success: true };
     },
     readState: async (accountId) => {
+      if (stale()) return { success: false, reason: 'app-reset' };
       const profile = profiles.find((item) => item.id === accountId);
       const view = gameViews.get(accountId);
       if (!profile || !view || view.webContents.isDestroyed() || view.webContents.isLoadingMainFrame()
@@ -2512,11 +2735,13 @@ function ensureDashboardGameAccess() {
       } catch (error) { return { success: false, reason: error.message || 'game-state-unavailable' }; }
     },
     unlock: async (accountId) => {
+      if (stale()) return { success: false, reason: 'app-reset' };
       const view = gameViews.get(accountId);
       if (!view || view.webContents.isDestroyed()) return { success: false, reason: 'game-page-unavailable' };
       return unlockScreenSaverWithDebugger(profiles.find((item) => item.id === accountId) || { id: accountId });
     },
     restore: async (accountId, desiredSave) => {
+      if (stale()) return { success: false, reason: 'app-reset' };
       const view = gameViews.get(accountId);
       if (!view || view.webContents.isDestroyed() || view.webContents.isLoadingMainFrame() || !isAllowedGameUrl(view.webContents.getURL())) return { success: false, reason: 'game-page-unavailable' };
       const token = ++dashboardOperationToken;
@@ -2526,6 +2751,7 @@ function ensureDashboardGameAccess() {
       } catch (error) { return { success: false, reason: error.message || 'save-mode-restore-not-confirmed' }; }
     },
     onStatus: (status) => {
+      if (stale()) return;
       dashboardAccessStates.set(status.accountId, status);
       const profile = profiles.find((item) => item.id === status.accountId);
       if (profile) send('accounts:dashboard', dashboardAccountSnapshot(profile));
@@ -2536,6 +2762,79 @@ function ensureDashboardGameAccess() {
 
 async function acquireDashboardGameAccess(profile, owner) {
   return ensureDashboardGameAccess().acquire(profile.id, owner);
+}
+
+// Quest / Daily / Arena (daily-tasks.cjs): one account at a time, each with its own Save Mode unlock.
+const DAILY_TASK_TIMEOUT_MS = 200_000;
+let dailyTasks = null;
+let dailyTaskToken = 0;
+function dailyTaskEligibility(profile) {
+  const id = profile.id;
+  if (profile.gameOff) return { eligible: false, reason: 'ปิดเกมของบัญชีนี้อยู่' };
+  const view = partySyncView(id);
+  if (!view || view.webContents.isCrashed()) return { eligible: false, reason: 'รอเปิดหน้าเกมของบัญชีนี้' };
+  if (view.webContents.isLoadingMainFrame() || !pageBridgeLifecycles.has(id) || !view.webContents.debugger.isAttached()) return { eligible: false, reason: 'รอเกมโหลด' };
+  if (worldBossTransactions.has(id) || worldBossPreparations.has(id)) return { eligible: false, reason: 'รอ World Boss จบ' };
+  if (accountInDungeon(id)) return { eligible: false, reason: 'รอออกจากดันเจี้ยน' };
+  if (partySync?.isSynced(id)) return { eligible: false, reason: 'รอปิดปาร์ตี้ sync' };
+  if (equipmentReads.has(id) || gearReads.has(id)) return { eligible: false, reason: 'รออ่านของสวมใส่' };
+  if (mailClaims.has(id)) return { eligible: false, reason: 'รอรับของจากจดหมาย' };
+  if (pkAccessReleases.has(id)) return { eligible: false, reason: 'รอหลบ PK เสร็จ' };
+  if (dashboardFarmPreflightInFlight.has(id) || dashboardFarmCommandInFlight.has(id)) return { eligible: false, reason: 'รอคำสั่งกลับจุดฟาร์ม' };
+  const buff = buffControllers.get(id)?.snapshot();
+  if (buff?.enabled === true && buff.config?.characterRotationEnabled === true) return { eligible: false, reason: 'รอปิดบัพสลับตัวละคร' };
+  return { eligible: true };
+}
+async function openDailyTaskSession(profile) {
+  let access = null;
+  const ensureUnlocked = async () => {
+    // The game goes back into Save Mode by itself after an idle minute, also while the lease is held.
+    if (access && await readLiveSaveMode(profile) === false) return;
+    const held = access; access = null;
+    if (held) await held.release().catch(() => {});
+    const next = await acquireDashboardGameAccess(profile, `daily-tasks:${randomUUID()}`);
+    if (!next.success) throw new Error(`ปลด Save Mode ไม่ได้ (${next.reason || 'unknown'})`);
+    access = next;
+  };
+  const run = async (kind) => {
+    const view = partySyncView(profile.id);
+    if (!view) throw new Error('หน้าเกมถูกปิด');
+    const token = ++dailyTaskToken;
+    let timeout = null;
+    try {
+      return await Promise.race([
+        view.webContents.executeJavaScript(dailyTaskScript(kind, token), true),
+        new Promise((_resolve, reject) => { timeout = setTimeout(() => {
+          if (!view.webContents.isDestroyed()) void view.webContents.executeJavaScript('window.__lumivaraDailyTaskToken = null;').catch(() => {});
+          reject(new Error('หน้าเกมไม่ตอบสนอง'));
+        }, DAILY_TASK_TIMEOUT_MS); }),
+      ]);
+    } finally { clearTimeout(timeout); }
+  };
+  const close = async () => {
+    const held = access; access = null;
+    if (!held) return;
+    const released = await held.release();
+    if (!released?.success && dashboardBaseWantedSave(profile.id)) dashboardMaintenance?.request(profile.id, 'mode-sync');
+  };
+  return { ensureUnlocked, run, close };
+}
+function ensureDailyTasks() {
+  if (dailyTasks) return dailyTasks;
+  dailyTasks = createDailyTasksController({
+    getAccounts: () => profiles,
+    getTasks: (profile) => profile.automation?.dailyTasks || {},
+    saveTask: async (profile, kind, patch) => {
+      const tasks = profile.automation?.dailyTasks || {};
+      profile.automation = { ...(profile.automation || {}), dailyTasks: { ...tasks, [kind]: { ...(tasks[kind] || {}), ...patch } } };
+      await saveProfiles();
+    },
+    isEligible: async (profile) => dailyTaskEligibility(profile),
+    openSession: openDailyTaskSession,
+    onChange: (profile) => { if (profiles.includes(profile)) send('accounts:dashboard', dashboardAccountSnapshot(profile)); },
+    log: recordEvent,
+  });
+  return dailyTasks;
 }
 
 async function unlockSelectedAccount(profile) {
@@ -2597,6 +2896,7 @@ function publicProfile(profile) {
     className: profile.className || '',
     avatar: profile.avatar || '',
     createdAt: profile.createdAt,
+    gameOff: profile.gameOff === true,
   };
 }
 
@@ -2726,11 +3026,21 @@ function rearmFarmEffects(profile) {
   void controller.pageAvailable().catch(() => {});
 }
 
+// The storage read at login goes before the farm walk: once the walk starts, storage has to wait until it arrives.
+// Held for at most 20 s after entering the game, so a storage read that keeps failing never stops the farm.
+const FARM_WAITS_FOR_STORAGE_MS = 20_000;
+function farmWaitsForLoginStorage(profile) {
+  if (dashboardStorageRefreshGeneration.get(profile.id) !== (pageGenerations.get(profile.id) || 0)) return true; // not in game yet
+  return dashboardMaintenance?.isLoginPending(profile.id) === true
+    && Date.now() - (dashboardStorageLoginAt.get(profile.id) || 0) < FARM_WAITS_FOR_STORAGE_MS;
+}
+
 function resumeFarmAfterReload(profile) {
   if (!farmResumeAfterReload.has(profile.id)) return;
   const view = gameViews.get(profile.id);
   if (!view || view.webContents.isDestroyed() || view.webContents.isLoadingMainFrame() || !isAllowedGameUrl(view.webContents.getURL())
     || !pageBridgeLifecycles.has(profile.id) || !view.webContents.debugger.isAttached()) return;
+  if (farmWaitsForLoginStorage(profile)) return;
   farmResumeAfterReload.delete(profile.id);
   const controller = autoFarmControllers.get(profile.id);
   if (!controller || controller.snapshot().enabled || !profile.automation?.farmPoint) return;
@@ -2790,7 +3100,7 @@ async function loadProfiles() {
       const validBinding = (_action, value) => isValidFarmShortcutBinding(value);
       const bindings = Object.fromEntries(Object.keys(FARM_SHORTCUT_DEFAULTS).map((action) => [action,
         validBinding(action, saved[action]) ? saved[action]
-          : ['toggleGameAuto', 'togglePartySync'].includes(action) && saved[action] === undefined
+          : ['toggleGameAuto', 'togglePartySync', ...PASSIVE_SET_ACTIONS].includes(action) && saved[action] === undefined
             && !Object.values(saved).includes(FARM_SHORTCUT_DEFAULTS[action]) ? FARM_SHORTCUT_DEFAULTS[action] : '']));
       const migrations = Object.keys(FARM_SHORTCUT_DEFAULTS).filter((action) => FARM_SHORTCUT_DEFAULTS[action] !== FARM_SHORTCUT_LEGACY_DEFAULTS[action]
         && saved[action] === FARM_SHORTCUT_LEGACY_DEFAULTS[action]);
@@ -2807,6 +3117,11 @@ async function loadProfiles() {
       }
     }
   } catch (error) { if (error.code !== 'ENOENT') console.warn('[App Lumivara] Farm shortcuts could not be read'); }
+  passiveStorePath = path.join(app.getPath('userData'), 'passive-sets.json');
+  try {
+    const saved = JSON.parse(await fs.readFile(passiveStorePath, 'utf8'));
+    if (saved && typeof saved === 'object' && !Array.isArray(saved)) passiveStore = saved;
+  } catch (error) { if (error.code !== 'ENOENT') console.warn('[App Lumivara] Passive sets could not be read'); }
   dashboardStorePath = path.join(app.getPath('userData'), 'dashboard-deaths.json');
   pkStorePath = path.join(app.getPath('userData'), 'pk-watch.json');
   statsRecorder = createStatsRecorder({ dir: path.join(app.getPath('userData'), 'stats'), fs });
@@ -2844,7 +3159,6 @@ async function loadProfiles() {
     if (error.code !== 'ENOENT') console.warn('[App Lumivara] Could not read account profiles:', error.message);
     profiles = [];
   }
-  profiles = profiles.slice(0, MAX_ACCOUNTS);
   for (const profile of profiles) {
     setGameAutoDesired(profile, gameAutoDesired(profile));
     if (!Number.isSafeInteger(profile.lastManualCharacterIndex) || profile.lastManualCharacterIndex < 0 || profile.lastManualCharacterIndex >= 50) {
@@ -3020,7 +3334,7 @@ async function runAccountEntryForProfile(profile, generation) {
   const result = await runAccountEntryFlow({
     readState,
     lastManualCharacterIndex: Number.isSafeInteger(profile.lastManualCharacterIndex) ? profile.lastManualCharacterIndex : null,
-    canSelectCharacter: () => !worldBossTransactions.has(profile.id) && !worldBossPreparations.has(profile.id)
+    canSelectCharacter: () => (resetEntryAccounts.has(profile.id) || (!worldBossTransactions.has(profile.id) && !worldBossPreparations.has(profile.id)))
       && !['enabled', 'stopping'].some((key) => buffControllers.get(profile.id)?.snapshot()?.[key]),
     isCurrent,
     timeoutMs: 90_000,
@@ -3047,6 +3361,8 @@ async function runAccountEntryForProfile(profile, generation) {
       });
     },
   });
+  // In the game now, even if the user has already moved to another tab.
+  if (result.success && result.reason !== 'selector-awaiting-manual-choice') resumeAfterReset(profile);
   if (!isCurrent()) return { success: false, reason: 'cancelled' };
   if (result.success && result.reason === 'selector-awaiting-manual-choice') {
     publishAccountEntryStatus(profile, 'manual-choice-needed', result.reason, 'หน้าเลือกตัวละครพร้อมแล้ว กรุณาเลือกตัวละครเองครั้งแรก');
@@ -3120,6 +3436,21 @@ async function probeGamePage(profile, view) {
   }
 }
 
+// A page call still running when its page closes may never answer, which would hold up the queues shared by all
+// accounts (storage read, Quest/Daily/Arena, equipment/mail). Such calls fail as soon as the page is gone.
+function rejectPageCallsOnClose(contents) {
+  const pending = new Set();
+  const execute = contents.executeJavaScript.bind(contents);
+  contents.executeJavaScript = (...args) => new Promise((resolve, reject) => {
+    pending.add(reject);
+    Promise.resolve().then(() => execute(...args)).then(resolve, reject).finally(() => pending.delete(reject));
+  });
+  contents.once('destroyed', () => {
+    for (const reject of pending) reject(new Error('หน้าเกมถูกปิด'));
+    pending.clear();
+  });
+}
+
 function makeGameView(profile) {
   ensureWorldBossController(profile);
   const accountSession = session.fromPartition(partitionFor(profile));
@@ -3133,6 +3464,7 @@ function makeGameView(profile) {
       backgroundThrottling: false,
     },
   });
+  rejectPageCallsOnClose(view.webContents);
   watchForDrawerOutsideClicks(view.webContents);
   const initialBounds = windowRef?.getContentBounds?.() || { width: 1200, height: 800 };
   view.setBounds({ x: 0, y: 0, width: Math.max(MIN_VIEW_WIDTH, initialBounds.width), height: Math.max(MIN_VIEW_HEIGHT, initialBounds.height) });
@@ -3223,6 +3555,8 @@ function makeGameView(profile) {
     reportProfileState(profile, 'crashed', `WebView หยุดทำงาน (${details.reason})`);
   });
   view.webContents.on('destroyed', () => {
+    // A newer page of this account (opened after a reset) owns the state below.
+    if (gameViews.has(profile.id) && gameViews.get(profile.id) !== view) return;
     void releasePkAccess(profile.id);
     pkRuntime.delete(profile.id);
     autoControlControllers.get(profile.id)?.setReady(false);
@@ -3292,7 +3626,7 @@ function makeGameView(profile) {
 // Game pages are not opened at app launch (opening one logs the character in). A page is
 // opened the first time its account tab is selected.
 function ensureGameView(profile) {
-  if (!profile || !windowRef) return null;
+  if (!profile || profile.gameOff || !windowRef) return null;
   const existing = gameViews.get(profile.id);
   if (existing && !existing.webContents.isDestroyed()) return existing;
   recordEvent(profile, 'info', 'เปิดหน้าเกมจากการกดแท็บ');
@@ -3304,7 +3638,7 @@ function ensureGameView(profile) {
 
 function applyViewport(viewport) {
   const { accountId, x, y, width, height } = viewport || {};
-  const valid = profiles.some((profile) => profile.id === accountId)
+  const valid = profiles.some((profile) => profile.id === accountId && !profile.gameOff)
     && [x, y, width, height].every(Number.isFinite)
     && Math.abs(x) <= 100_000 && Math.abs(y) <= 100_000
     && width >= MIN_VIEW_WIDTH && height >= MIN_VIEW_HEIGHT
@@ -3418,6 +3752,7 @@ function createWindow() {
     reportProfileState(profile, 'offline', 'ออฟไลน์ · รอกดแท็บเพื่อเข้าเกม');
   }
   createDashboardMaintenance();
+  ensureDailyTasks().start();
   characterRefreshTimer = setInterval(refreshCharacters, CHARACTER_REFRESH_MS);
   const accountInfoTimer = setInterval(refreshAccountInfos, ACCOUNT_INFO_REFRESH_MS);
   const partyInfoTimer = setInterval(() => {
@@ -3441,8 +3776,9 @@ function createWindow() {
   const statsTimer = setInterval(statsTick, STATS_TICK_MS);
   const statsRamTimer = setInterval(statsRamSample, STATS_RAM_MS);
   const junkTimer = setInterval(junkPoll, JUNK_POLL_MS);
+  const passiveTimer = setInterval(() => { void passiveTick(); }, 1500);
   setTimeout(junkPoll, 20_000);
-  windowRef.once('closed', () => { clearInterval(dashboardTimer); clearInterval(accountInfoTimer); clearInterval(partyInfoTimer); clearInterval(pkFastScanTimer); clearInterval(statsTimer); clearInterval(statsRamTimer); clearInterval(junkTimer); void statsRecorder?.flush(); void junkLoot?.flush(); });
+  windowRef.once('closed', () => { dailyTasks?.stop(); clearInterval(dashboardTimer); clearInterval(accountInfoTimer); clearInterval(partyInfoTimer); clearInterval(pkFastScanTimer); clearInterval(statsTimer); clearInterval(statsRamTimer); clearInterval(junkTimer); clearInterval(passiveTimer); void statsRecorder?.flush(); void junkLoot?.flush(); });
   createDrawerView();
   notifyAccounts();
 }
@@ -3515,6 +3851,136 @@ ipcMain.handle('app:check-update', async (event) => {
   }
 });
 
+// ---- Reset button: clear every stuck in-memory state without closing the program ----
+// The window and the process stay. All game pages are closed, their controllers, locks and queues are dropped, the
+// app's own page reloads, and the accounts that were open are opened again.
+let resetInProgress = false;
+let resetRestore = null;
+// Accounts reopened by a reset. Their saved World Boss round must not block picking the character on the way in.
+const resetEntryAccounts = new Set();
+const resetFarmAccounts = new Set();
+const settleWithin = (promises, ms) => Promise.race([Promise.allSettled(promises), new Promise((resolve) => setTimeout(resolve, ms))]);
+// Called once the account is in the game again: farm mode that was on before the reset goes back on.
+function resumeAfterReset(profile) {
+  resetEntryAccounts.delete(profile.id);
+  if (!resetFarmAccounts.delete(profile.id)) return;
+  ensureAutoFarmController(profile);
+  farmResumeAfterReload.add(profile.id);
+}
+ipcMain.handle('app:reset-restore', (event) => {
+  if (event.sender !== windowRef?.webContents) return null;
+  const pending = resetRestore;
+  resetRestore = null;
+  return pending;
+});
+async function resetRuntimeState() {
+  resetEpoch += 1; // answers still on their way for the old pages are ignored from here on
+  accountEntryGeneration += 1;
+  activeEntryAccountId = null;
+  dailyTasks?.stop(); dailyTasks = null;
+  dashboardMaintenance?.stop();
+  partySync = null;
+  for (const watch of worldBossJobWatches.values()) clearInterval(watch.timer);
+  // Pages are closing, so there is no Save Mode to hand back: drop the leases instead of waiting for them.
+  for (const leases of [pkAccessReleases, worldBossAccessLeases, dashboardFarmAccessLeases, farmTravelAccessLeases]) leases.clear();
+  for (const controller of worldBossControllers.values()) controller.dispose();
+  for (const controller of autoControlControllers.values()) controller.dispose();
+  for (const controller of buffControllers.values()) controller.stop();
+  const stopping = [...autoFarmControllers.values(), ...farmEffectsControllers.values()]
+    .map((controller) => Promise.resolve().then(() => controller.dispose()));
+  const views = [...gameViews.values()];
+  gameViews.clear();
+  for (const view of views) {
+    const contents = view.webContents;
+    try { windowRef?.contentView.removeChildView(view); } catch { /* already removed */ }
+    if (!contents || contents.isDestroyed()) continue;
+    stopping.push(new Promise((resolve) => contents.once('destroyed', resolve)));
+    contents.close();
+  }
+  await settleWithin(stopping, 2000);
+  if (inputShieldView) { try { windowRef?.contentView.removeChildView(inputShieldView); } catch { /* not shown */ } }
+
+  for (const profile of profiles) pageGenerations.set(profile.id, (pageGenerations.get(profile.id) || 0) + 1);
+  for (const state of [
+    worldBossControllers, autoControlControllers, buffControllers, autoFarmControllers, farmEffectsControllers,
+    pkAccessReleases, worldBossAccessLeases, dashboardFarmAccessLeases, farmTravelAccessLeases,
+    pageBridgeLifecycles, pageBridgeInstalls, accountStates, accountInfos, accountReadiness, accountEntryStatuses,
+    worldBossTransactions, worldBossPreparations, worldBossPersistSignatures, worldBossToggleQueues, worldBossPlayerAuto,
+    worldBossCanvasRoomKeys, worldBossJobWatches, worldBossLowRenderApplied, drawingPauseApplied, equipmentReads, gearReads, mailClaims,
+    autoControlToggleGenerations, autoControlToggleInFlight, selectedUnlockInFlight, saveModeShortcutUnlockInFlight,
+    dashboardFarmPreflightInFlight, dashboardFarmCommandInFlight, dashboardFarmMeterResetInFlight, dashboardFarmOneShot,
+    farmResumeAfterReload, farmDeadSince, farmStuckReloadAt, farmTravelAutoSuppressed, farmChannelClaims, farmEffectsRearmAt,
+    farmShortcutActionsInFlight, farmShortcutLastAtByAccount, farmMinimapFrames, partyMemberAutoOverride, partyIdleSaverApplied,
+    pkRuntime, pkFarmDeaths, pkAvoidChannels, pkGuardRefreshAt, pkGuardRefreshCheck, pkGuardRefreshOffUntil,
+    pkBuffItemsInFlight, pkBuffItemsLastCheck, pkFastScanInFlight, recentFoesByAccount,
+    buffLogs, buffPointSessionBaselines, buffSurfaceByAccount, buffOverlayByAccount,
+    settingsInFlight, identityRefreshInFlight, manualSlotPersistInFlight, marketSearchInFlight,
+    dashboardAccessStates, dashboardData, dashboardErrors, dashboardPolls, dashboardMaintenanceStates,
+    dashboardStorageRefreshGeneration, dashboardStorageLoginAt, dashboardStorageKeyUsed, dashboardMaintenanceDesiredSave, dashboardManagedSavers, backgroundSaveSyncRequestedAt,
+    passiveInFlight, passivePushed, passiveEpochs,
+    dungeonPresence, lanternStatus, autoGameSettingsTries, probeLastAt, probeLastGeneration,
+  ]) state.clear();
+  dashboardGameAccess = null;
+  saveModeSwipeChain = Promise.resolve();
+  worldBossLowRenderBusy = false;
+  memoryTrimInFlight = null;
+  equipmentReadChain = Promise.resolve();
+  dungeonSetupInFlight = false;
+  packetCaptureAccountId = null;
+  visibleAccountId = null;
+  gameViewport = null;
+  farmMinimapPreviewAccountId = null;
+  dashboardIsOpen = true;
+  dashboardSelectedAccountId = null;
+  drawerExpanded = false;
+  rendererOverlayOpen = false;
+  pkListOverlayOpen = false;
+  partySyncViewOpen = false;
+  selectionVersion += 1;
+  // New profile objects: work left over from the old pages keeps the old ones and cannot change the settings any more.
+  profiles = structuredClone(profiles);
+  for (const profile of profiles) {
+    dashboardManagedSavers.add(profile.id);
+    dashboardMaintenanceDesiredSave.set(profile.id, true);
+    reportProfileState(profile, 'offline', 'รีเซ็ตแอปแล้ว · ออฟไลน์');
+  }
+  createDashboardMaintenance();
+  ensureDailyTasks().start();
+}
+ipcMain.handle('app:reset', async (event) => {
+  if (event.sender !== windowRef?.webContents) return { success: false, message: 'ไม่ได้รับอนุญาต' };
+  if (resetInProgress || updateInProgress) return { success: false, message: updateInProgress ? 'กำลังอัปเดตโปรแกรมอยู่' : 'กำลังรีเซ็ตอยู่' };
+  resetInProgress = true;
+  try {
+    const open = profiles.filter((profile) => {
+      if (profile.gameOff) return false;
+      const view = gameViews.get(profile.id);
+      return (view && !view.webContents.isDestroyed()) || resetEntryAccounts.has(profile.id);
+    }).map((profile) => profile.id);
+    // The account on screen goes last, so the user ends up back on it.
+    const current = dashboardIsOpen ? null : visibleAccountId || dashboardSelectedAccountId;
+    const accountIds = [...open.filter((id) => id !== current), ...open.filter((id) => id === current)];
+    const farmIds = accountIds.filter((id) => farmResumeAfterReload.has(id) || resetFarmAccounts.has(id)
+      || (autoFarmControllers.get(id)?.snapshot()?.enabled && !dashboardFarmOneShot.has(id)));
+    // Accounts switched off keep "farm mode was on" for when they are switched on again.
+    farmIds.push(...profiles.filter((profile) => profile.gameOff && resetFarmAccounts.has(profile.id)).map((profile) => profile.id));
+    const dashboard = dashboardIsOpen;
+    await settleWithin([flushAccountSessions()], 3000); // logins on disk before the pages close
+    await resetRuntimeState();
+    resetEntryAccounts.clear(); resetFarmAccounts.clear();
+    for (const id of accountIds) resetEntryAccounts.add(id);
+    for (const id of farmIds) resetFarmAccounts.add(id);
+    resetRestore = { accountIds, dashboard };
+    // The app's own pages start clean too; the main page then asks for resetRestore and reopens the accounts.
+    if (drawerView && !drawerView.webContents.isDestroyed()) { updateDrawerBounds(); drawerView.webContents.reload(); }
+    setImmediate(() => { if (windowRef && !windowRef.isDestroyed()) windowRef.webContents.reload(); });
+    return { success: true };
+  } catch (error) {
+    console.warn('[App Lumivara] Reset failed:', error);
+    return { success: false, message: `รีเซ็ตแอปไม่สำเร็จ: ${error.message}` };
+  } finally { resetInProgress = false; }
+});
+
 ipcMain.handle('accounts:list', () => profiles.map(publicProfile));
 ipcMain.on('accounts:renderer-overlay', (event, open) => {
   if (event.sender !== windowRef?.webContents) return;
@@ -3527,58 +3993,58 @@ ipcMain.handle('inventory:list', async (event) => {
   if (event.sender !== windowRef?.webContents) return [];
   return readAllSnapshots(path.join(app.getPath('userData'), 'inventory'));
 });
+const inventoryDir = () => path.join(app.getPath('userData'), 'inventory');
+const savedSnapshot = async (characterName) => (await readAllSnapshots(inventoryDir())).find((item) => item.characterName.toLowerCase() === characterName.toLowerCase());
+// One press of "ซิงก์ข้อมูล": storage + bag from Explorer, then worn gear and Preset marks from the game page if it is open.
 ipcMain.handle('inventory:sync', async (event, accountId = null) => {
   if (event.sender !== windowRef?.webContents) return { success: false, results: [] };
   const targets = profiles.filter((profile) => profile.characterName && (!accountId || profile.id === accountId));
   const results = [];
   for (const profile of targets) {
-    try {
-      const snapshot = buildSnapshot(profile.characterName, await fetchCharacter(profile.characterName));
-      const previous = (await readAllSnapshots(path.join(app.getPath('userData'), 'inventory'))).find((item) => item.characterName.toLowerCase() === profile.characterName.toLowerCase());
-      if (previous?.worn) { snapshot.worn = previous.worn; snapshot.wornReadAt = previous.wornReadAt; }
-      await writeSnapshot(path.join(app.getPath('userData'), 'inventory'), snapshot);
-      results.push({ characterName: profile.characterName, ok: true, gear: snapshot.gear.length, gearHidden: snapshot.gearHidden });
-    } catch (error) {
-      results.push({ characterName: profile.characterName, ok: false, error: String(error.message || error).slice(0, 80) });
+    const result = { characterName: profile.characterName, ok: false };
+    // User (2026-12-22): an account switched to Offline is not read, and its saved items are removed so old data does not mix in.
+    if (profile.gameOff) {
+      const sameName = (item) => item.characterName?.toLowerCase() === profile.characterName.toLowerCase();
+      try { Object.assign(result, { ok: true, offline: true, cleared: !profiles.some((item) => !item.gameOff && sameName(item)) && await deleteSnapshot(inventoryDir(), profile.characterName) }); }
+      catch (error) {
+        Object.assign(result, { offline: true, error: String(error.message || error).slice(0, 80) });
+        console.warn(`[inventory:sync] clearing ${profile.characterName} failed: ${result.error}`);
+      }
+      results.push(result);
+      continue;
     }
+    const onStep = (step) => { if (!event.sender.isDestroyed()) event.sender.send('inventory:sync-progress', { accountId: profile.id, step }); };
+    let snapshot = null;
+    onStep('explorer');
+    try { snapshot = buildSnapshot(profile.characterName, await fetchCharacter(profile.characterName)); }
+    catch (error) {
+      result.error = String(error.message || error).slice(0, 80);
+      console.warn(`[inventory:sync] Explorer read failed for ${profile.characterName}: ${result.error}`);
+    }
+    onStep('worn');
+    // Saved inside the game-window queue, so another read of the same character cannot be overwritten in between.
+    result.game = await queueGearRead(profile, async () => {
+      if (!snapshot) return;
+      try {
+        const previous = await savedSnapshot(profile.characterName);
+        for (const key of ['equipment', 'bagGear', 'bagReadAt']) if (previous?.[key]) snapshot[key] = previous[key];
+        await writeSnapshot(inventoryDir(), snapshot);
+        const count = (source) => snapshot.gear.filter((item) => item.source === source).length;
+        Object.assign(result, { ok: true, gear: snapshot.gear.length, storage: count('storage'), bag: count('bag') + count('worn'), gearHidden: snapshot.gearHidden });
+      } catch (error) {
+        result.error = String(error.message || error).slice(0, 80);
+        console.warn(`[inventory:sync] saving ${profile.characterName} failed: ${result.error}`);
+      }
+    }, onStep);
+    results.push(result);
     if (targets.length > 1) await new Promise((resolve) => setTimeout(resolve, 1500));
   }
   return { success: true, results };
 });
-let gearReadInFlight = false;
 ipcMain.handle('inventory:read-gear', async (event, accountId) => {
-  if (event.sender !== windowRef?.webContents) return { success: false, reason: 'invalid-request' };
-  if (gearReadInFlight) return { success: false, reason: 'busy' };
+  if (event.sender !== windowRef?.webContents) return { success: false, message: 'invalid-request' };
   const profile = profiles.find((item) => item.id === accountId);
-  const view = gameViews.get(accountId);
-  if (!profile || !view || view.webContents.isDestroyed() || view.webContents.isCrashed()) return { success: false, reason: 'page-unavailable' };
-  if (!isAllowedGameUrl(view.webContents.getURL()) || view.webContents.isLoadingMainFrame()) return { success: false, reason: 'page-not-ready' };
-  if (dashboardAutomationBusy(accountId, 'storage-refresh')) return { success: false, reason: 'automation-active' };
-  gearReadInFlight = true;
-  try {
-    const token = ++dashboardOperationToken;
-    const raw = await view.webContents.executeJavaScript(gearReadScript(token), true);
-    if (!raw?.success) return { success: false, reason: String(raw?.reason || 'read-failed').slice(0, 60), toggles: Array.isArray(raw?.toggles) ? raw.toggles.slice(0, 40) : undefined };
-    const characterName = String(raw.characterName || profile.characterName || '').trim().slice(0, 48);
-    if (!characterName) return { success: false, reason: 'character-name-unavailable' };
-    const worn = (Array.isArray(raw.items) ? raw.items : []).map(normalizeWornGear).filter(Boolean);
-    if (!worn.length) {
-      // An empty read means the bag grid's gear-slot selector found nothing; keep the last good read instead of wiping it.
-      console.warn(`[inventory:read-gear] ${characterName}: bag opened but 0 gear slots matched 'button.bag-slot.gear-slot' (raw items: ${Array.isArray(raw.items) ? raw.items.length : 'none'}); check gear-reader.cjs selectors`);
-      return { success: false, reason: 'no-gear-found' };
-    }
-    const dir = path.join(app.getPath('userData'), 'inventory');
-    const existing = (await readAllSnapshots(dir)).find((item) => item.characterName.toLowerCase() === characterName.toLowerCase());
-    const snapshot = existing || { version: 1, characterName, classId: profile.className || '', level: 0, syncedAt: 0, gearHidden: false, gear: [] };
-    snapshot.worn = worn;
-    snapshot.wornReadAt = Date.now();
-    await writeSnapshot(dir, snapshot);
-    return { success: true, characterName, count: worn.length };
-  } catch (error) {
-    return { success: false, reason: String(error.message || error).slice(0, 60) };
-  } finally {
-    gearReadInFlight = false;
-  }
+  return profile ? queueGearRead(profile) : { success: false, message: 'ไม่พบบัญชีนี้' };
 });
 ipcMain.handle('inventory:icons', async (event, ids = []) => {
   if (event.sender !== windowRef?.webContents || !Array.isArray(ids)) return {};
@@ -3592,6 +4058,233 @@ ipcMain.handle('inventory:icons', async (event, ids = []) => {
       if (bytes) out[id] = `data:image/webp;base64,${bytes.toString('base64')}`;
     } catch { /* icon unavailable */ }
   }
+  return out;
+});
+// Worn equipment, read from the game's own equipment window: unlock Save Mode if it is on, press E, read, close, lock again.
+// One account at a time; opening the panel again while a read is running shares that read.
+const equipmentReads = new Map(); // accountId -> promise
+let equipmentReadChain = Promise.resolve();
+const EQUIPMENT_READ_TIMEOUT_MS = 15_000;
+const EQUIPMENT_READ_REASONS = {
+  'save-mode-on': 'เกมกลับเข้า Save Mode ก่อนอ่านเสร็จ', 'equipment-window-missing': 'ตัวละครยังไม่เข้าเกม', 'equipment-window-not-opened': 'เปิดหน้าอุปกรณ์ในเกมไม่ได้',
+  'equipment-not-ready': 'หน้าอุปกรณ์ในเกมยังไม่มีข้อมูล', cancelled: 'หน้าเกมไม่ตอบสนอง',
+  'game-page-not-ready': 'หน้าเกมยังไม่พร้อม', 'game-not-ready': 'ตัวละครยังไม่เข้าเกม',
+};
+function equipmentReadBlock(profile) {
+  const id = profile.id;
+  const view = partySyncView(id);
+  if (!view || view.webContents.isCrashed()) return 'ยังไม่ได้เปิดหน้าเกมของบัญชีนี้';
+  if (view.webContents.isLoadingMainFrame() || !pageBridgeLifecycles.has(id) || !view.webContents.debugger.isAttached()) return 'เกมกำลังโหลด';
+  if (worldBossTransactions.has(id) || worldBossPreparations.has(id)) return 'กำลังทำ World Boss';
+  if (partySync?.isSynced(id)) return 'กำลังใช้ปาร์ตี้ sync';
+  if (pkAccessReleases.has(id)) return 'กำลังหลบ PK';
+  const farm = autoFarmControllers.get(id)?.snapshot();
+  if (dashboardFarmPreflightInFlight.has(id) || dashboardFarmCommandInFlight.has(id) || farm?.stopping
+    || (farm?.enabled && !['AT_FARM', 'AT_FARM_CHANNEL_MISMATCH'].includes(farm.phase))) return 'กำลังกลับจุดฟาร์ม';
+  const buff = buffControllers.get(id)?.snapshot();
+  if (buff?.enabled === true && buff.config?.characterRotationEnabled === true) return 'กำลังบัพสลับตัวละคร';
+  if (dailyTasks && Object.values(dailyTasks.snapshot(profile)).some((task) => task.status === 'running')) return 'กำลังทำ Quest / Daily / Arena';
+  if (passiveInFlight.has(id) || settingsInFlight.has(id) || marketSearchInFlight.has(id)) return 'กำลังทำคำสั่งอื่นในเกมอยู่';
+  return '';
+}
+async function readEquipmentFromGame(profile) {
+  const epoch = resetEpoch;
+  const failed = (reason) => ({ success: false, message: EQUIPMENT_READ_REASONS[reason] || String(reason || 'ไม่ทราบสาเหตุ').slice(0, 120) });
+  const blocked = equipmentReadBlock(profile);
+  if (blocked) return failed(blocked);
+  const access = await acquireDashboardGameAccess(profile, `equipment-read:${randomUUID()}`);
+  if (!access.success) return failed(EQUIPMENT_READ_REASONS[access.reason] ? access.reason : `ปลด Save Mode ไม่ได้ (${access.reason || 'unknown'})`);
+  let timeout = null;
+  try {
+    const view = partySyncView(profile.id);
+    if (!view || epoch !== resetEpoch) return failed('หน้าเกมถูกปิด');
+    const raw = await Promise.race([
+      view.webContents.executeJavaScript(equipmentReadScript(randomUUID()), true),
+      new Promise((resolve) => { timeout = setTimeout(() => {
+        if (!view.webContents.isDestroyed()) void view.webContents.executeJavaScript('window.__lumivaraEquipmentReadToken = null;').catch(() => {});
+        resolve({ success: false, reason: 'cancelled' });
+      }, EQUIPMENT_READ_TIMEOUT_MS); }),
+    ]);
+    if (epoch !== resetEpoch) return failed('แอปถูกรีเซ็ต');
+    if (!raw?.success) return failed(raw?.reason);
+    const characterName = String(raw.characterName || profile.characterName || '').trim().slice(0, 48);
+    if (!characterName) return failed('อ่านชื่อตัวละครไม่ได้');
+    const equipment = normalizeEquipment(raw);
+    // An empty read never replaces saved worn gear.
+    if (equipment.items.length || !(await savedSnapshot(characterName))?.equipment?.items?.length) await saveGameGear(characterName, { equipment });
+    return { success: true, snapshot: { characterName, equipment } };
+  } catch (error) { return failed(error.message || error); }
+  finally {
+    clearTimeout(timeout);
+    const released = await access.release().catch(() => null);
+    if (epoch === resetEpoch && !released?.success && dashboardBaseWantedSave(profile.id)) dashboardMaintenance?.request(profile.id, 'mode-sync');
+  }
+}
+async function saveGameGear(characterName, patch) {
+  const blank = { version: 1, characterName, classId: patch.equipment?.classId || '', level: 0, syncedAt: 0, gearHidden: false, gear: [] };
+  await writeSnapshot(inventoryDir(), { ...(await savedSnapshot(characterName) || blank), ...patch });
+}
+// Worn gear (equipment window) and Preset marks (bag window) of one account, both in one Save Mode unlock.
+// A window that fails or comes back empty keeps what was saved before and is reported in `warnings`.
+const gearReads = new Set(); // account ids being read; holds back other in-game work like equipmentReads does
+const BAG_READ_TIMEOUT_MS = 45_000;
+const BAG_READ_REASONS = { 'bag-open-control-unavailable': 'ไม่พบปุ่มเปิดกระเป๋าในเกม', 'bag-window-not-opened': 'เปิดกระเป๋าในเกมไม่ได้', 'bag-window-closed': 'กระเป๋าถูกปิดก่อนอ่านเสร็จ' };
+// Runs a page script that watches window[tokenName]; after the time limit the token is cleared, which makes the script stop.
+async function runGameScript(profile, epoch, script, tokenName, timeoutMs) {
+  const view = partySyncView(profile.id);
+  if (!view || epoch !== resetEpoch) return { success: false, reason: 'หน้าเกมถูกปิด' };
+  let timer = null;
+  try {
+    return await Promise.race([
+      view.webContents.executeJavaScript(script, true),
+      new Promise((resolve) => { timer = setTimeout(() => {
+        if (!view.webContents.isDestroyed()) void view.webContents.executeJavaScript(`window.${tokenName} = null;`).catch((error) => console.warn(`[gear-read] could not cancel ${tokenName}:`, error.message));
+        resolve({ success: false, reason: 'cancelled' });
+      }, timeoutMs); }),
+    ]);
+  } catch (error) { return { success: false, reason: error.message || String(error) }; }
+  finally { clearTimeout(timer); }
+}
+async function readGearFromGame(profile, onStep = () => {}) {
+  const epoch = resetEpoch;
+  const reasonText = (reason) => BAG_READ_REASONS[reason] || EQUIPMENT_READ_REASONS[reason] || String(reason || 'ไม่ทราบสาเหตุ').slice(0, 120);
+  if (!partySyncView(profile.id)) return { success: false, skipped: true, message: 'ไม่ได้เปิดหน้าเกม' };
+  const blocked = equipmentReadBlock(profile);
+  if (blocked) return { success: false, message: blocked };
+  const access = await acquireDashboardGameAccess(profile, `gear-read:${randomUUID()}`);
+  if (!access.success) return { success: false, message: EQUIPMENT_READ_REASONS[access.reason] || `ปลด Save Mode ไม่ได้ (${access.reason || 'unknown'})` };
+  const run = (script, tokenName, timeoutMs) => runGameScript(profile, epoch, script, tokenName, timeoutMs);
+  const warnings = [];
+  const warn = (text) => { warnings.push(text); console.warn(`[gear-read] ${profile.characterName}: ${text}`); };
+  const result = { success: false, characterName: '', worn: null, preset: null, bagGear: null, warnings };
+  const nameOf = (raw) => String(raw.characterName || profile.characterName || '').trim().slice(0, 48);
+  try {
+    const worn = await run(equipmentReadScript(randomUUID()), '__lumivaraEquipmentReadToken', EQUIPMENT_READ_TIMEOUT_MS);
+    if (epoch !== resetEpoch) return { success: false, message: 'แอปถูกรีเซ็ต' };
+    if (!worn?.success) warn(`อ่านของสวมใส่ไม่ได้: ${reasonText(worn?.reason)}`);
+    else {
+      const equipment = normalizeEquipment(worn);
+      if (!equipment.items.length) warn('อ่านของสวมใส่ได้ 0 ชิ้น ใช้ข้อมูลเดิม');
+      else { result.characterName = nameOf(worn); await saveGameGear(result.characterName, { equipment }); result.worn = equipment.items.length; }
+    }
+    onStep('preset');
+    const bag = await run(gearReadScript(randomUUID()), '__lumivaraGearReadToken', BAG_READ_TIMEOUT_MS);
+    if (epoch !== resetEpoch) return { success: false, message: 'แอปถูกรีเซ็ต' };
+    if (!bag?.success) warn(`อ่าน Preset ในกระเป๋าไม่ได้: ${reasonText(bag?.reason)}`);
+    else {
+      const bagGear = (Array.isArray(bag.items) ? bag.items : []).map(normalizeBagGear).filter(Boolean);
+      if (!bagGear.length) warn('อ่านกระเป๋าในเกมได้ 0 ชิ้น ใช้ข้อมูลเดิม');
+      else {
+        if (!bag.complete) warn('อาจอ่านกระเป๋าไม่ครบทุกแถว');
+        result.characterName = nameOf(bag); await saveGameGear(result.characterName, { bagGear, bagReadAt: Date.now(), bagComplete: bag.complete === true });
+        result.bagGear = bagGear.length; result.bagComplete = bag.complete === true; result.preset = bagGear.filter((item) => item.preset).length;
+      }
+    }
+    result.success = result.worn !== null || result.bagGear !== null;
+    return result;
+  } catch (error) {
+    warn(`บันทึกของในเกมไม่สำเร็จ: ${String(error.message || error).slice(0, 120)}`);
+    return result;
+  } finally {
+    const released = await access.release().catch((error) => { console.warn(`[gear-read] ${profile.characterName}: Save Mode release failed:`, error.message); return null; });
+    if (epoch === resetEpoch && !released?.success && dashboardBaseWantedSave(profile.id)) dashboardMaintenance?.request(profile.id, 'mode-sync');
+  }
+}
+// `before` runs first in the same turn of the queue. Never rejects.
+function queueGearRead(profile, before = async () => {}, onStep = undefined) {
+  const reading = equipmentReadChain.then(async () => {
+    await before();
+    gearReads.add(profile.id);
+    try { return await readGearFromGame(profile, onStep); } finally { gearReads.delete(profile.id); }
+  }).catch((error) => {
+    console.warn(`[gear-read] ${profile.characterName}:`, error);
+    return { success: false, message: String(error.message || error).slice(0, 120) };
+  });
+  equipmentReadChain = reading;
+  return reading;
+}
+ipcMain.handle('equipment:read', (event, accountId) => {
+  if (event.sender !== windowRef?.webContents) return { success: false, message: 'invalid-request' };
+  const profile = profiles.find((item) => item.id === accountId);
+  if (!profile) return { success: false, message: 'ไม่พบบัญชีนี้' };
+  if (equipmentReads.has(accountId)) return equipmentReads.get(accountId);
+  const reading = equipmentReadChain.then(() => readEquipmentFromGame(profile))
+    .catch((error) => ({ success: false, message: String(error.message || error).slice(0, 120) }))
+    .finally(() => { if (equipmentReads.get(accountId) === reading) equipmentReads.delete(accountId); });
+  equipmentReads.set(accountId, reading);
+  equipmentReadChain = reading;
+  return reading;
+});
+// Mailbox: one click claims everything once (mail-claim.cjs). Shares the equipment queue, so only one of these
+// opens a game window at a time.
+const mailClaims = new Map(); // accountId -> promise
+const MAIL_CLAIM_TIMEOUT_MS = 40_000;
+const MAIL_CLAIM_REASONS = {
+  'save-mode-on': 'เกมกลับเข้า Save Mode ก่อนรับเสร็จ', 'mail-window-not-opened': 'เปิดหน้าจดหมายในเกมไม่ได้',
+  'mail-claim-not-confirmed': 'กดรับแล้ว แต่ปุ่มยังกดได้อยู่ อาจรับไม่หมด (เช็กช่องกระเป๋า)', cancelled: 'หน้าเกมไม่ตอบสนอง',
+  'game-page-not-ready': 'หน้าเกมยังไม่พร้อม', 'game-not-ready': 'ตัวละครยังไม่เข้าเกม',
+};
+async function claimMailInGame(profile) {
+  const epoch = resetEpoch;
+  const failed = (reason) => ({ success: false, message: MAIL_CLAIM_REASONS[reason] || String(reason || 'ไม่ทราบสาเหตุ').slice(0, 120) });
+  const blocked = equipmentReadBlock(profile);
+  if (blocked) return failed(blocked);
+  const access = await acquireDashboardGameAccess(profile, `mail-claim:${randomUUID()}`);
+  if (!access.success) return failed(MAIL_CLAIM_REASONS[access.reason] ? access.reason : `ปลด Save Mode ไม่ได้ (${access.reason || 'unknown'})`);
+  let timeout = null;
+  try {
+    const view = partySyncView(profile.id);
+    if (!view || epoch !== resetEpoch) return failed('หน้าเกมถูกปิด');
+    const result = await Promise.race([
+      view.webContents.executeJavaScript(mailClaimScript(randomUUID()), true),
+      new Promise((resolve) => { timeout = setTimeout(() => {
+        if (!view.webContents.isDestroyed()) void view.webContents.executeJavaScript('window.__lumivaraMailClaimToken = null;').catch(() => {});
+        resolve({ success: false, reason: 'cancelled' });
+      }, MAIL_CLAIM_TIMEOUT_MS); }),
+    ]);
+    if (epoch !== resetEpoch) return failed('แอปถูกรีเซ็ต');
+    if (!result?.success) return failed(result?.reason);
+    const message = result.claimed ? 'รับของทั้งหมดแล้ว' : 'ไม่มีของให้รับ';
+    return result.closed ? { success: true, message } : failed(`${message} แต่ปิดหน้าจดหมายไม่ได้`);
+  } catch (error) { return failed(error.message || error); }
+  finally {
+    clearTimeout(timeout);
+    const released = await access.release().catch(() => null);
+    if (epoch === resetEpoch && !released?.success && dashboardBaseWantedSave(profile.id)) dashboardMaintenance?.request(profile.id, 'mode-sync');
+  }
+}
+ipcMain.handle('accounts:claim-mail', (event, accountId) => {
+  if (event.sender !== windowRef?.webContents) return { success: false, message: 'invalid-request' };
+  const profile = profiles.find((item) => item.id === accountId);
+  if (!profile) return { success: false, message: 'ไม่พบบัญชีนี้' };
+  if (mailClaims.has(accountId)) return mailClaims.get(accountId);
+  const claiming = equipmentReadChain.then(() => claimMailInGame(profile))
+    .catch((error) => ({ success: false, message: String(error.message || error).slice(0, 120) }))
+    .then((result) => {
+      if (profiles.includes(profile)) {
+        recordEvent(profile, result.success ? 'info' : 'warning', `จดหมาย: ${result.message}`);
+        partySyncView(accountId)?.webContents.send('accounts:passive-toast', { text: `จดหมาย: ${result.message}`, error: !result.success });
+      }
+      return result;
+    })
+    .finally(() => { if (mailClaims.get(accountId) === claiming) mailClaims.delete(accountId); });
+  mailClaims.set(accountId, claiming);
+  equipmentReadChain = claiming;
+  return claiming;
+});
+// Frame, empty-slot and class pictures of the worn-equipment panel: downloaded once from the game's site, then read from disk.
+ipcMain.handle('equipment:assets', async (event, ids = []) => {
+  if (event.sender !== windowRef?.webContents || !Array.isArray(ids)) return {};
+  const dir = path.join(app.getPath('userData'), 'equipment-assets');
+  const out = {};
+  await Promise.all([...new Set(ids)].filter((id) => typeof id === 'string' && Object.hasOwn(EQUIPMENT_ASSETS, id)).map(async (id) => {
+    const file = path.join(dir, EQUIPMENT_ASSETS[id].replaceAll('/', '_'));
+    try {
+      let bytes;
+      try { bytes = await fs.readFile(file); } catch { bytes = await downloadEquipmentAsset(id); if (bytes) { await fs.mkdir(dir, { recursive: true }); await fs.writeFile(file, bytes); } }
+      if (bytes) out[id] = `data:image/webp;base64,${bytes.toString('base64')}`;
+    } catch { /* picture unavailable; the panel has plain fallbacks */ }
+  }));
   return out;
 });
 // Sell list: gear in each account's bag with a price estimated from recent completed market sales (Explorer data, not the in-game market).
@@ -3630,31 +4323,78 @@ ipcMain.handle('market:sell-list', async (event, options = {}) => {
   }
   return { items, sales: history.sales.length, updatedAt: history.updatedAt || 0, oldestTime: history.oldestTime || 0 };
 });
-// Keep / sell / salvage / review advice for every Tier VI piece in bags and storage (reads saved snapshots only, never the game).
-ipcMain.handle('inventory:triage', async (event, options = {}) => {
-  if (event.sender !== windowRef?.webContents) return { items: [], characters: [], sales: 0 };
-  const minSell = Number.isFinite(Number(options?.minSell)) && Number(options.minSell) > 0 ? Math.round(Number(options.minSell)) : itemTriage.MIN_SELL;
-  const history = await loadHistory(marketHistoryFile());
-  const snapshots = await readAllSnapshots(path.join(app.getPath('userData'), 'inventory'));
-  const items = [];
-  const characters = [];
-  const jobsByCharacter = {};
-  for (const snapshot of snapshots) {
-    jobsByCharacter[snapshot.characterName] = snapshot.classId ? [snapshot.classId] : [];
-    const gear = snapshot.gear || [];
-    characters.push({ name: snapshot.characterName, classId: snapshot.classId, syncedAt: snapshot.syncedAt, gearHidden: snapshot.gearHidden,
-      bag: gear.filter((item) => item.source === 'bag').length, storage: gear.filter((item) => item.source === 'storage').length });
-    for (const item of gear) {
-      if (item.tier !== 6) continue; // other tiers are rare and sorted by hand
-      items.push({
-        key: `${snapshot.characterName}:${item.source}:${item.serial || item.name}`, character: snapshot.characterName, serial: item.serial, name: item.name,
-        slot: item.slot, tier: item.tier, refine: item.refine, set: item.set, source: item.source, bonuses: item.bonuses, refineGain: item.refineGain,
-        cards: item.cards, top: item.top, estimate: estimatePrice(item, history.sales),
-      });
-    }
+// Categories the user changed by hand on the "จัดของ" page. The sorting itself runs in the renderer (triage-core.mjs).
+let triageStore = null;
+const triageChoices = () => (triageStore ||= createTriageStore(app.getPath('userData')));
+ipcMain.handle('triage:choices', async (event) => {
+  if (event.sender !== windowRef?.webContents) return { success: false, choices: {} };
+  try { return { success: true, choices: await triageChoices().read() }; }
+  catch (error) { console.warn(`[triage] reading choices failed: ${error.message || error}`); return { success: false, choices: {} }; }
+});
+ipcMain.handle('triage:save-choice', async (event, change) => {
+  if (event.sender !== windowRef?.webContents) return { success: false };
+  try { await triageChoices().save(change); return { success: true }; }
+  catch (error) { console.warn(`[triage] saving a choice failed: ${error.message || error}`); return { success: false }; }
+});
+ipcMain.handle('triage:save-price', async (event, change) => {
+  if (event.sender !== windowRef?.webContents) return { success: false };
+  try { await triageChoices().savePrice(change); return { success: true }; }
+  catch (error) { console.warn(`[triage] saving a price failed: ${error.message || error}`); return { success: false }; }
+});
+// Sells, salvages and lists the bag pieces the user confirmed, then reads the bag again: a piece counts as done when it has left the bag.
+const BAG_ACTION_REASONS = {
+  cancelled: 'ใช้เวลานานเกินไป จึงหยุด', 'save-mode-on': 'เกมกลับเข้า Save Mode จึงหยุด', 'bag-not-opened': 'เปิดกระเป๋าในเกมไม่ได้',
+  'shop-not-available': 'เปิดร้าน Silver ไม่ได้', 'shop-basket-not-empty': 'ล้างรายการขายในร้านไม่ได้', 'shop-basket-mismatch': 'รายการในร้านไม่ตรงกับที่ยืนยัน จึงไม่ขาย', 'shop-sale-failed': 'ร้านไม่ยืนยันการขาย',
+  'salvage-not-available': 'เปิดโหมดเลือกหลายชิ้นไม่ได้', 'salvage-count-mismatch': 'จำนวนที่จะย่อยไม่ตรงกับที่ยืนยัน จึงไม่ย่อย', 'salvage-confirm-missing': 'หน้าต่างยืนยันย่อยไม่ขึ้น',
+  'market-not-available': 'เปิดตลาดไม่ได้', 'market-price-mismatch': 'ราคาในตลาดไม่ตรงกับที่ตั้งไว้ จึงไม่ลงขาย', 'market-confirm-missing': 'หน้าต่างยืนยันลงตลาดไม่ขึ้น', 'market-confirm-failed': 'กดยืนยันลงตลาดไม่ติด', 'market-no-answer': 'ตลาดไม่ตอบกลับ จึงหยุดลงขาย',
+};
+async function runBagActions(profile, jobs, facts) {
+  const epoch = resetEpoch;
+  const reasonText = (reason) => BAG_ACTION_REASONS[reason] || EQUIPMENT_READ_REASONS[reason] || String(reason || 'ไม่ทราบสาเหตุ').slice(0, 160);
+  const blocked = equipmentReadBlock(profile);
+  if (blocked) return { success: false, message: blocked };
+  const access = await acquireDashboardGameAccess(profile, `bag-actions:${randomUUID()}`);
+  if (!access.success) return { success: false, message: EQUIPMENT_READ_REASONS[access.reason] || `ปลด Save Mode ไม่ได้ (${access.reason || 'unknown'})` };
+  try {
+    const result = await runGameScript(profile, epoch, bagActionScript(randomUUID(), jobs), '__lumivaraBagActionToken', actionTimeoutMs(jobs));
+    if (epoch !== resetEpoch) return { success: false, message: 'แอปถูกรีเซ็ต' };
+    const notes = (result?.notes || []).map(reasonText);
+    if (!result?.success) notes.push(reasonText(result?.reason));
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    const bag = await runGameScript(profile, epoch, gearReadScript(randomUUID()), '__lumivaraGearReadToken', BAG_READ_TIMEOUT_MS);
+    if (epoch !== resetEpoch) return { success: false, message: 'แอปถูกรีเซ็ต' };
+    const read = bag?.success && bag.complete === true && Array.isArray(bag.items);
+    if (!read) return { success: false, unverified: true, notes, message: 'ทำแล้วแต่อ่านกระเป๋าซ้ำไม่ครบ จึงยังนับผลไม่ได้ ให้อ่านกระเป๋าใหม่', skipped: result?.skipped || [] };
+    const bagGear = bag.items.map(normalizeBagGear).filter(Boolean);
+    const characterName = String(bag.characterName || profile.characterName || '').trim().slice(0, 48);
+    await saveGameGear(characterName, { bagGear, bagReadAt: Date.now(), bagComplete: true });
+    const left = new Set(bag.items.map((item) => item.id));
+    // Without the script's own list (it timed out) every confirmed piece is checked.
+    const tried = result?.tried || Object.entries(jobs).flatMap(([action, entries]) => entries.map((entry) => ({ action, id: entry.id })));
+    const done = tried.filter((entry) => !left.has(entry.id));
+    if (done.length) await triageChoices().logDone(characterName, done.map((entry) => ({ ...facts.get(entry.id), ...jobs[entry.action].find((item) => item.id === entry.id), ...entry }))).catch((error) => console.warn(`[triage] saving the result failed: ${error.message || error}`));
+    return { success: true, done, failed: tried.filter((entry) => left.has(entry.id)).length, skipped: result?.skipped || [], notes };
+  } finally {
+    const released = await access.release().catch(() => null);
+    if (epoch === resetEpoch && !released?.success && dashboardBaseWantedSave(profile.id)) dashboardMaintenance?.request(profile.id, 'mode-sync');
   }
-  return { items: itemTriage.triage(items, { profiles: marketSearch.PRESETS, jobsByCharacter, minSell }), characters, minSell,
-    sales: history.sales.length, updatedAt: history.updatedAt || 0 };
+}
+ipcMain.handle('triage:run', (event, accountId, raw) => {
+  if (event.sender !== windowRef?.webContents) return { success: false, message: 'invalid-request' };
+  const profile = profiles.find((item) => item.id === accountId); const jobs = normalizeJobs(raw);
+  if (!profile || !jobs) return { success: false, message: profile ? 'รายการไม่ถูกต้อง' : 'ไม่พบบัญชีนี้' };
+  const facts = new Map(Object.keys(jobs).flatMap((action) => raw[action] || []).map((entry) => [String(entry?.id), { auto: entry?.auto, item: entry?.item }])); // only for the history file
+  // Same queue as the gear reads: one account's game windows are used at a time.
+  const running = equipmentReadChain.then(async () => {
+    gearReads.add(profile.id);
+    try { return await runBagActions(profile, jobs, facts); } finally { gearReads.delete(profile.id); }
+  }).catch((error) => ({ success: false, message: String(error.message || error).slice(0, 160) })).then((result) => {
+    const count = (action) => (result.done || []).filter((entry) => entry.action === action).length;
+    recordEvent(profile, result.success ? 'info' : 'warning', result.success ? `จัดของ: ขายร้าน ${count('shop')} ย่อย ${count('salvage')} ลงตลาด ${count('market')}${result.notes?.length ? ` · ${result.notes.join(' · ')}` : ''}` : `จัดของ: ${result.message}`);
+    return result;
+  });
+  equipmentReadChain = running;
+  return running;
 });
 ipcMain.handle('telegram:get-settings', (event) => event.sender === windowRef?.webContents ? publicTelegramSettings() : null);
 ipcMain.handle('telegram:save-settings', async (event, raw = {}) => {
@@ -3759,6 +4499,33 @@ ipcMain.handle('accounts:set-world-boss', async (event, accountId, enabled) => {
   if (dashboardFarmCommandInFlight.has(accountId)) return { success: false, reason: 'dashboard-command-in-progress' };
   return setWorldBossEnabled(profile, enabled);
 });
+ipcMain.handle('accounts:set-daily-task', async (event, accountId, kind, enabled) => {
+  if (event.sender !== windowRef?.webContents) return { success: false, reason: 'unauthorized-dashboard-command' };
+  if (typeof enabled !== 'boolean' || !DAILY_TASK_KINDS.includes(kind)) return { success: false, reason: 'invalid-daily-task' };
+  const profile = profiles.find((item) => item.id === accountId);
+  if (!profile) return { success: false, reason: 'account-unavailable' };
+  try { await ensureDailyTasks().setEnabled(profile, kind, enabled); }
+  catch (error) { return { success: false, reason: error?.message || 'daily-task-save-failed' }; }
+  return { success: true, dailyTasks: ensureDailyTasks().snapshot(profile) };
+});
+// Other players shown (cheap look) or hidden: the game keeps the choice itself, so nothing is saved on the profile.
+ipcMain.handle('accounts:set-player-display', async (event, accountId, shown) => {
+  if (event.sender !== windowRef?.webContents) return { success: false, reason: 'unauthorized-dashboard-command' };
+  if (typeof shown !== 'boolean') return { success: false, reason: 'invalid-player-display' };
+  const profile = profiles.find((item) => item.id === accountId);
+  const view = gameViews.get(accountId);
+  if (!profile || !view || view.webContents.isDestroyed() || view.webContents.isLoadingMainFrame()
+    || !isAllowedGameUrl(view.webContents.getURL())) return { success: false, reason: 'หน้าเกมยังไม่พร้อม' };
+  try {
+    const result = await view.webContents.executeJavaScript(playerDisplayScript(shown), true);
+    if (!result?.success) return { success: false, reason: result?.reason || 'ตั้งค่าไม่สำเร็จ' };
+    const data = dashboardData.get(accountId);
+    if (data) dashboardData.set(accountId, { ...data, playerDisplay: result.value });
+    recordEvent(profile, 'info', `ผู้เล่นคนอื่น: ${shown ? 'แสดงแบบประหยัด' : 'ซ่อน'}`);
+    send('accounts:dashboard', dashboardAccountSnapshot(profile));
+    return { success: true, value: result.value };
+  } catch (error) { return { success: false, reason: error?.message || 'ตั้งค่าไม่สำเร็จ' }; }
+});
 ipcMain.handle('accounts:set-pk-enabled', async (event, accountId, enabled) => {
   if (event.sender !== windowRef?.webContents) return { success: false, reason: 'unauthorized-dashboard-command' };
   if (typeof enabled !== 'boolean') return { success: false, reason: 'invalid-pk-preference' };
@@ -3811,7 +4578,7 @@ ipcMain.handle('accounts:dashboard-farm-preset', async (event, accountId, preset
   if (typeof accountId !== 'string' || typeof presetId !== 'string') return { success: false, reason: 'invalid-farm-preset-selection' };
   const profile = profiles.find((item) => item.id === accountId);
   if (!profile) return { success: false, reason: 'account-unavailable' };
-  if (presetId && !sharedFarmPresets.some((item) => item.id === presetId)) return { success: false, reason: 'farm-preset-not-found' };
+  if (presetId && presetId !== ACCOUNT_FARM_POINT_ID && !sharedFarmPresets.some((item) => item.id === presetId)) return { success: false, reason: 'farm-preset-not-found' };
   const previousPresetId = profile.dashboardFarmPresetId || '';
   const generation = (dashboardFarmPresetSaveGenerations.get(accountId) || 0) + 1;
   dashboardFarmPresetSaveGenerations.set(accountId, generation);
@@ -3861,6 +4628,153 @@ ipcMain.handle('accounts:farm-shortcuts:save', async (event, rawBindings) => {
     return { success: false, reason: error.message || 'farm-shortcuts-save-failed' };
   }
 });
+// ---- Passive sets: three for each game Preset of a character + job, one shortcut key per set (rules in passive-sets.cjs) ----
+let passiveStorePath = '';
+let passiveStore = {}; // { accountId: { 'name|classId': record } }
+let passiveSaveChain = Promise.resolve();
+const passiveInFlight = new Set();
+const passivePushed = new Map(); // accountId -> last snapshot sent to the drawer
+const passiveEpochs = new Map(); // bumped by every switch, so a read started before it is not used
+const passiveKey = (state) => `${state.name}|${state.classId}`;
+const PASSIVE_REASONS = {
+  'passive-state-unavailable': 'ยังอ่าน passive จากเกมไม่ได้ เข้าเกมหรือโหลดหน้าใหม่ก่อน', 'bridge-unavailable': 'ยังเชื่อมกับหน้าเกมไม่ได้',
+  'passive-class-changed': 'อาชีพเปลี่ยนระหว่างสลับ ลองกดใหม่', 'passives-not-confirmed': 'ส่งแล้วแต่เกมยังไม่เปลี่ยน', 'game-socket-unavailable': 'เกมหลุดการเชื่อมต่อ',
+};
+function savePassiveStore() {
+  const text = JSON.stringify(passiveStore, null, 2);
+  passiveSaveChain = passiveSaveChain.then(() => fs.writeFile(passiveStorePath, text))
+    .catch((error) => console.warn('[App Lumivara] Passive sets could not be saved:', error.message));
+  return passiveSaveChain;
+}
+function passiveRecord(accountId, state) {
+  const records = Object.hasOwn(passiveStore, accountId) ? passiveStore[accountId] : (passiveStore[accountId] = {});
+  const key = passiveKey(state);
+  records[key] = passiveSets.normalizeRecord(Object.hasOwn(records, key) ? records[key] : null);
+  return records[key];
+}
+async function readPassiveState(accountId) {
+  const view = partySyncView(accountId);
+  if (!view || view.webContents.isLoadingMainFrame() || !pageBridgeLifecycles.has(accountId) || !view.webContents.debugger.isAttached()) return null;
+  const read = await evaluateBridgeRequest(view.webContents.debugger, { requestId: randomUUID(), action: 'passiveState' }, 5000).catch(() => null);
+  return read?.success ? read.state : null;
+}
+function passiveSnapshot(accountId, state) {
+  if (!state) return { accountId, available: false };
+  const record = passiveRecord(accountId, state);
+  return { accountId, available: true, key: passiveKey(state), name: state.name, classId: state.classId, preset: state.preset,
+    current: passiveSets.cleanSet(state.loadout), presets: record.presets.map(({ sets, active }) => ({ sets, active })), shortcuts: PASSIVE_SET_ACTIONS.map((action) => farmShortcutBindings[action] || ''),
+    choices: Object.keys(passiveSets.catalog.passives).filter((id) => passiveSets.canWear(id, state)) };
+}
+function pushPassives(accountId, state) {
+  const snapshot = passiveSnapshot(accountId, state);
+  const text = JSON.stringify(snapshot);
+  if (accountId === visibleAccountId && passivePushed.get(accountId) !== text) { passivePushed.set(accountId, text); sendDrawer('drawer:passives', snapshot); }
+  return snapshot;
+}
+// Reads the game and lets the sets follow a Preset switch or a change made in the game's own window.
+async function refreshPassives(accountId) {
+  const epoch = passiveEpochs.get(accountId) || 0;
+  const state = await readPassiveState(accountId);
+  if (passiveInFlight.has(accountId) || (passiveEpochs.get(accountId) || 0) !== epoch) return null;
+  // Right after a change the packets may still be arriving, so the sets are only updated once it has settled.
+  if (state?.settled && passiveSets.syncRecord(passiveRecord(accountId, state), state)) void savePassiveStore();
+  return pushPassives(accountId, state);
+}
+let passiveTickBusy = false;
+let passiveTickAccount = null;
+async function passiveTick() {
+  const accountId = visibleAccountId;
+  if (!accountId || passiveTickBusy || passiveInFlight.has(accountId)) return;
+  passiveTickBusy = true;
+  // Another account came to the front: send its state again even when it has not changed.
+  if (passiveTickAccount !== accountId) { passiveTickAccount = accountId; passivePushed.clear(); }
+  try { await refreshPassives(accountId); } catch { /* page busy; next tick */ } finally { passiveTickBusy = false; }
+}
+// Wears one set (0-2) of the Preset in use; the shortcut keys give no expected job or Preset.
+async function applyPassiveSet(profile, target, expectedKey = '', expectedPreset = null) {
+  const accountId = profile.id;
+  if (passiveInFlight.has(accountId)) return { success: false, message: 'กำลังเปลี่ยน passive อยู่' };
+  passiveInFlight.add(accountId);
+  const finish = (success, message) => {
+    recordEvent(profile, success ? 'info' : 'warning', `Passive: ${message}`);
+    const view = partySyncView(accountId);
+    if (view) view.webContents.send('accounts:passive-toast', { text: message, error: !success });
+    return { success, message };
+  };
+  try {
+    const view = partySyncView(accountId);
+    const state = await readPassiveState(accountId);
+    if (!view || !state) return finish(false, PASSIVE_REASONS['passive-state-unavailable']);
+    if (expectedKey && expectedKey !== passiveKey(state)) return finish(false, PASSIVE_REASONS['passive-class-changed']);
+    if (expectedPreset !== null && expectedPreset !== state.preset) return finish(false, `ในเกมใช้ Preset ${state.preset + 1} อยู่ สลับ Preset ในเกมก่อน`);
+    const record = passiveRecord(accountId, state);
+    if (state.settled && passiveSets.syncRecord(record, state)) void savePassiveStore();
+    const sets = record.presets[state.preset].sets;
+    const label = (set) => `Preset ${state.preset + 1} · Set ${set + 1}`;
+    const skills = passiveSets.wearable(sets[target], state);
+    if (!skills.length) return finish(false, `${label(target)} ยังไม่มี passive ที่ใส่ได้ ตั้งในแผง Passive ก่อน`);
+    if (passiveSets.sameSet(skills, passiveSets.cleanSet(state.loadout))) {
+      record.presets[state.preset].active = target;
+      void savePassiveStore();
+      pushPassives(accountId, state);
+      return finish(true, `${label(target)} ใช้อยู่แล้ว`);
+    }
+    const result = await evaluateBridgeRequest(view.webContents.debugger, { requestId: randomUUID(), action: 'passiveApply', skills, classId: state.classId }, 6000)
+      .catch((error) => ({ success: false, reason: error.message }));
+    if (!result.success) return finish(false, `เปลี่ยนเป็น ${label(target)} ไม่สำเร็จ · ${PASSIVE_REASONS[result.reason] || result.reason || 'ไม่ทราบสาเหตุ'}`);
+    // The Preset can be switched in the game while waiting; then the next read sorts it out.
+    if (result.state.preset === state.preset) {
+      Object.assign(passiveRecord(accountId, result.state).presets[state.preset], { active: target, current: [...skills] });
+      void savePassiveStore();
+    }
+    pushPassives(accountId, result.state);
+    const skipped = sets[target].length - skills.length;
+    return finish(true, `${label(target)} · ${skills.map((id) => passiveSets.catalog.passives[id].name).join(', ')}${skipped ? ` (ข้าม ${skipped} ตัวที่ใส่ไม่ได้)` : ''}`);
+  } finally {
+    passiveEpochs.set(accountId, (passiveEpochs.get(accountId) || 0) + 1);
+    passiveInFlight.delete(accountId);
+  }
+}
+ipcMain.handle('passives:catalog', (event) => {
+  if (event.sender !== drawerView?.webContents) return null;
+  return { classes: passiveSets.catalog.classes, passives: passiveSets.catalog.passives, slots: passiveSets.SLOT_COUNT };
+});
+ipcMain.handle('passives:images', async (event, ids = []) => {
+  if (event.sender !== drawerView?.webContents || !Array.isArray(ids)) return {};
+  const dir = path.join(app.getPath('userData'), 'passive-icons');
+  const out = {};
+  await Promise.all([...new Set(ids)].filter((id) => typeof id === 'string' && Object.hasOwn(passiveSets.catalog.passives, id)).map(async (id) => {
+    const file = path.join(dir, path.basename(passiveSets.catalog.passives[id].image));
+    try {
+      let bytes;
+      try { bytes = await fs.readFile(file); } catch { bytes = await passiveSets.downloadPassiveImage(id); if (bytes) { await fs.mkdir(dir, { recursive: true }); await fs.writeFile(file, bytes); } }
+      if (bytes) out[id] = `data:image/webp;base64,${bytes.toString('base64')}`;
+    } catch { /* picture unavailable; the name is shown instead */ }
+  }));
+  return out;
+});
+ipcMain.handle('passives:get', async (event, accountId) => {
+  if (event.sender !== drawerView?.webContents || accountId !== visibleAccountId) return null;
+  return refreshPassives(accountId);
+});
+ipcMain.handle('passives:save-set', async (event, accountId, key, preset, index, ids) => {
+  if (event.sender !== drawerView?.webContents || accountId !== visibleAccountId) return { success: false, message: 'บัญชีที่เปิดอยู่เปลี่ยนไปแล้ว' };
+  if (!passiveSets.inRange(preset, passiveSets.PRESET_COUNT) || !passiveSets.inRange(index, passiveSets.SET_COUNT)) return { success: false, message: 'ไม่พบ set นี้' };
+  const state = await readPassiveState(accountId);
+  if (!state) return { success: false, message: PASSIVE_REASONS['passive-state-unavailable'] };
+  if (key !== passiveKey(state)) return { success: false, message: PASSIVE_REASONS['passive-class-changed'] };
+  const record = passiveRecord(accountId, state);
+  record.presets[preset].sets[index] = passiveSets.cleanSet(ids).filter((id) => passiveSets.catalog.passives[id].classId !== state.classId);
+  if (state.settled) passiveSets.syncRecord(record, state);
+  await savePassiveStore();
+  return { success: true, snapshot: pushPassives(accountId, state) };
+});
+ipcMain.handle('passives:apply', async (event, accountId, key, preset, index) => {
+  const profile = profiles.find((item) => item.id === accountId);
+  if (event.sender !== drawerView?.webContents || accountId !== visibleAccountId || !profile) return { success: false, message: 'บัญชีที่เปิดอยู่เปลี่ยนไปแล้ว' };
+  if (!passiveSets.inRange(preset, passiveSets.PRESET_COUNT) || !passiveSets.inRange(index, passiveSets.SET_COUNT)) return { success: false, message: 'ไม่พบ set นี้' };
+  return applyPassiveSet(profile, index, String(key || ''), preset);
+});
 // ---- Party Sync (basic mirror of the leader's clicks and keys) ----
 function partySyncView(accountId) {
   const view = gameViews.get(accountId);
@@ -3874,7 +4788,7 @@ let partySyncConfig = { members: [], leaderId: '' };
 let partySyncConfigPath = '';
 function normalizePartySyncConfig(raw, requireKnown = true) {
   const known = (id) => !requireKnown || profiles.some((profile) => profile.id === id);
-  const members = [...new Set((Array.isArray(raw?.members) ? raw.members : []).filter((id) => typeof id === 'string' && id && known(id)))].slice(0, 12);
+  const members = [...new Set((Array.isArray(raw?.members) ? raw.members : []).filter((id) => typeof id === 'string' && id && known(id)))];
   const leaderId = typeof raw?.leaderId === 'string' && members.includes(raw.leaderId) ? raw.leaderId : '';
   // Saves that do not mention lanternEnabled (e.g. adding a member) keep the current value.
   const lanternEnabled = typeof raw?.lanternEnabled === 'boolean' ? raw.lanternEnabled : partySyncConfig?.lanternEnabled === true;
@@ -4192,7 +5106,7 @@ ipcMain.on('accounts:farm-shortcut:key', (event, action) => {
   if (action === 'toggleGameAuto') autoDebugLog(entry ? profiles.find((item) => item.id === entry[0]) : null, 'key-F-ipc', `visible=${entry?.[0] === visibleAccountId} overlay=${rendererOverlayOpen} focused=${event.sender.isFocused()} ${Date.now()}`);
   if (!entry || entry[0] !== visibleAccountId || rendererOverlayOpen || !event.sender.isFocused()
     || !isAllowedGameUrl(event.sender.getURL())) return;
-  if (!['previousChannel', 'nextChannel', 'toggleDash', 'openCharacter', 'toggleCanvas', 'commandPreset', 'savePoint', 'toggleScreenSaver', 'toggleGameAuto', 'unlockSaveMode', 'togglePartySync'].includes(action)) return;
+  if (!['previousChannel', 'nextChannel', 'toggleDash', 'openCharacter', 'toggleCanvas', 'commandPreset', 'savePoint', 'toggleScreenSaver', 'toggleGameAuto', 'unlockSaveMode', 'togglePartySync', ...PASSIVE_SET_ACTIONS].includes(action)) return;
   const accountId = entry[0];
   const profile = profiles.find((item) => item.id === accountId);
   if (!profile) return;
@@ -4249,6 +5163,11 @@ ipcMain.on('accounts:farm-shortcut:key', (event, action) => {
     }).catch((error) => {
       recordEvent(profile, 'warning', `Farm shortcut: unlockSaveMode · ${error.message || 'unlock-failed'}`);
     }).finally(() => saveModeShortcutUnlockInFlight.delete(accountId));
+    return;
+  }
+  // Before the shared 500 ms limit, so one set can follow another quickly; a switch still running blocks the next one.
+  if (PASSIVE_SET_ACTIONS.includes(action)) {
+    void applyPassiveSet(profile, PASSIVE_SET_ACTIONS.indexOf(action)).catch((error) => recordEvent(profile, 'warning', `Passive: ${error.message || 'เปลี่ยนไม่สำเร็จ'}`));
     return;
   }
   const lastAt = farmShortcutLastAtByAccount.get(accountId) || 0;
@@ -4383,6 +5302,7 @@ ipcMain.handle('accounts:diagnostics', () => ({
     worldBoss: worldBossControllers.get(profile.id)?.snapshot() || { enabled: profile.automation?.worldBossConfig?.enabled === true, phase: 'OFF', error: '' },
     gameAuto: { desired: gameAutoDesired(profile), ...(autoControlControllers.get(profile.id)?.snapshot() || { actual: null, phase: 'WAITING_FOR_GAME', error: '' }) },
     gameAccess: dashboardAccessStates.get(profile.id) || { phase: 'idle', error: '' },
+    dailyTasks: ensureDailyTasks().snapshot(profile),
     error: dashboardErrors.get(profile.id) || null,
     maintenance: dashboardMaintenanceStates.get(profile.id) || null })),
   buffOverlays: profiles.map((profile) => buffOverlayByAccount.get(profile.id) || {
@@ -4664,9 +5584,12 @@ ipcMain.handle('automation:save-current-point', async (event, accountId) => {
     if (!result.success) return { ...result, accountId, action: 'saveCurrentFarmPoint' };
     const point = await normalizeFarmPoint(result.point, 'game-read');
     profile.automation = { ...(profile.automation || {}), farmPoint: point };
+    // Saving the account's own point switches the Dashboard / strip selection to it.
+    profile.dashboardFarmPresetId = ACCOUNT_FARM_POINT_ID;
     await saveProfiles();
     await autoFarmControllers.get(accountId)?.update(point, profile.automation?.farmConfig || {});
     sendDrawer('drawer:automation', emptyAutomationSnapshot(accountId, profile));
+    send('accounts:dashboard', dashboardAccountSnapshot(profile));
     return { accountId, action: 'saveCurrentFarmPoint', phase: 'persist', success: true, reason: 'saved-observed-game-location', timestamp: new Date().toISOString(), farmPoint: point, ...emptyAutomationSnapshot(accountId, profile) };
   } catch (error) {
     return { accountId, action: 'saveCurrentFarmPoint', phase: 'persist', success: false, reason: error.message || 'farm-point-save-failed', timestamp };
@@ -4682,9 +5605,12 @@ ipcMain.handle('automation:save-point', async (event, accountId, rawPoint, targe
     const point = await normalizeFarmPoint(rawPoint, rawPoint?.source === 'game-read' ? 'game-read' : 'manual');
     const key = target === 'buff' ? 'buffPoint' : 'farmPoint';
     profile.automation = { ...(profile.automation || {}), [key]: point };
+    // Saving the account's own farm point switches the Dashboard / strip selection to it.
+    if (key === 'farmPoint') profile.dashboardFarmPresetId = ACCOUNT_FARM_POINT_ID;
     await saveProfiles();
     if (key === 'farmPoint') await autoFarmControllers.get(accountId)?.update(point, profile.automation?.farmConfig || {});
     sendDrawer('drawer:automation', emptyAutomationSnapshot(accountId, profile));
+    if (key === 'farmPoint') send('accounts:dashboard', dashboardAccountSnapshot(profile));
     return { accountId, action: 'saveFarmPoint', phase: 'persist', success: true, reason: 'farm-point-saved', timestamp: new Date().toISOString(), ...emptyAutomationSnapshot(accountId, profile) };
   } catch (error) {
     return { accountId, action: 'saveFarmPoint', phase: 'validate', success: false, reason: error.message || 'farm-point-invalid', timestamp };
@@ -4756,7 +5682,9 @@ ipcMain.handle('accounts:dashboard-farm', async (event, accountId, presetId, sou
   };
   if (source === 'farm-shortcut' && (accountId !== visibleAccountId || !profile.dashboardFarmPresetId || presetId !== profile.dashboardFarmPresetId)) return respond({ accountId, action: 'dashboardFarmCommand', success: false, reason: 'dashboard-farm-preset-selection-changed' });
   if (worldBossTransactions.has(accountId) || worldBossPreparations.has(accountId)) return respond({ accountId, action: 'dashboardFarmCommand', success: false, reason: 'world-boss-transaction-active' });
-  if (!sharedFarmPresets.some((item) => item.id === presetId)) return respond({ accountId, action: 'dashboardFarmCommand', success: false, reason: 'farm-preset-not-found' });
+  if (presetId === ACCOUNT_FARM_POINT_ID) {
+    if (!profile.automation?.farmPoint) return respond({ accountId, action: 'dashboardFarmCommand', success: false, reason: 'account-farm-point-missing' });
+  } else if (!sharedFarmPresets.some((item) => item.id === presetId)) return respond({ accountId, action: 'dashboardFarmCommand', success: false, reason: 'farm-preset-not-found' });
   if (accountFollowsPartyLeader(accountId)) return respond({ accountId, action: 'dashboardFarmCommand', success: false, reason: 'party-sync-member-follows-leader' });
   if (accountInDungeon(accountId)) return respond({ accountId, action: 'dashboardFarmCommand', success: false, reason: 'in-dungeon' });
   if (dashboardFarmPreflightInFlight.has(accountId) || dashboardFarmCommandInFlight.has(accountId)) return respond({ accountId, action: 'dashboardFarmCommand', success: false, reason: 'dashboard-command-in-progress' });
@@ -4913,7 +5841,6 @@ ipcMain.handle('automation:toggle', async (event, accountId, feature, enabled, r
   return { accountId, action: 'toggleAutomation', phase: 'start', success: true, reason: 'buff-started', timestamp: new Date().toISOString(), ...emptyAutomationSnapshot(accountId, profile) };
 });
 ipcMain.handle('accounts:add', async () => {
-  if (profiles.length >= MAX_ACCOUNTS) throw new Error(`รองรับได้สูงสุด ${MAX_ACCOUNTS} account ใน prototype`);
   const usedNames = new Set(profiles.map((profile) => profile.name.toLowerCase()));
   let number = 1;
   while (usedNames.has(`account-${number}`)) number += 1;
@@ -5000,6 +5927,92 @@ ipcMain.handle('accounts:remove', async (_event, accountId) => {
   await saveProfiles();
   notifyAccounts();
   return true;
+});
+// Game on/off switch per account (user 2026-12-22). Off closes the game page, so it uses no memory or CPU, and stays off
+// after a restart or an app reset. Nothing reopens it: ensureGameView refuses while profile.gameOff is set.
+const gameSwitchInFlight = new Set();
+async function closeAccountGame(profile) {
+  const id = profile.id;
+  if (activeEntryAccountId === id) { accountEntryGeneration += 1; activeEntryAccountId = null; }
+  publishAccountEntryStatus(profile, 'cancelled', 'game-switched-off', 'ปิดเกมของบัญชีนี้แล้ว');
+  partySync?.accountGone(id);
+  if (packetCaptureAccountId === id) packetCaptureAccountId = null;
+  // Farm mode that was on goes back on when the game is switched on again, same as after an app reset.
+  if (farmResumeAfterReload.has(id) || (autoFarmControllers.get(id)?.snapshot()?.enabled && !dashboardFarmOneShot.has(id))) resetFarmAccounts.add(id);
+  farmResumeAfterReload.delete(id);
+  resetEntryAccounts.delete(id);
+  clearInterval(worldBossJobWatches.get(id)?.timer);
+  // An open World Boss round stays in accounts.json; its controller finishes it when the game is opened again.
+  worldBossControllers.get(id)?.dispose();
+  worldBossControllers.delete(id);
+  buffControllers.get(id)?.stop();
+  const farm = autoFarmControllers.get(id);
+  const effects = farmEffectsControllers.get(id);
+  await settleWithin([
+    Promise.resolve().then(() => farm?.dispose()), Promise.resolve().then(() => effects?.dispose()), flushAccountSessions(),
+  ], 2000);
+  autoFarmControllers.delete(id);
+  farmEffectsControllers.delete(id);
+  const view = gameViews.get(id);
+  gameViews.delete(id);
+  pageGenerations.set(id, (pageGenerations.get(id) || 0) + 1);
+  if (view) {
+    const contents = view.webContents;
+    try { windowRef?.contentView.removeChildView(view); } catch { /* already removed */ }
+    if (contents && !contents.isDestroyed()) {
+      const gone = new Promise((resolve) => contents.once('destroyed', resolve));
+      contents.close();
+      await settleWithin([gone], 2000);
+    }
+  }
+  autoControlControllers.get(id)?.setReady(false);
+  // Hand back the Save Mode leases so none is left counted for the next page; there is no page to restore any more.
+  void releasePkAccess(id);
+  for (const leases of [worldBossAccessLeases, dashboardFarmAccessLeases, farmTravelAccessLeases]) {
+    const lease = leases.get(id);
+    leases.delete(id);
+    if (lease) void Promise.resolve().then(() => lease.release()).catch(() => {});
+  }
+  for (const state of [
+    pageBridgeLifecycles, pageBridgeInstalls, accountReadiness, pkRuntime, pkFarmDeaths,
+    worldBossTransactions, worldBossPreparations, worldBossPersistSignatures, worldBossPlayerAuto, worldBossCanvasRoomKeys,
+    worldBossJobWatches, worldBossLowRenderApplied, drawingPauseApplied,
+    dashboardFarmOneShot, farmDeadSince, farmTravelAutoSuppressed, farmChannelClaims, farmEffectsRearmAt, farmMinimapFrames,
+    dashboardData, dashboardErrors, dashboardAccessStates, dashboardStorageRefreshGeneration, dashboardStorageLoginAt, dashboardStorageKeyUsed,
+    backgroundSaveSyncRequestedAt, partyMemberAutoOverride, partyIdleSaverApplied, dungeonPresence, probeLastAt, probeLastGeneration,
+  ]) state.delete(id);
+  clearLiveAccountInfo(id);
+  clearBuffSurface(profile);
+  setTimeout(() => { refreshPartyAutoDesired(); publishPartySync(); }, 0);
+  if (visibleAccountId === id) applyViewport(null);
+  reportProfileState(profile, 'offline', 'ปิดเกมจากสวิตช์ในแถบบัญชี');
+}
+ipcMain.handle('accounts:set-game-open', async (event, accountId, open) => {
+  if (event.sender !== windowRef?.webContents || typeof open !== 'boolean') return { success: false, message: 'คำสั่งไม่ถูกต้อง' };
+  const profile = profiles.find((item) => item.id === accountId);
+  if (!profile) return { success: false, message: 'ไม่พบบัญชีนี้' };
+  if (resetInProgress) return { success: false, message: 'กำลังรีเซ็ตแอปอยู่' };
+  if (gameSwitchInFlight.has(accountId)) return { success: false, message: 'กำลังเปิด/ปิดเกมอยู่' };
+  if ((profile.gameOff !== true) === open) return { success: true };
+  gameSwitchInFlight.add(accountId);
+  try {
+    if (open) delete profile.gameOff; else profile.gameOff = true;
+    try { await saveProfiles(); }
+    catch (error) {
+      if (open) profile.gameOff = true; else delete profile.gameOff;
+      return { success: false, message: `บันทึกสถานะเกมไม่สำเร็จ: ${error.message}` };
+    }
+    if (open) {
+      // A World Boss round left open must not block picking the character on the way in (same as after a reset).
+      resetEntryAccounts.add(accountId);
+      recordEvent(profile, 'info', 'เปิดเกมจากสวิตช์ในแถบบัญชี');
+    }
+    dashboardMaintenance?.reconcile();
+    notifyAccounts(); // the main page takes the game area away, or puts it back
+    if (!open) await closeAccountGame(profile);
+    send('accounts:dashboard', dashboardAccountSnapshot(profile));
+    return { success: true };
+  } finally { gameSwitchInFlight.delete(accountId); }
 });
 ipcMain.handle('accounts:reload', async (_event, accountId) => {
   const view = gameViews.get(accountId);
@@ -5284,13 +6297,19 @@ ipcMain.handle('accounts:activate', async (event, accountId) => {
     const previous = profiles.find((item) => item.id === activeEntryAccountId);
     if (previous) publishAccountEntryStatus(previous, 'cancelled', 'account-switched', 'สลับไปยังบัญชีอื่นแล้ว');
   }
-  const profile = profiles.find((item) => item.id === accountId);
+  const profile = profiles.find((item) => item.id === accountId && !item.gameOff);
   activeEntryAccountId = profile?.id || null;
   if (!profile) return { success: true, reason: 'account-entry-cancelled' };
   void runAccountEntryForProfile(profile, generation).catch((error) => {
     if (accountEntryIsCurrent(profile, generation)) publishAccountEntryStatus(profile, 'error', error.message || 'entry-failed', `เข้าเกมอัตโนมัติไม่สำเร็จ (${error.message || 'unknown'})`);
   });
   return { success: true, reason: 'account-entry-started', accountId };
+});
+// The drawer's buttons hand keyboard focus back to the visible game too (same rule as the main window's account page).
+ipcMain.on('drawer:focus-game', (event) => {
+  if (event.sender !== drawerView?.webContents || !visibleAccountId || !gameViewport) return;
+  const view = gameViews.get(visibleAccountId);
+  if (view && !view.webContents.isDestroyed() && !view.webContents.isLoadingMainFrame()) setImmediate(() => { if (!view.webContents.isDestroyed()) view.webContents.focus(); });
 });
 ipcMain.handle('accounts:focus', (event, accountId) => {
   if (event.sender !== windowRef?.webContents || accountId !== visibleAccountId || !gameViewport) return false;
@@ -5336,6 +6355,7 @@ app.on('before-quit', (event) => {
     return;
   }
   dashboardMaintenance?.stop();
+  dailyTasks?.stop();
   void statsRecorder?.flush();
   for (const controller of autoFarmControllers.values()) controller.stop();
   autoFarmControllers.clear();

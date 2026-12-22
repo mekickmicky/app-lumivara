@@ -108,6 +108,26 @@ const swallowEscapeFollowUp = (event) => {
 window.addEventListener('keypress', swallowEscapeFollowUp, true);
 window.addEventListener('keyup', swallowEscapeFollowUp, true);
 
+// Short note on the game page after switching passives.
+let passiveToast = null;
+let passiveToastTimer = null;
+ipcRenderer.on('accounts:passive-toast', (_event, value) => {
+  if (!document.body || typeof value?.text !== 'string') return;
+  if (!passiveToast) {
+    passiveToast = document.createElement('div');
+    Object.assign(passiveToast.style, {
+      position: 'fixed', top: '34px', left: '50%', transform: 'translateX(-50%)', zIndex: '2147483647', maxWidth: '80vw',
+      padding: '5px 12px', borderRadius: '10px', font: '600 13px system-ui, sans-serif', color: '#fff', pointerEvents: 'none', boxShadow: '0 1px 4px rgba(0,0,0,.4)',
+    });
+  }
+  if (!passiveToast.isConnected) document.body.appendChild(passiveToast);
+  passiveToast.style.background = value.error ? 'rgba(170, 40, 40, .92)' : 'rgba(58, 82, 160, .92)';
+  passiveToast.textContent = value.text;
+  passiveToast.style.display = 'block';
+  clearTimeout(passiveToastTimer);
+  passiveToastTimer = setTimeout(() => { passiveToast.style.display = 'none'; }, value.error ? 4000 : 2500);
+});
+
 // ---- Party Sync: while this account is the sync leader, forward its clicks (by position)
 // and game key presses to the main process, which replays them on the party members.
 let partySyncLeader = false;

@@ -14,7 +14,7 @@
           <span class="eyebrow">LUMIVARA · DESKTOP</span>
           <div class="sidebar-title-row">
             <h1>บัญชีเกม</h1>
-            <button id="show-dashboard-nav" class="dashboard-nav-button" type="button" aria-label="เปิดภาพรวมทุกบัญชี" title="Dashboard"><svg class="icon-svg icon-grid" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg></button>
+            <div class="sidebar-title-actions"><button id="reset-app" class="dashboard-nav-button" type="button" aria-label="รีเซ็ตแอป" title="รีเซ็ตแอปโดยไม่ปิดโปรแกรม แล้วเปิดบัญชีที่เปิดอยู่กลับมาเอง"><svg class="icon-svg icon-refresh" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg></button><button id="show-dashboard-nav" class="dashboard-nav-button" type="button" aria-label="เปิดภาพรวมทุกบัญชี" title="Dashboard"><svg class="icon-svg icon-grid" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg></button><button id="toggle-sidebar" class="dashboard-nav-button sidebar-collapse-button" type="button" aria-expanded="true" aria-controls="account-tabs" aria-label="ย่อแถบบัญชี" title="ย่อแถบบัญชี"><svg class="icon-svg icon-chevron-left" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg></button></div>
           </div>
           <span id="account-count" class="account-count">0 บัญชี</span>
         </div>
@@ -55,7 +55,7 @@
         <section id="dashboard-panel" class="dashboard-panel" aria-label="ภาพรวมทุกบัญชี">
           <header class="dashboard-header">
             <div id="dashboard-totals" class="dashboard-totals"></div>
-            <div class="panel-actions"><button id="market-log-open-dashboard" class="icon-action text-action" type="button" aria-label="บันทึกราคาตลาด" title="ราคาของที่เห็นจากการค้นหาตลาด (🛒)">ราคาตลาด</button><button id="junk-open-dashboard" class="icon-action text-action" type="button" aria-label="มูลค่าขยะต่อชั่วโมง" title="มูลค่าขยะที่ได้ต่อชั่วโมง + ตั้งราคาขยะ">ขยะ</button><button id="stats-open-dashboard" class="icon-action text-action" type="button" aria-label="สถิติ" title="สถิติ RAM, Silver, PK และ Activity">สถิติ</button><button id="inventory-open-dashboard" class="icon-action text-action" type="button" aria-label="ดูของทั้งหมด" title="ดูของทั้งหมด">คลังของ</button><button id="dashboard-farm-meter-reset-all" class="icon-action text-action" type="button">รีเซ็ตวัดการฟาร์มทั้งหมด</button><button id="pk-list-open-dashboard" class="icon-action text-action" type="button" aria-label="รายชื่อ PK ร่วมกัน" title="รายชื่อ PK">รายชื่อ PK</button><button id="telegram-settings-open-dashboard" class="icon-action text-action" type="button" aria-label="ตั้งค่าการแจ้งเตือน Telegram" title="ตั้งค่าการแจ้งเตือน Telegram">Telegram</button><button id="farm-shortcuts-open-dashboard" class="icon-action text-action" type="button" aria-label="ตั้งค่าคีย์ลัด" title="ตั้งค่าคีย์ลัด">คีย์ลัด</button><button id="trim-memory-dashboard" class="icon-action text-action" type="button" aria-label="ลด RAM ของทุกบัญชีโดยไม่โหลดเกมใหม่" title="ลด RAM ของทุกบัญชีโดยไม่โหลดเกมใหม่">ลด RAM</button><select id="trim-memory-auto" class="memory-auto-select" aria-label="ลด RAM อัตโนมัติ" title="ลด RAM อัตโนมัติ"><option value="0">ลด RAM อัตโนมัติ: ปิด</option><option value="15">ทุก 15 นาที</option><option value="30">ทุก 30 นาที</option><option value="60">ทุก 60 นาที</option></select><button id="check-update-dashboard" class="icon-action text-action" type="button" aria-label="ตรวจสอบอัปเดต" title="ตรวจสอบอัปเดต">อัปเดต</button></div>
+            <div class="panel-actions"><button id="market-log-open-dashboard" class="icon-action text-action" type="button" aria-label="บันทึกราคาตลาด" title="ราคาของที่เห็นจากการค้นหาตลาด (🛒)">ราคาตลาด</button><button id="junk-open-dashboard" class="icon-action text-action" type="button" aria-label="มูลค่าขยะต่อชั่วโมง" title="มูลค่าขยะที่ได้ต่อชั่วโมง + ตั้งราคาขยะ">ขยะ</button><button id="stats-open-dashboard" class="icon-action text-action" type="button" aria-label="สถิติ" title="สถิติ RAM, Silver, PK และ Activity">สถิติ</button><button id="equipment-open-dashboard" class="icon-action text-action" type="button" aria-label="ดูของสวมใส่" title="ดูของที่ตัวละครสวมใส่อยู่">ของสวมใส่</button><button id="inventory-open-dashboard" class="icon-action text-action" type="button" aria-label="ดูของทั้งหมด" title="ดูของทั้งหมด">คลังของ</button><button id="dashboard-farm-meter-reset-all" class="icon-action text-action" type="button">รีเซ็ตวัดการฟาร์มทั้งหมด</button><button id="pk-list-open-dashboard" class="icon-action text-action" type="button" aria-label="รายชื่อ PK ร่วมกัน" title="รายชื่อ PK">รายชื่อ PK</button><button id="telegram-settings-open-dashboard" class="icon-action text-action" type="button" aria-label="ตั้งค่าการแจ้งเตือน Telegram" title="ตั้งค่าการแจ้งเตือน Telegram">Telegram</button><button id="farm-shortcuts-open-dashboard" class="icon-action text-action" type="button" aria-label="ตั้งค่าคีย์ลัด" title="ตั้งค่าคีย์ลัด">คีย์ลัด</button><button id="trim-memory-dashboard" class="icon-action text-action" type="button" aria-label="ลด RAM ของทุกบัญชีโดยไม่โหลดเกมใหม่" title="ลด RAM ของทุกบัญชีโดยไม่โหลดเกมใหม่">ลด RAM</button><select id="trim-memory-auto" class="memory-auto-select" aria-label="ลด RAM อัตโนมัติ" title="ลด RAM อัตโนมัติ"><option value="0">ลด RAM อัตโนมัติ: ปิด</option><option value="15">ทุก 15 นาที</option><option value="30">ทุก 30 นาที</option><option value="60">ทุก 60 นาที</option></select><button id="check-update-dashboard" class="icon-action text-action" type="button" aria-label="ตรวจสอบอัปเดต" title="ตรวจสอบอัปเดต">อัปเดต</button></div>
           </header>
           <div id="dashboard-accounts" class="dashboard-accounts"></div>
         </section>
@@ -85,6 +85,11 @@
           <section id="game-strip" class="status-strip game-strip" aria-label="การฟาร์มของบัญชีที่เลือก"></section>
           <div id="game-stage" class="game-stage">
             <div id="game-viewport" class="game-viewport"></div>
+            <div id="game-off-notice" class="game-off-notice" hidden>
+              <h2>ปิดเกมของบัญชีนี้อยู่</h2>
+              <p>ไม่ใช้ RAM/CPU และระบบอัตโนมัติจะข้ามบัญชีนี้ · login และการตั้งค่ายังอยู่ครบ</p>
+              <button id="game-off-open" class="primary" type="button">เปิดเกม</button>
+            </div>
           </div>
         </section>
       </main>
@@ -108,14 +113,20 @@
       <p id="farm-shortcut-message" class="settings-status" role="status"></p>
     </dialog>
     <dialog id="inventory-dialog" class="settings-dialog inventory-dialog" aria-labelledby="inventory-title">
-      <header><div><span class="eyebrow">INVENTORY</span><h2 id="inventory-title">คลังอุปกรณ์ทุกตัวละคร</h2></div><div class="panel-actions"><button id="inventory-sync" class="icon-action text-action" type="button" title="ดึงข้อมูลคลัง/กระเป๋าล่าสุดจาก Explorer ของเกม">ซิงก์ข้อมูล</button><button id="inventory-read-gear" class="icon-action text-action" type="button" title="เปิดกระเป๋าในเกมเพื่ออ่าน Preset และของที่สวม ทีละตัวละคร">อ่านของที่สวม</button><button id="sell-open" class="icon-action text-action" type="button" title="รายการอุปกรณ์น่าขายพร้อมราคาประเมิน">ขายของ</button><button id="triage-open" class="icon-action text-action" type="button" title="คัดอุปกรณ์ Tier VI เป็น ขาย / ย่อย / รอดู / เก็บ (แนะนำอย่างเดียว ไม่กดในเกม)">จัดของ</button><button id="inventory-close" class="icon-action" type="button" aria-label="ปิด" title="ปิด"><svg class="icon-svg icon-x" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div></header>
+      <header><div><span class="eyebrow">INVENTORY</span><h2 id="inventory-title">คลังอุปกรณ์ทุกตัวละคร</h2></div><div class="panel-actions"><button id="inventory-sync" class="icon-action text-action" type="button" title="ดึงคลัง กระเป๋า ของที่สวม และ Preset ของตัวละครที่ออนไลน์ ทีละบัญชี (ของที่สวมกับ Preset ต้องเปิดหน้าเกมไว้)">ซิงก์ข้อมูล</button><button id="sell-open" class="icon-action text-action" type="button" title="รายการอุปกรณ์น่าขายพร้อมราคาประเมิน">ขายของ</button><button id="set-builder-open" class="icon-action text-action" type="button" title="เลือกเซตกับ stat ที่อยากได้ แล้วหาชุดที่ดีที่สุดจากของทุกตัว (แนะนำอย่างเดียว ไม่กดในเกม)">จัดเซต</button><button id="triage-open" class="icon-action text-action" type="button" title="คัดอุปกรณ์ Tier VI เป็น ขาย / ย่อย / รอดู / เก็บ (แนะนำอย่างเดียว ไม่กดในเกม)">จัดของ</button><button id="inventory-close" class="icon-action" type="button" aria-label="ปิด" title="ปิด"><svg class="icon-svg icon-x" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div></header>
       <nav id="inventory-tabs" class="inv-tabs" aria-label="ตัวละคร"></nav>
+      <div id="inventory-progress" class="inv-progress" hidden><progress max="1" value="0" aria-label="ความคืบหน้าการซิงก์"></progress><span></span><p class="inv-warn" role="alert" hidden></p></div>
       <p id="inventory-status" class="settings-status" role="status"></p>
       <div class="inv-layout">
         <aside class="inv-filters"><div class="inv-presets"><select id="inventory-preset-select" aria-label="ตัวกรองที่บันทึกไว้"></select><button id="inventory-preset-delete" class="icon-action" type="button" title="ลบตัวกรองที่เลือก"><svg class="icon-svg icon-trash" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6M10 11v6M14 11v6"/></svg></button><input id="inventory-preset-name" type="text" placeholder="ชื่อตัวกรอง" maxlength="40" /><button id="inventory-preset-save" class="icon-action text-action" type="button">บันทึก</button></div><div id="inventory-filters"></div></aside>
         <div id="inventory-resizer" class="inv-resizer" role="separator" aria-orientation="vertical" aria-label="ปรับความกว้างตัวกรอง" tabindex="0"></div>
         <section class="inv-main"><div id="inventory-count" class="inv-count"></div><div id="inventory-grid" class="inv-grid"></div><aside id="inventory-detail" class="inv-detail" aria-label="รายละเอียดอุปกรณ์"></aside></section>
       </div>
+    </dialog>
+    <dialog id="equipment-dialog" class="equipment-dialog" aria-labelledby="equipment-title">
+      <div class="equipment-bar"><select id="equipment-character" aria-label="เลือกตัวละคร"></select><button id="equipment-reload" class="icon-action text-action" type="button" title="ดึงของที่สวมล่าสุด">โหลดใหม่</button><p id="equipment-status" class="settings-status" role="status"></p><button id="equipment-close" class="icon-action" type="button" aria-label="ปิด" title="ปิด"><svg class="icon-svg icon-x" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div>
+      <div class="ex-equip-wrap"><div id="equipment-frame" class="ex-equip"></div></div>
+      <aside id="equipment-detail" class="inv-detail" aria-label="รายละเอียดอุปกรณ์"></aside>
     </dialog>
     <dialog id="sell-dialog" class="settings-dialog sell-dialog" aria-labelledby="sell-title">
       <header><div><span class="eyebrow">SELL LIST</span><h2 id="sell-title">อุปกรณ์น่าขาย (ราคาประเมิน)</h2></div><div class="panel-actions"><button id="sell-update" class="icon-action text-action" type="button" title="ดึงประวัติขายสำเร็จของตลาดจากหน้า Explorer (ย้อนหลัง 3 วัน ครั้งแรกใช้เวลาไม่กี่นาที)">อัปเดตราคาตลาด</button><button id="sell-close" class="icon-action" type="button" aria-label="ปิด" title="ปิด"><svg class="icon-svg icon-x" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div></header>
@@ -131,17 +142,24 @@
       <p id="sell-summary" class="sell-summary" role="status"></p>
       <div id="sell-list" class="sell-list"></div>
     </dialog>
+    <dialog id="set-builder-dialog" class="settings-dialog set-builder-dialog" aria-labelledby="set-builder-title">
+      <header><div><span class="eyebrow">SET BUILDER</span><h2 id="set-builder-title">จัดเซตจากของที่มี</h2></div><div class="panel-actions"><label>จัดให้ <select id="set-builder-character"></select></label><button id="set-builder-close" class="icon-action" type="button" aria-label="ปิด" title="ปิด"><svg class="icon-svg icon-x" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div></header>
+      <p id="set-builder-status" class="settings-status" role="status"></p>
+      <div class="sb-layout"><aside id="set-builder-config" class="sb-config"></aside><section id="set-builder-result" class="sb-result"></section></div>
+    </dialog>
     <dialog id="triage-dialog" class="settings-dialog sell-dialog triage-dialog" aria-labelledby="triage-title">
-      <header><div><span class="eyebrow">SORT ITEMS</span><h2 id="triage-title">จัดของ (ขาย / ย่อย / รอดู / เก็บ)</h2></div><div class="panel-actions"><button id="triage-refresh" class="icon-action text-action" type="button">คัดใหม่</button><button id="triage-close" class="icon-action" type="button" aria-label="ปิด" title="ปิด"><svg class="icon-svg icon-x" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div></header>
+      <header><div><span class="eyebrow">SORT ITEMS</span><h2 id="triage-title">จัดของ</h2></div><div class="panel-actions"><button id="triage-refresh" class="icon-action text-action" type="button" title="อ่านข้อมูลที่ซิงก์ล่าสุดแล้วคัดใหม่">คัดใหม่</button><button id="triage-close" class="icon-action" type="button" aria-label="ปิด" title="ปิด"><svg class="icon-svg icon-x" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div></header>
       <div class="sell-tools">
         <div id="triage-tabs" class="triage-tabs"></div>
-        <label>ตัวละคร <select id="triage-character"><option value="all">ทุกตัวละคร</option></select></label>
+        <label>ชนิด <select id="triage-slot"></select></label>
         <label>ที่เก็บ <select id="triage-source"><option value="all">กระเป๋า + คลัง</option><option value="bag">เฉพาะกระเป๋า</option><option value="storage">เฉพาะคลัง</option></select></label>
-        <label>ขายเมื่อราคา ≥ <input id="triage-min" type="number" min="0" step="1000" value="10000"></label>
-        <button id="triage-copy" class="icon-action text-action" type="button">คัดลอกรายการในแท็บนี้</button>
+        <label><input id="triage-unsure" type="checkbox"> เฉพาะที่ไม่แน่ใจ</label>
+        <label><input id="triage-chosen" type="checkbox"> เฉพาะที่ฉันเลือกเอง</label>
+        <button id="triage-read" class="icon-action text-action primary" type="button" title="อ่านกระเป๋าล่าสุดในเกมของทุกตัวละครที่เปิดอยู่ แล้วแสดงสิ่งที่จะทำให้ยืนยันก่อน">จัดการของในกระเป๋า</button>
+        <div id="triage-sets" class="inv-chips" role="group" aria-label="กรองตามเซต"></div>
       </div>
       <p id="triage-status" class="settings-status" role="status"></p>
-      <div id="triage-summary" class="triage-summary"></div>
+      <div><div id="triage-summary" class="triage-summary"></div><section id="triage-run" class="triage-run" aria-label="ยืนยันจัดการของในกระเป๋า" hidden></section></div>
       <div id="triage-list" class="sell-list"></div>
     </dialog>
     <dialog id="stats-dialog" class="settings-dialog stats-dialog" aria-labelledby="stats-title">

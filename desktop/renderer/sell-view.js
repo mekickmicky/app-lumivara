@@ -1,3 +1,5 @@
+import { iconIdsOf, onlineSnapshots } from './inventory-view.js';
+
 const PRICE_KEY = 'lumivara-sell-prices';
 const MAX_SELECT = 50;
 const CONFIDENCE = { high: 'แม่น', medium: 'พอใช้', low: 'คร่าวๆ', none: 'ไม่มีข้อมูล' };
@@ -5,7 +7,7 @@ const SLOT_LABEL = { sword: 'อาวุธ', shield: 'มือซ้าย', 
 const ROMAN = ['', 'I', 'II', 'III', 'IV', 'V', 'VI'];
 const SET_NAME = { might: 'Warlord', arcana: 'Archmage', phantom: 'Phantom Dancer', hawkeye: 'Hawkeye', sage: 'Mystic Sage', fortune: 'Lucky Star', bastion: 'Iron Bastion', bloodlord: 'Blood Lord', executioner: 'Executioner', breaker: 'Armor Breaker', spellbreaker: 'Spell Breaker' };
 
-const iconIds = (item) => (['sword', 'shield'].includes(item.slot) ? [String(item.name).replace(/^\+\d+ /, '').replace(/^(?:I|II|III|IV|V|VI) /, '').replace(/\s*\[.*\]$/, '').split(' ').pop().toLowerCase(), item.slot] : [item.slot]);
+const iconIds = (item) => iconIdsOf(item.name, item.slot);
 const iconCache = new Map();
 const el = (tag, className, text) => { const node = document.createElement(tag); if (className) node.className = className; if (text !== undefined) node.textContent = text; return node; };
 const fmt = (value) => Number(value).toLocaleString('en-US');
@@ -16,7 +18,7 @@ export function finalPrice(item, overrides) {
   return Number.isFinite(typed) && typed > 0 ? typed : item.estimate?.price || 0;
 }
 
-export function createSellView({ api, root, setStatus }) {
+export function createSellView({ api, root, getProfiles, setStatus }) {
   const listEl = root.querySelector('#sell-list');
   const summaryEl = root.querySelector('#sell-summary');
   const minInput = root.querySelector('#sell-min');
@@ -109,7 +111,7 @@ export function createSellView({ api, root, setStatus }) {
 
   async function reload() {
     const result = await api.getSellList({ sources: sourceSelect.value === 'both' ? ['bag', 'storage'] : ['bag'] });
-    items = result.items || []; meta = result;
+    items = onlineSnapshots(result.items || [], getProfiles()); meta = result;
     try { await loadIcons(items); } catch { /* icons are optional */ }
     for (const key of [...selected]) if (!items.some((item) => item.key === key)) selected.delete(key);
     const age = meta.updatedAt ? `อัปเดตราคา ${new Date(meta.updatedAt).toLocaleString('th-TH')}` : 'ยังไม่ได้ดึงประวัติขาย';

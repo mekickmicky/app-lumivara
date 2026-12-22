@@ -171,4 +171,22 @@ function batterySaverIdleScript(mode) {
   return `(${setBatterySaverIdleInPage.toString()})(${JSON.stringify(String(mode))})`;
 }
 
-module.exports = { LOW_RESOURCE_SETTINGS, lowResourceSettingsScript, autoLowResourceSettingsScript, batterySaverIdleScript };
+// Other players on the game page (#player-display, built by the game at page start and remembered by it).
+// Shown = 'minimal': the game's own cheap look, characters without names and skill effects. Off = 'hidden'.
+function setPlayerDisplayInPage(target) {
+  const select = document.getElementById('player-display');
+  if (!select || select.tagName !== 'SELECT') return { success: false, reason: 'ไม่พบตัวเลือกผู้เล่นคนอื่นในหน้าเกม' };
+  if (!Array.from(select.options).some((option) => option.value === target)) return { success: false, reason: 'เกมไม่มีโหมดแสดงผู้เล่นแบบนี้แล้ว' };
+  if (select.value !== target) {
+    select.value = target;
+    select.dispatchEvent(new Event('input', { bubbles: true }));
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+  return { success: select.value === target, value: select.value, reason: select.value === target ? '' : 'เกมไม่รับค่าที่ตั้ง' };
+}
+
+function playerDisplayScript(shown) {
+  return `(${setPlayerDisplayInPage.toString()})(${JSON.stringify(shown ? 'minimal' : 'hidden')})`;
+}
+
+module.exports = { playerDisplayScript, LOW_RESOURCE_SETTINGS, lowResourceSettingsScript, autoLowResourceSettingsScript, batterySaverIdleScript };

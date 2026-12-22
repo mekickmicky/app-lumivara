@@ -44,7 +44,7 @@ export function createAccountTabs(tabs, onSelect, onRemove, onToggleAuto) {
     if (!row || !profile) return;
     row.querySelector('[data-field="level"]').textContent = info.level || 'Lv. —';
     const silver = row.querySelector('[data-field="silver"]');
-    silver.textContent = `Silver ${info.silver || '—'}`;
+    silver.textContent = profile.gameOff ? 'Offline' : `Silver ${info.silver || '—'}`;
     silver.title = info.silverFull || '';
     for (const [field, value] of [['hp', info.hpPercent], ['sp', info.spPercent]]) {
       const meter = row.querySelector(`[data-field="${field}"]`);
@@ -156,6 +156,7 @@ export function createAccountTabs(tabs, onSelect, onRemove, onToggleAuto) {
       const displayName = profile.characterName || profile.name;
       const row = document.createElement('div');
       row.className = 'account-row';
+      row.dataset.gameOff = String(profile.gameOff === true);
       rows.set(profile.id, row);
       const button = document.createElement('button');
       button.type = 'button';
@@ -163,7 +164,7 @@ export function createAccountTabs(tabs, onSelect, onRemove, onToggleAuto) {
       button.dataset.active = String(profile.id === activeAccountId);
       button.dataset.state = state.state;
       if (profile.id === activeAccountId) button.setAttribute('aria-current', 'page');
-      button.title = state.label;
+      button.title = `${displayName} · ${state.label}`;
 
       const portrait = document.createElement('span');
       portrait.className = 'tab-portrait';
@@ -245,7 +246,19 @@ export function createAccountTabs(tabs, onSelect, onRemove, onToggleAuto) {
       } else {
         const actions = document.createElement('div');
         actions.className = 'account-row-actions';
-        actions.append(autoButton, removeButton);
+        // Game on/off (user 2026-12-22): off closes this account's web view; login and settings stay.
+        const gameOpen = profile.gameOff !== true;
+        const gameSwitch = document.createElement('button');
+        gameSwitch.type = 'button';
+        gameSwitch.className = 'account-game-switch';
+        setIcon(gameSwitch, 'power');
+        gameSwitch.setAttribute('aria-pressed', String(gameOpen));
+        gameSwitch.setAttribute('aria-label', `เกมของ ${displayName} ออนไลน์`);
+        gameSwitch.disabled = options.gameSwitching?.has(profile.id) === true;
+        gameSwitch.setAttribute('aria-busy', String(gameSwitch.disabled));
+        gameSwitch.title = gameOpen ? 'Online · กดเพื่อปิดเกมของบัญชีนี้ (คืน RAM/CPU · login และการตั้งค่ายังอยู่)' : 'Offline · กดเพื่อเปิดเกมของบัญชีนี้';
+        gameSwitch.addEventListener('click', (event) => { event.stopPropagation(); options.onToggleGame?.(profile.id, !gameOpen); });
+        actions.append(gameSwitch, autoButton, removeButton);
         row.append(button, actions);
         if (options.onReorder) enableDrag(row, profile.id, options.onReorder);
       }

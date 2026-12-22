@@ -177,9 +177,56 @@ function pageBridgeSource() {
       const now = Date.now();
       for (let index = 0; index < Math.min(count - previous, 50) && killState.kills.length < 2000; index += 1) killState.kills.push(now);
     };
+    // Own passives, job and Preset from the socket. Snapshots carry only the self fields that changed; a field that
+    // became empty is named in the packet's "unset" list. A row with id and name is a full one (new connection).
+    const passiveState = { self: null, changedAt: 0 };
+    const PASSIVE_FIELDS = ['id', 'name', 'classId', 'passiveLoadout', 'classStats', 'skillLevels', 'jobProgress', 'jobLevel'];
+    const observePassives = (data) => {
+      if (data.indexOf('"self":{') < 0 && data.indexOf('"unset":[') < 0) return;
+      if (!/"(?:passiveLoadout|classStats|skillLevels|jobProgress|classId|jobLevel)"/.test(data)) return;
+      let packet;
+      try { packet = JSON.parse(data); } catch { return; }
+      if (packet?.type !== 'snapshot') return;
+      const self = packet.self && typeof packet.self === 'object' ? packet.self : {};
+      if (self.id && self.name && self.classId) passiveState.self = {};
+      if (!passiveState.self) return;
+      let changed = false;
+      for (const field of PASSIVE_FIELDS) if (field in self) { passiveState.self[field] = self[field]; changed = true; }
+      for (const field of Array.isArray(packet.unset) ? packet.unset : []) if (PASSIVE_FIELDS.includes(field)) { delete passiveState.self[field]; changed = true; }
+      if (changed) passiveState.changedAt = Date.now();
+    };
+    const readPassives = () => {
+      const self = passiveState.self;
+      const socket = window[socketKey];
+      if (!self?.classId || !self.name || !socket || socket.readyState !== NativeWebSocket.OPEN) return null;
+      const preset = self.classStats?.[self.classId]?.preset;
+      const jobLevels = Object.fromEntries(Object.entries(self.jobProgress || {}).map(([id, row]) => [id, Number(row?.level) || 0]));
+      jobLevels[self.classId] = Number(self.jobLevel) || jobLevels[self.classId] || 0;
+      return { name: String(self.name), classId: String(self.classId), preset: Number.isInteger(preset) && preset >= 0 && preset < 3 ? preset : 0,
+        loadout: Array.isArray(self.passiveLoadout) ? self.passiveLoadout.filter((id) => typeof id === 'string') : [],
+        skillLevels: self.skillLevels || {}, jobLevels, settled: Date.now() - passiveState.changedAt >= 700 };
+    };
+    // Sends the passives of one set and waits until the game shows them.
+    const applyPassives = async (skills, classId) => {
+      const before = readPassives();
+      if (!before) return { success: false, reason: 'passive-state-unavailable' };
+      if (before.classId !== classId) return { success: false, reason: 'passive-class-changed' };
+      if (!Array.isArray(skills) || !skills.length || skills.length > 4 || new Set(skills).size !== skills.length
+        || skills.some((id) => typeof id !== 'string' || !/^[a-z_]{1,40}$/.test(id))) return { success: false, reason: 'invalid-passives' };
+      try { window[socketKey].send(JSON.stringify({ type: 'passiveLoadout', skills })); }
+      catch { return { success: false, reason: 'game-socket-unavailable' }; }
+      const deadline = Date.now() + 3000;
+      while (Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 60));
+        const now = readPassives();
+        if (now && now.classId === classId && now.loadout.length === skills.length && skills.every((id) => now.loadout.includes(id))) return { success: true, reason: 'passives-confirmed', state: now };
+      }
+      return { success: false, reason: 'passives-not-confirmed', state: readPassives() };
+    };
     const observeIncomingPacket = (event) => {
       const data = event?.data;
       if (typeof data !== 'string') return;
+      observePassives(data);
       observeKills(data);
       observePlayers(data);
       observeSelfStatuses(data);
@@ -1100,7 +1147,11 @@ function pageBridgeSource() {
       const percentText = document.querySelector('#target-frame .tf-part b')?.textContent || '';
       const percent = Number.parseFloat(percentText.replace(',', '.'));
       return { success: true, status: statusResult, mine: mineResult, statusAvailable: Boolean(statusResult), quotaAvailable: Boolean(mineResult),
-        sceneReady: Boolean(scene?.player && !scene.mapLoading && typeof scene.area === 'string' && scene.area), localReadAvailable: Boolean(scene?.player), room: sceneInBossRoom || (uiInBossRoom && !scene?.mapLoading), sceneArea: scene?.area || null, mapLoading: scene?.mapLoading === true,
+        sceneReady: Boolean(scene?.player && !scene.mapLoading && typeof scene.area === 'string' && scene.area), localReadAvailable: Boolean(scene?.player), // User 2026-12-22: the on-screen map name decides whether we are in the boss room; the scene area can
+        // stay "breach" after leaving (Save Mode freezes it). Only when no map name is readable fall back to the scene.
+        room: uiMapValues.length ? (uiInBossRoom && !scene?.mapLoading) : sceneInBossRoom,
+        bossInScene: Object.values(scene?.mobs || {}).some((mob) => mob?.body?.getData?.('worldBoss') === true && !(typeof mob?.hp === 'number' && mob.hp <= 0)),
+        sceneArea: scene?.area || null, mapLoading: scene?.mapLoading === true,
         // Boss room proof: breach scene AND (UI map name says breach OR the World Boss mob is in the scene).
         roomConfirmed: (sceneInBossRoom || uiInBossRoom) && (uiInBossRoom || Object.values(scene?.mobs || {}).some((mob) => mob?.body?.getData?.('worldBoss') === true)),
         uiMap: uiMapValues.join('|') || null,
@@ -1369,6 +1420,17 @@ function pageBridgeSource() {
         const loc = readLocation(false);
         const uiName = [loc?.mapKey, loc?.mapName].filter(Boolean).join(' ').trim();
         if (uiName && !isBreachArea(uiName)) return { success: true, exited: true, room: false, reason: 'world-boss-already-exited-ui' };
+        // Still in the boss room by the map name: send the leave packet anyway and watch the map name change.
+        if (uiName && sendAllowedPacket({ type: 'breachLeave' })) {
+          const deadline = Date.now() + 8000;
+          while (Date.now() < deadline) {
+            await new Promise((resolve) => setTimeout(resolve, 250));
+            const next = readLocation(false);
+            const nextName = [next?.mapKey, next?.mapName].filter(Boolean).join(' ').trim();
+            if (nextName && !isBreachArea(nextName)) return { success: true, exited: true, room: false, reason: 'world-boss-room-exited-by-packet-ui' };
+          }
+          return { success: true, exited: false, room: true, reason: 'world-boss-exit-packet-sent-unconfirmed' };
+        }
         return { success: false, reason: 'world-boss-exit-window-unavailable' };
       }
       if (!isBreachArea(initialScene.area)) {
@@ -1490,9 +1552,9 @@ function pageBridgeSource() {
       navigation.run('move', { x: tx / width, y: ty / height, resumeAuto: false });
       return { ...base, ready: false, leg, command: 'navigation', minimapReason, reason: 'world-boss-walk-requested' };
     };
-    // Boss room centre walk (user 2026-12-21): hold W until the minimap Y reaches minY. Held on its own timer, so
+    // Boss room centre walk (user 2026-12-22): hold W (W lowers Y) until the minimap Y is at most maxY (centre ~35, 37 is close enough). Held on its own timer, so
     // Auto being on (or turned on by the controller) does not stop it; the controller renews the lease every tick.
-    let bossWalkTimer = null; let bossWalkLeaseAt = 0; let bossWalkHeld = false; let bossWalkPressedAt = 0; let bossWalkMinY = 35;
+    let bossWalkTimer = null; let bossWalkLeaseAt = 0; let bossWalkHeld = false; let bossWalkPressedAt = 0; let bossWalkMaxY = 37;
     const releaseBossWalk = () => {
       if (bossWalkTimer !== null) { clearTimeout(bossWalkTimer); bossWalkTimer = null; }
       bossWalkLeaseAt = 0;
@@ -1503,7 +1565,7 @@ function pageBridgeSource() {
       bossWalkTimer = null;
       if (!bossWalkLeaseAt || Date.now() - bossWalkLeaseAt > 3000) { releaseBossWalk(); return; }
       const loc = readLocation(false);
-      if (!bossWalkInRoom(loc) || readCharacterLifeState().lifeState === 'dead' || (Number.isFinite(loc.y) && loc.y >= bossWalkMinY)) { releaseBossWalk(); return; }
+      if (!bossWalkInRoom(loc) || readCharacterLifeState().lifeState === 'dead' || (Number.isFinite(loc.y) && loc.y <= bossWalkMaxY)) { releaseBossWalk(); return; }
       if (!bossWalkHeld) { dispatchFarmWalkKey('keydown', 'W'); bossWalkHeld = true; bossWalkPressedAt = Date.now(); }
       else if (Date.now() - bossWalkPressedAt >= 1500) {
         // Press again now and then in case the game dropped the held key (Auto, focus change).
@@ -1511,18 +1573,64 @@ function pageBridgeSource() {
       }
       bossWalkTimer = setTimeout(bossWalkTick, 100);
     };
-    const worldBossHoldW = (minYValue, release) => {
+    // Boss room on a background tab (user 2026-12-22): Save Mode stays off so the room loop can act, but the
+    // game draws far fewer frames (Phaser loop fps limit) so many open accounts do not lag the machine.
+    let lowRenderSaved = null;
+    const worldBossLowRender = (enabled, fpsValue) => {
+      const game = window[Symbol.for('lumivara.controller.visualLabGame')]?.();
+      const loop = game?.loop;
+      if (!loop) return { success: false, reason: 'game-loop-unavailable' };
+      if (enabled === true) {
+        if (!('fpsLimit' in loop) && !('_limitRate' in loop)) return { success: false, reason: 'fps-limit-unsupported' };
+        const fps = Math.max(5, Math.min(30, Number(fpsValue) || 15));
+        if (!lowRenderSaved) lowRenderSaved = { fpsLimit: loop.fpsLimit, hasFpsLimit: loop.hasFpsLimit, limitRate: loop._limitRate };
+        loop.fpsLimit = fps; loop.hasFpsLimit = true; loop._limitRate = 1000 / fps;
+        return { success: true, enabled: true, fps, reason: 'boss-low-render-on' };
+      }
+      if (lowRenderSaved) {
+        loop.fpsLimit = lowRenderSaved.fpsLimit; loop.hasFpsLimit = lowRenderSaved.hasFpsLimit; loop._limitRate = lowRenderSaved.limitRate;
+        lowRenderSaved = null;
+      }
+      return { success: true, enabled: false, reason: 'boss-low-render-off' };
+    };
+    // Background tab with Save Mode off (user 2026-12-22): the game keeps running (scene updates, network, walking) but its
+    // scenes are not drawn, so several unlocked accounts do not lag the machine. Hiding the canvas alone does not stop drawing.
+    let drawingPauseTimer = null;
+    const skipSceneRender = function skipSceneRender() {
+      try {
+        for (const { sys } of this.scenes) {
+          // Same scenes as Phaser's own render (LOADING..PAUSED). Cameras still follow the player: clicks and walking use them.
+          if (!sys?.settings?.visible || sys.settings.status < 3 || sys.settings.status >= 7) continue;
+          for (const camera of sys.cameras?.cameras || []) if (camera.visible && camera.alpha > 0) camera.preRender();
+        }
+      } catch {} finally { this.isProcessing = false; }
+    };
+    const setDrawingPaused = (paused) => {
+      const manager = () => window[Symbol.for('lumivara.controller.visualLabGame')]?.()?.scene;
+      if (paused === true) {
+        // The game object can appear later than this request (login page), so keep checking.
+        const apply = () => { const scenes = manager(); if (typeof scenes?.render === 'function' && scenes.render !== skipSceneRender) scenes.render = skipSceneRender; };
+        apply();
+        if (drawingPauseTimer === null) drawingPauseTimer = setInterval(apply, 1000);
+        return { success: true, paused: true, reason: 'background-drawing-paused' };
+      }
+      clearInterval(drawingPauseTimer); drawingPauseTimer = null;
+      const scenes = manager();
+      if (scenes?.render === skipSceneRender) delete scenes.render; // back to the game's own method
+      return { success: true, paused: false, reason: 'drawing-resumed' };
+    };
+    const worldBossHoldW = (maxYValue, release) => {
       if (release === true) { releaseBossWalk(); return { success: true, ready: false, holding: false, reason: 'boss-walk-released' }; }
-      const minY = Number.isFinite(Number(minYValue)) && Number(minYValue) > 0 ? Number(minYValue) : 35;
-      bossWalkMinY = minY;
+      const maxY = Number.isFinite(Number(maxYValue)) && Number(maxYValue) > 0 ? Number(maxYValue) : 37;
+      bossWalkMaxY = maxY;
       const loc = readLocation(false);
       if (!Number.isFinite(loc.y)) { releaseBossWalk(); return { success: false, ready: false, holding: false, reason: loc.error || 'coordinates-unavailable' }; }
-      if (loc.y >= minY) { releaseBossWalk(); return { success: true, ready: true, holding: false, x: loc.x, y: loc.y, minY, reason: 'boss-centre-reached' }; }
-      if (!bossWalkInRoom(loc)) { releaseBossWalk(); return { success: false, ready: false, holding: false, x: loc.x, y: loc.y, minY, reason: 'not-in-boss-room' }; }
-      if (readCharacterLifeState().lifeState === 'dead') { releaseBossWalk(); return { success: false, ready: false, holding: false, x: loc.x, y: loc.y, minY, reason: 'world-boss-walk-not-alive' }; }
+      if (loc.y <= maxY) { releaseBossWalk(); return { success: true, ready: true, holding: false, x: loc.x, y: loc.y, maxY, reason: 'boss-centre-reached' }; }
+      if (!bossWalkInRoom(loc)) { releaseBossWalk(); return { success: false, ready: false, holding: false, x: loc.x, y: loc.y, maxY, reason: 'not-in-boss-room' }; }
+      if (readCharacterLifeState().lifeState === 'dead') { releaseBossWalk(); return { success: false, ready: false, holding: false, x: loc.x, y: loc.y, maxY, reason: 'world-boss-walk-not-alive' }; }
       bossWalkLeaseAt = Date.now();
       if (bossWalkTimer === null) bossWalkTick();
-      return { success: true, ready: false, holding: bossWalkHeld, x: loc.x, y: loc.y, minY, reason: 'holding-w' };
+      return { success: true, ready: false, holding: bossWalkHeld, x: loc.x, y: loc.y, maxY, reason: 'holding-w' };
     };
     // Who the character has selected (#target-frame). Used to check that Auto is hitting the boss and not a mob.
     const readTargetFrame = () => {
@@ -1886,6 +1994,8 @@ function pageBridgeSource() {
             : { success: true, requestId: request.requestId, action: 'readFarmPoint', phase: 'read-location', reason: 'location-read', timestamp: new Date().toISOString(), point };
         }
         if (request.action === 'resetFarmMeter') return resetFarmMeter().then((result) => ({ ...result, requestId: request.requestId, action: request.action, phase: 'farm-meter-reset', timestamp: new Date().toISOString() }));
+        if (request.action === 'passiveState') return { success: true, requestId: request.requestId, action: request.action, state: readPassives(), timestamp: new Date().toISOString() };
+        if (request.action === 'passiveApply') return applyPassives(request.skills, request.classId).then((result) => ({ ...result, requestId: request.requestId, action: request.action, timestamp: new Date().toISOString() }));
         if (request.action === 'buffState') return { success: true, requestId: request.requestId, action: request.action, phase: 'read-state', state: buffState(), timestamp: new Date().toISOString() };
         if (request.action === 'pkState') return { success: true, requestId: request.requestId, action: request.action, phase: 'pk-read-state', state: pkState(), timestamp: new Date().toISOString() };
         if (request.action === 'pkSelectClass') {
@@ -1910,7 +2020,9 @@ function pageBridgeSource() {
         if (request.action === 'worldBossRevive') return worldBossRevive(request.attempt).then((result) => ({ ...result, requestId: request.requestId, action: request.action, phase: 'world-boss-revive', timestamp: new Date().toISOString() }));
         if (request.action === 'worldBossWalkCenter') return worldBossWalkCenter(request.ms).then((result) => ({ ...result, requestId: request.requestId, action: request.action, phase: 'world-boss-walk-center', timestamp: new Date().toISOString() }));
         if (request.action === 'worldBossPosition') { const loc = readLocation(false); return { success: Number.isFinite(loc?.y), x: loc?.x, y: loc?.y, requestId: request.requestId, action: request.action, phase: 'world-boss-position', timestamp: new Date().toISOString() }; }
-        if (request.action === 'worldBossHoldW') return { ...worldBossHoldW(request.minY, request.release), requestId: request.requestId, action: request.action, phase: 'world-boss-hold-w', timestamp: new Date().toISOString() };
+        if (request.action === 'worldBossLowRender') return { ...worldBossLowRender(request.enabled, request.fps), requestId: request.requestId, action: request.action, phase: 'world-boss-low-render', timestamp: new Date().toISOString() };
+        if (request.action === 'setDrawingPaused') return { ...setDrawingPaused(request.paused), requestId: request.requestId, action: request.action, phase: 'drawing', timestamp: new Date().toISOString() };
+        if (request.action === 'worldBossHoldW') return { ...worldBossHoldW(request.maxY, request.release), requestId: request.requestId, action: request.action, phase: 'world-boss-hold-w', timestamp: new Date().toISOString() };
         if (request.action === 'worldBossAutoOff') return { ...worldBossAutoOff(), requestId: request.requestId, action: request.action, phase: 'world-boss-auto-off', timestamp: new Date().toISOString() };
         if (request.action === 'worldBossExit') return worldBossExit().then((result) => ({ ...result, requestId: request.requestId, action: request.action, phase: 'world-boss-exit', timestamp: new Date().toISOString() }));
         if (request.action === 'worldBossSetRange') return setFarmRange(request.rangeEnabled, request.rangeRadius, true).then((result) => ({ ...result, requestId: request.requestId, action: request.action, phase: 'world-boss-range', timestamp: new Date().toISOString() }));

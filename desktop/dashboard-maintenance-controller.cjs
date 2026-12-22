@@ -5,12 +5,16 @@ function createDashboardMaintenanceController({
   onStatus = () => {},
   now = Date.now,
   retryMs = 60_000,
+  loginRetryMs = 5_000,
   intervalMs = 1_000,
   refreshMs = 2 * 60 * 60 * 1_000,
 }) {
   const dueAt = new Map();
   const statuses = new Map();
   const requested = new Map();
+  // Accounts that just entered the game and have no storage reading yet: retried every loginRetryMs until one succeeds,
+  // then back to the normal refreshMs schedule.
+  const loginPending = new Set();
   let timer = null;
   let stopped = true;
   let running = null;
@@ -30,10 +34,21 @@ function createDashboardMaintenanceController({
     for (const id of statuses.keys()) if (!ids.has(id)) statuses.delete(id);
     if (running && !ids.has(running.accountId)) running.controller.abort();
     for (const id of requested.keys()) if (!ids.has(id)) requested.delete(id);
+    for (const id of loginPending) if (!ids.has(id)) loginPending.delete(id);
     for (const account of accounts) {
       if (!dueAt.has(account.id)) dueAt.set(account.id, now());
       if (!statuses.has(account.id)) publish(account.id, 'queued', { nextAttemptAt: new Date(dueAt.get(account.id)).toISOString() });
     }
+  };
+
+  // Schedules the next try after a deferred or failed task.
+  const defer = (accountId, reason, details, status = 'deferred') => {
+    const loginCheck = loginPending.has(accountId) && reason === 'storage-refresh';
+    const next = now() + (loginCheck ? loginRetryMs : retryMs);
+    // A Save Mode task that has to wait must not push the login storage read back.
+    if (reason === 'storage-refresh' || !loginPending.has(accountId)) dueAt.set(accountId, next);
+    if (reason === 'mode-sync') requested.set(accountId, { reason, notBefore: next });
+    publish(accountId, status, { ...details, loginCheck, nextAttemptAt: new Date(next).toISOString() });
   };
 
   const pump = async () => {
@@ -43,48 +58,52 @@ function createDashboardMaintenanceController({
     reconcile();
     const accounts = getAccounts();
     const candidates = [
-      ...accounts.filter((account) => requested.has(account.id) && requested.get(account.id).notBefore <= now()),
-      ...accounts.filter((account) => !requested.has(account.id) && (dueAt.get(account.id) ?? Infinity) <= now()),
+      ...accounts.filter((account) => requested.has(account.id) && requested.get(account.id).notBefore <= now())
+        .map((account) => ({ account, reason: requested.get(account.id).reason })),
+      // Longest waiting first, so one account that keeps failing cannot hold back the others.
+      ...accounts.filter((account) => loginPending.has(account.id) && (dueAt.get(account.id) ?? Infinity) <= now())
+        .sort((a, b) => dueAt.get(a.id) - dueAt.get(b.id)).map((account) => ({ account, reason: 'storage-refresh' })),
+      ...accounts.filter((account) => !requested.has(account.id) && !loginPending.has(account.id) && (dueAt.get(account.id) ?? Infinity) <= now())
+        .map((account) => ({ account, reason: 'storage-refresh' })),
     ];
-    for (const account of candidates) {
-      const reason = requested.get(account.id)?.reason || 'storage-refresh';
+    for (const { account, reason } of candidates) {
       let eligibility;
-      try { eligibility = await isEligible(account, reason); } catch (error) { eligibility = { eligible: false, reason: error.message || 'preflight-failed' }; }
+      try { eligibility = await isEligible(account, reason, { login: loginPending.has(account.id) }); } catch (error) { eligibility = { eligible: false, reason: error.message || 'preflight-failed' }; }
       if (stopped) return;
       if (!eligibility?.eligible) {
-        const next = now() + retryMs;
-        dueAt.set(account.id, next);
-        if (reason === 'mode-sync') requested.set(account.id, { reason, notBefore: next });
-        publish(account.id, eligibility?.reason === 'automation-active' ? 'deferred-automation' : 'deferred', {
-          reason: eligibility?.reason || 'not-ready', nextAttemptAt: new Date(next).toISOString(),
-        });
+        defer(account.id, reason, { reason: eligibility?.reason || 'not-ready' },
+          eligibility?.reason === 'automation-active' ? 'deferred-automation' : 'deferred');
         continue;
       }
       const controller = new AbortController();
       const ticket = { accountId: account.id, controller, generation, reason };
-      requested.delete(account.id);
+      if (requested.get(account.id)?.reason === reason) requested.delete(account.id);
       running = ticket;
       publish(account.id, 'running', { task: reason });
       try {
-        const result = await runAccount(account, { signal: controller.signal, generation: ticket.generation, reason });
+        const result = await runAccount(account, { signal: controller.signal, generation: ticket.generation, reason, login: loginPending.has(account.id) });
         if (stopped || running !== ticket || controller.signal.aborted) return;
         const completedAt = now();
         if (result?.success) {
-          if (reason === 'storage-refresh') dueAt.set(account.id, completedAt + refreshMs);
+          if (reason === 'storage-refresh') {
+            loginPending.delete(account.id);
+            dueAt.set(account.id, completedAt + refreshMs);
+            // The count was read but the page was not put back as wanted: retry only Save Mode, not the storage window.
+            if (result.cleanupError && !requested.has(account.id)) requested.set(account.id, { reason: 'mode-sync', notBefore: completedAt + loginRetryMs });
+          }
           const next = dueAt.get(account.id) ?? completedAt + refreshMs;
           publish(account.id, 'complete', { task: reason, completedAt: new Date(completedAt).toISOString(), nextAttemptAt: new Date(next).toISOString(), storage: result.storage ?? null, saveMode: result.saveMode });
+        } else if (result?.reason === 'storage-count-unavailable') {
+          // Storage did open, and opening it can cost silver: wait for the normal schedule instead of opening it again and again.
+          loginPending.delete(account.id);
+          dueAt.set(account.id, completedAt + refreshMs);
+          publish(account.id, 'deferred', { reason: result.reason, nextAttemptAt: new Date(completedAt + refreshMs).toISOString() });
         } else {
-          const next = completedAt + retryMs;
-          dueAt.set(account.id, next);
-          if (reason === 'mode-sync') requested.set(account.id, { reason, notBefore: next });
-          publish(account.id, 'deferred', { reason: result?.reason || 'operation-failed', nextAttemptAt: new Date(next).toISOString() });
+          defer(account.id, reason, { reason: result?.reason || 'operation-failed' });
         }
       } catch (error) {
         if (!stopped && running === ticket && !controller.signal.aborted) {
-          const next = now() + retryMs;
-          dueAt.set(account.id, next);
-          if (reason === 'mode-sync') requested.set(account.id, { reason, notBefore: next });
-          publish(account.id, 'deferred', { reason: error.message || 'operation-failed', nextAttemptAt: new Date(next).toISOString() });
+          defer(account.id, reason, { reason: error.message || 'operation-failed' });
         }
       } finally {
         if (running === ticket) running = null;
@@ -122,12 +141,21 @@ function createDashboardMaintenanceController({
     return true;
   }
 
-  // Pull the next storage refresh forward (e.g. right after entering the game) without replacing a pending mode-sync.
-  function refreshNow(accountId) {
+  // Right after entering the game: read storage now and keep retrying every loginRetryMs until a reading comes back.
+  // Does not replace a pending mode-sync.
+  function refreshAtLogin(accountId) {
     if (!getAccounts().some((account) => account.id === accountId)) return false;
+    loginPending.add(accountId);
     dueAt.set(accountId, now());
     if (!stopped) void pump();
     return true;
+  }
+
+  // The count is already known (the player opened storage, or a read finished after it was cancelled): no need to open it again.
+  function markStorageRead(accountId) {
+    if (!loginPending.delete(accountId)) return;
+    dueAt.set(accountId, now() + refreshMs);
+    publish(accountId, 'complete', { task: 'storage-refresh', completedAt: new Date(now()).toISOString(), nextAttemptAt: new Date(dueAt.get(accountId)).toISOString() });
   }
 
   function request(accountId, reason = 'mode-sync') {
@@ -144,15 +172,18 @@ function createDashboardMaintenanceController({
     reconcile,
     invalidate,
     request,
-    refreshNow,
+    refreshAtLogin,
+    markStorageRead,
+    isLoginPending: (accountId) => loginPending.has(accountId),
     tick: () => pump(),
     snapshot: () => [...statuses.values()],
     isRunning: (accountId) => running?.accountId === accountId,
   };
 }
 
-function dashboardMaintenanceScript(reason, desiredSave, opToken) {
-  return `(${async function runMaintenance(task, wanted, token) {
+// alreadyOpened: the app opened storage itself (V key) just before this script, so the script closes it.
+function dashboardMaintenanceScript(reason, desiredSave, opToken, alreadyOpened = false) {
+  return `(${async function runMaintenance(task, wanted, token, alreadyOpen) {
     const visible = (element) => {
       if (!element || element.hidden || element.hasAttribute('hidden') || element.getAttribute('aria-hidden') === 'true') return false;
       const style = getComputedStyle(element);
@@ -165,7 +196,8 @@ function dashboardMaintenanceScript(reason, desiredSave, opToken) {
     const canceled = () => window.__lumivaraMaintenanceToken !== token;
     if (typeof wanted === 'boolean') window.__lumivaraMaintenanceDesiredSave = wanted;
     window.__lumivaraMaintenanceToken = token;
-    let openedStorage = false;
+    let openedStorage = alreadyOpen;
+    let openedMenu = null;
     let data = null;
     let wasSaved = false;
     let cleanupError = '';
@@ -231,6 +263,7 @@ function dashboardMaintenanceScript(reason, desiredSave, opToken) {
         const premium = document.getElementById('menu-premium-button');
         if (premium && premium.getAttribute('aria-expanded') !== 'true') {
           premium.click();
+          openedMenu = premium;
           await pause(250);
         }
         if (canceled()) return { success: false, reason: 'cancelled' };
@@ -243,8 +276,11 @@ function dashboardMaintenanceScript(reason, desiredSave, opToken) {
         if (canceled()) return { success: false, reason: 'cancelled' };
         if (!isStorageOpen()) throw new Error('storage-window-not-confirmed');
       }
-      const text = document.getElementById('storage-count')?.textContent?.trim() || '';
-      const match = text.match(/([\d,]+)\s*\/\s*([\d,]+)/);
+      const readCount = () => (document.getElementById('storage-count')?.textContent?.trim() || '').match(/([\d,]+)\s*\/\s*([\d,]+)/);
+      let match = readCount();
+      // Just after login the window can open before its count is filled in.
+      const countDeadline = Date.now() + 6000;
+      while (!match && Date.now() < countDeadline && !canceled()) { await pause(100); match = readCount(); }
       if (!match) throw new Error('storage-count-unavailable');
       data = { storage: Number(match[1].replace(/,/g, '')), storageMax: Number(match[2].replace(/,/g, '')),
         characterName: document.getElementById('mm-player-name')?.textContent?.trim() || '' };
@@ -260,12 +296,15 @@ function dashboardMaintenanceScript(reason, desiredSave, opToken) {
         while (Date.now() < deadline && isStorageOpen()) await pause(100);
         if (isStorageOpen()) cleanupError = 'storage-close-not-confirmed';
       }
+      // Close the menu this read opened, so a visible account's screen is left as it was.
+      if (openedMenu && openedMenu.getAttribute('aria-expanded') === 'true') openedMenu.click();
       const desired = typeof window.__lumivaraMaintenanceDesiredSave === 'boolean'
         ? window.__lumivaraMaintenanceDesiredSave : (wanted ?? wasSaved ?? false);
       if (saver() !== desired && !await ensureSaver(desired, true)) cleanupError = 'save-mode-restore-not-confirmed';
+      if (cleanupError && data) return { success: true, ...data, cleanupError };
       if (cleanupError) throw new Error(cleanupError);
     }
-  }.toString()})(${JSON.stringify(reason)}, ${JSON.stringify(desiredSave)}, ${JSON.stringify(opToken)})`;
+  }.toString()})(${JSON.stringify(reason)}, ${JSON.stringify(desiredSave)}, ${JSON.stringify(opToken)}, ${JSON.stringify(alreadyOpened === true)})`;
 }
 
 module.exports = { createDashboardMaintenanceController, dashboardMaintenanceScript };

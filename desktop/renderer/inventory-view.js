@@ -4,14 +4,13 @@ import cardIds from './card-ids.json';
 import weaponJobs from './weapon-jobs.json';
 const ROMAN = { I: 1, II: 2, III: 3, IV: 4, V: 5, VI: 6 };
 const MAIN_STATS = ['str', 'agi', 'vit', 'int', 'dex', 'luk'];
-const SLOT_LABEL = { sword: 'อาวุธ', shield: 'มือซ้าย/ธนู', ammo: 'กระสุน', head: 'หัวบน', face: 'หัวกลาง', mouth: 'หัวล่าง', armor: 'ลำตัว', garment: 'ผ้าคลุม', shoes: 'รองเท้า', accessory1: 'เครื่องประดับ', accessory2: 'เครื่องประดับ' };
-const SOURCE_LABEL = { storage: 'คลัง', bag: 'กระเป๋า', preset: 'Preset', worn: 'สวมอยู่' };
+export const SLOT_LABEL = { sword: 'อาวุธ', shield: 'มือซ้าย/ธนู', ammo: 'กระสุน', head: 'หัวบน', face: 'หัวกลาง', mouth: 'หัวล่าง', armor: 'ลำตัว', garment: 'ผ้าคลุม', shoes: 'รองเท้า', accessory1: 'เครื่องประดับ', accessory2: 'เครื่องประดับ' };
+export const SOURCE_LABEL = { storage: 'คลัง', bag: 'กระเป๋า', preset: 'Preset', worn: 'สวมอยู่' };
 const PRESET_KEY = 'lumivara-inventory-filter-presets';
-const READ_GEAR_REASON = { 'no-gear-found': 'เปิดกระเป๋าได้แต่ไม่พบอุปกรณ์สักชิ้น (หน้าเกมอาจเปลี่ยน) ข้อมูลเดิมยังอยู่' };
 const iconCache = new Map();
 const GRADE_NAME = ['Common', 'Rare', 'Epic', 'Mythic', 'Perfect'];
 const SET_INFO = {};
-const SET_GROUPS = [
+export const SET_GROUPS = [
   ['common', 'พบบ่อย', [['might', 'Warlord'], ['arcana', 'Archmage'], ['phantom', 'Phantom Dancer'], ['hawkeye', 'Hawkeye'], ['sage', 'Mystic Sage']]],
   ['rare', 'หายาก', [['fortune', 'Lucky Star'], ['bastion', 'Iron Bastion'], ['bloodlord', 'Blood Lord']]],
   ['legend', 'หายากที่สุด', [['executioner', 'Executioner'], ['breaker', 'Armor Breaker'], ['spellbreaker', 'Spell Breaker']]],
@@ -21,10 +20,12 @@ const JOB_LIST = ['Novice', 'Swordsman', 'Mage', 'Archer', 'Cleric', 'Merchant',
 const COMBAT_STATS = ['atk', 'matk', 'def', 'mdef', 'hit', 'flee', 'crit', 'mcrit', 'aspd', 'hp', 'sp', 'maxhp', 'maxsp', 'hpregen', 'spregen', 'movespeed'];
 const GROUPS = [['main', 'สเตตัสหลัก'], ['combat', 'สเตตัสต่อสู้'], ['special', 'พิเศษ / %']];
 const groupOf = (key) => MAIN_STATS.includes(key) ? 'main' : COMBAT_STATS.includes(key) ? 'combat' : 'special';
-const CANON = { atkPct: 'atk%', matkPct: 'matk%', pierce: 'เจาะกาย%', mpierce: 'เจาะเวท%', critDmg: 'ดาเมจคริ%', moveSpeed: 'ความเร็ววิ่ง%', resStun: 'กันสตัน%', resFreeze: 'กันแข็ง%', resBleed: 'กันเลือดไหล%', stunHit: 'โอกาสสตัน%', bleedHit: 'โอกาสเลือดไหล%', freezeHit: 'โอกาสแช่แข็ง%', crushHit: 'โอกาสทุบ%', lifesteal: 'ดูดเลือด%', spRegen: 'spregen', hpRegen: 'hpregen' };
+const CANON = { atkPct: 'atk%', matkPct: 'matk%', pierce: 'เจาะกาย%', mpierce: 'เจาะเวท%', critDmg: 'ดาเมจคริ%', moveSpeed: 'ความเร็ววิ่ง%', resStun: 'กันสตัน%', resFreeze: 'กันแข็ง%', resBleed: 'กันเลือดไหล%', stunHit: 'โอกาสสตัน%', bleedHit: 'โอกาสเลือดไหล%', freezeHit: 'โอกาสแช่แข็ง%', crushHit: 'โอกาสทุบ%', lifesteal: 'ดูดเลือด%', spRegen: 'spregen', hpRegen: 'hpregen',
+  // Names the game's own tooltips use for the same stats.
+  'ลดเวลาสตัน%': 'กันสตัน%', 'ลดเวลาแช่แข็ง%': 'กันแข็ง%', 'ลดเวลาเลือดไหล%': 'กันเลือดไหล%', 'คริดาเมจ%': 'ดาเมจคริ%' };
 const canonKey = (key) => CANON[key] || String(key).toLowerCase();
 const LABEL = { spregen: 'ฟื้น SP', hpregen: 'ฟื้น HP', maxhp: 'Max HP', maxsp: 'Max SP', 'ดาเมจคริ%': 'ดาเมจคริ' };
-const statLabel = (key, withPct = true) => {
+export const statLabel = (key, withPct = true) => {
   const pct = key.endsWith('%'); const base = pct ? key.slice(0, -1) : key;
   const name = LABEL[key] || LABEL[base] || (/^[a-z]+$/.test(base) ? base.toUpperCase() : base);
   return pct && withPct ? `${name} %` : name;
@@ -83,6 +84,27 @@ function colorFor(name) {
 
 const blankFilter = () => ({ refineMin: 0, refineMax: 10, traits: [], tiers: [], jobs: [], sets: [], slots: [], sources: [], text: '', stats: {}, needs: { main: 1, combat: 1, special: 1 } });
 
+// Pictures by the end of the item name, as the game's own bag shows them. The slot does not tell: Obsidian and Platinum rings
+// share accessory1, Coat and Armor share armor. Weapons not listed use their last word, costumes their whole name.
+const NAME_ICON = { 'obsidian ring': 'obsidian_ring', 'platinum ring': 'accessory1', 'emerald ring': 'emerald_ring', 'diamond ring': 'accessory2', 'dagger pair': 'dagger_pair', 'sky skiff': 'sunsail_skiff',
+  armor: 'armor', coat: 'coat', cloak: 'garment', muffler: 'muffler', hat: 'head', cap: 'cap', helm: 'helm', glasses: 'face', scarf: 'mouth', boots: 'shoes', quiver: 'ammo' };
+export function iconIdsOf(name, slot) {
+  const words = String(name).replace(/^\+\d+ /, '').replace(/^(?:I|II|III|IV|V|VI) /, '').replace(/\s*\[.*\]$/, '').toLowerCase().split(' ');
+  const last = words.at(-1);
+  return [...new Set([NAME_ICON[words.slice(-2).join(' ')] || NAME_ICON[last] || (['sword', 'shield'].includes(slot) ? last : words.join('_').replace(/[^a-z0-9_]/g, '')), slot])].filter(Boolean);
+}
+
+// When the oldest part of a character's data was read, if the last sync could not renew it; otherwise 0.
+const OLD_SYNC_MS = 30 * 60_000;
+function oldSince(snapshot, newestSync) {
+  const times = [];
+  if (snapshot.syncedAt < newestSync - OLD_SYNC_MS) times.push(snapshot.syncedAt);
+  if (snapshot.equipment?.items?.length && snapshot.equipment.readAt < snapshot.syncedAt) times.push(snapshot.equipment.readAt);
+  if (snapshot.bagGear?.length && snapshot.bagReadAt < snapshot.syncedAt) times.push(snapshot.bagReadAt);
+  return times.length ? Math.min(...times) : 0;
+}
+const oldText = (time) => `ข้อมูลเก่า ${new Date(time).toLocaleString('th-TH', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}`;
+
 function fromMcp(gear, character) {
   const match = /^(?:\+(\d+) )?(?:(I|II|III|IV|V|VI) )?(.*)$/.exec(gear.name);
   const base = match[3].replace(/\s*\[.*\]$/, '');
@@ -101,37 +123,81 @@ function fromMcp(gear, character) {
     twoHand: gear.slot === 'sword' && TWO_HAND.some((name) => base === name || base.endsWith(` ${name}`)),
     gain, topKeys: new Set((gear.top || []).map(canonKey)), hasTop: Array.isArray(gear.top) && gear.top.length > 0 || gear.grade >= 0,
     roll: gear.max ? `${style} ${gear.score}/${gear.max}` : '',
-    icons: weapon ? [base.split(' ').pop().toLowerCase(), gear.slot] : [gear.slot],
+    icons: iconIdsOf(base, gear.slot),
   };
 }
 
+const canonStats = (stats) => { const out = {}; for (const [key, value] of Object.entries(stats || {})) out[canonKey(key)] = (out[canonKey(key)] || 0) + value; return out; };
+// A piece read inside the game (equipment window or bag). The equipment window gives the set's name only, not its id.
 function fromWorn(gear, character) {
+  const setId = gear.set || Object.keys(SET_INFO).find((id) => SET_INFO[id].name === gear.setName) || '';
   return {
     key: `${character}:dom:${gear.serial || gear.name}`, character, name: gear.name, base: gear.name.replace(/^\+\d+ /, '').replace(/^(?:I|II|III|IV|V|VI) /, '').replace(/\s*\[.*\]$/, ''),
-    refine: gear.refine, tier: gear.tier, grade: gear.grade, gradeName: gear.gradeName, set: gear.set, setName: gear.setName, setRarity: gear.setRarity,
-    jobs: gear.jobs, slot: gear.slot, cards: gear.cards, stats: gear.stats, source: gear.source, icons: [gear.icon, gear.slot].filter(Boolean), level: gear.level, gain: gear.refineGain || {}, topKeys: new Set(), hasTop: false, twoHand: gear.part === 'twohand',
+    refine: gear.refine, tier: gear.tier, grade: gear.grade, gradeName: gear.gradeName, set: setId, setName: gear.setName, setRarity: gear.setRarity || SET_INFO[setId]?.rarity || '',
+    jobs: gear.jobs, slot: gear.slot, cards: gear.cards, stats: canonStats(gear.stats), source: gear.source, icons: [gear.icon, gear.slot].filter(Boolean), level: gear.level, gain: canonStats(gear.refineGain), topKeys: new Set(), hasTop: false, twoHand: gear.part === 'twohand', at: gear.at || '', notes: gear.notes || [], gameId: String(gear.serial || ''), gameName: gear.name,
     style: gear.rollStat ? gear.rollStat.toUpperCase() : '', roll: gear.rollMax ? `${gear.rollStat.toUpperCase()} ${gear.rollValue}/${gear.rollMax}` : '',
   };
 }
 
+const MATCH_STATS = [...MAIN_STATS, 'flee', 'hit', 'def', 'mdef', 'atk', 'matk'];
+// The same piece in Explorer and in the game. Their ids never match (Explorer "5F58-FB12-6818", game a UUID) and Explorer
+// leaves the prefix out of the name ("Catalyst" is "Runic Catalyst" in the game), so the rolled stats decide.
+function samePiece(item, dom) {
+  const slot = (value) => String(value || '').replace(/\d$/, '');
+  const base = item.base.toLowerCase(); const full = dom.base.toLowerCase();
+  return slot(item.slot) === slot(dom.slot) && (item.tier || 0) === (dom.tier || 0) && item.refine === dom.refine
+    && (full === base || full.endsWith(` ${base}`)) && MATCH_STATS.every((key) => (item.stats[key] || 0) === (dom.stats[key] || 0));
+}
+
+const sameStats = (a, b) => [...new Set([...Object.keys(a.stats), ...Object.keys(b.stats)])].every((key) => (a.stats[key] || 0) === (b.stats[key] || 0));
+
+// Saved items stay on disk when an account is switched to Offline; the pages only show characters that are online now.
+export function onlineSnapshots(list, profiles) {
+  const online = new Set(profiles.filter((profile) => profile.characterName && !profile.gameOff).map((profile) => profile.characterName.toLowerCase()));
+  return list.filter((entry) => online.has(String(entry.characterName ?? entry.character).toLowerCase()));
+}
+
+// Every item gets `source` ('storage' | 'bag' | 'preset' | 'worn') and the flags `worn` and `preset`. A piece appears once,
+// under its most specific place. Snapshot fields: gear = Explorer, equipment = worn now, bagGear = the game's bag
+// (Preset marks), worn = a plain list of in-game pieces for callers that only want those.
 export function buildItems(snapshots) {
   const items = [];
   for (const snapshot of snapshots) {
     const explorer = (snapshot.gear || []).map((gear) => fromMcp(gear, snapshot.characterName));
     items.push(...explorer);
-    // The Explorer's bag list also holds pieces that are worn or in a preset; the in-game read knows which. Show each piece once,
-    // under its real place: match by serial first, then by base name + refine + tier.
-    const sameBase = (a, b) => a.base.toLowerCase() === b.base.toLowerCase() && a.refine === b.refine && (a.tier || 0) === (b.tier || 0);
-    const used = new Set();
-    for (const gear of snapshot.worn || []) {
+    const newer = (readAt) => !(snapshot.syncedAt > (readAt || 0));
+    const bagListed = explorer.some((item) => item.source !== 'storage');
+    const equipped = snapshot.equipment?.items || [];
+    const wornIsNew = newer(snapshot.equipment?.readAt);
+    // The equipment window decides what is worn. Explorer's own flags count only when they are newer than the last read.
+    const useWorn = equipped.length > 0 && (wornIsNew || !explorer.some((item) => item.source === 'worn'));
+    if (useWorn) for (const item of explorer) if (item.source === 'worn') item.source = 'bag';
+    const bagGear = [...(snapshot.bagGear || [])].sort((a, b) => (b.source === 'preset') - (a.source === 'preset'));
+    const reads = [
+      ...(useWorn ? equipped.map((gear) => [gear, wornIsNew]) : []),
+      ...bagGear.map((gear) => [gear, newer(snapshot.bagReadAt)]),
+      ...(snapshot.worn || []).map((gear) => [gear, true]),
+    ];
+    const used = new Set(); const seen = new Set(); const listed = explorer.filter((item) => item.source === 'bag');
+    for (const [gear, isNew] of reads) {
+      if (gear.serial && seen.has(gear.serial)) continue;
+      if (gear.serial) seen.add(gear.serial);
       const dom = fromWorn(gear, snapshot.characterName);
-      const free = (item) => (item.source === 'bag' || item.source === 'worn') && !used.has(item);
-      const match = (gear.serial && explorer.find((item) => free(item) && item.key.endsWith(`:mcp:${gear.serial}`))) || explorer.find((item) => free(item) && sameBase(item, dom));
-      if (!match) { items.push(dom); continue; }
-      used.add(match); match.source = dom.source;
-      if (!match.level) match.level = dom.level;
+      const find = (test) => explorer.find((item) => !used.has(item) && test(item) && samePiece(item, dom));
+      // A piece still listed in storage has been taken out since that sync, if the in-game read is the newer one.
+      const match = find((item) => item.source === 'bag') || (isNew && dom.tier > 0 && MATCH_STATS.filter((key) => dom.stats[key]).length >= 3 ? find((item) => item.source === 'storage') : null);
+      if (match) {
+        used.add(match); match.source = dom.source;
+        // The id is only trusted when every single stat agrees, because acting on a piece goes by it.
+        match.gameId = sameStats(match, dom) ? dom.gameId : ''; match.gameName = dom.name;
+        match.level ||= dom.level; match.at = dom.at; match.notes = dom.notes;
+      } else if (isNew || !bagListed) items.push(dom); // an old read of a piece Explorer no longer lists is left out
     }
+    // A full read of the game's bag after the sync: what Explorer still lists there has since been sold, salvaged or stored.
+    if (snapshot.bagComplete && newer(snapshot.bagReadAt)) for (const item of listed) if (item.tier > 0 && !used.has(item)) item.source = 'gone';
   }
+  for (let i = items.length - 1; i >= 0; i -= 1) if (items[i].source === 'gone') items.splice(i, 1);
+  for (const item of items) { item.worn = item.source === 'worn'; item.preset = item.source === 'preset'; }
   // Top rolls: the value in the table for the item's tier (2-handed weapons x2) decides; the Explorer's own top flag is only the
   // fallback for stats the table does not cover. Refine bonuses are subtracted first.
   for (const item of items) {
@@ -182,7 +248,8 @@ export function matchesFilter(item, filter) {
   return true;
 }
 
-async function loadIcons(api, items) {
+export const iconFor = (item) => item.icons.map((id) => iconCache.get(id)).find(Boolean);
+export async function loadIcons(api, items) {
   const wanted = [...new Set(items.flatMap((item) => item.icons))].filter((id) => /^[a-z0-9_]+$/.test(id) && !iconCache.has(id));
   for (let i = 0; i < wanted.length; i += 100) {
     const chunk = wanted.slice(i, i + 100);
@@ -192,6 +259,32 @@ async function loadIcons(api, items) {
 }
 
 const el = (tag, className, text) => { const node = document.createElement(tag); if (className) node.className = className; if (text !== undefined) node.textContent = text; return node; };
+
+// Full details of one item; shared by the inventory drawer and the worn-equipment panel.
+export function buildDetailNodes(item, onClose) {
+  const head = el('header', 'inv-d-head');
+  const icon = iconFor(item);
+  const thumb = el('div', `inv-d-icon tier-${item.tier} grade-${item.grade}`); if (icon) { const img = el('img'); img.src = icon; img.alt = ''; thumb.appendChild(img); }
+  const title = el('div', 'inv-d-title'); title.appendChild(el('strong', '', item.name));
+  title.appendChild(el('small', '', `Equipment · ${SLOT_LABEL[item.slot] || item.slot}${item.tier ? ` · Tier ${Object.keys(ROMAN)[item.tier - 1]}` : ''}`));
+  const close = setIcon(el('button', 'icon-action', ''), 'x'); close.type = 'button'; close.setAttribute('aria-label', 'ปิดรายละเอียด'); close.addEventListener('click', onClose);
+  head.append(thumb, title, close);
+  const owner = el('div', 'inv-d-owner'); owner.style.setProperty('--acct', colorFor(item.character));
+  owner.textContent = `${item.character} · ${SOURCE_LABEL[item.source] || item.source}`;
+  const box = el('section', 'inv-d-box'); box.appendChild(el('h4', '', 'คุณสมบัติ'));
+  for (const [key, value] of Object.entries(item.stats)) {
+    const line = el('div', item.topKeys.has(key) ? 'inv-d-stat top' : 'inv-d-stat', `${statLabel(key, false)} ${value > 0 ? '+' : ''}${value}${key.endsWith('%') ? '%' : ''}`); box.appendChild(line);
+  }
+  for (const card of item.cards) {
+    const { name, lines } = cardLines(card);
+    const block = el('div', 'inv-d-card'); block.appendChild(el('strong', '', name));
+    for (const part of lines) block.appendChild(el('div', 'inv-d-stat', part));
+    box.appendChild(block);
+  }
+  const meta = el('div', 'inv-d-meta');
+  for (const line of [item.setName ? `เซต ${item.setName}` : '', item.gradeName ? `คุณภาพ ${item.gradeName}${item.roll ? ` · ${item.roll}` : ''}` : '', item.jobs ? `ใช้ได้โดย ${item.jobs}${item.level ? ` · Lv.${item.level}+` : ''}` : '', item.refine ? `ตีบวก +${item.refine}` : '', ...(item.notes || [])].filter(Boolean)) meta.appendChild(el('div', '', line));
+  return [head, owner, box, meta];
+}
 
 export function createInventoryView({ api, root, getProfiles, setStatus }) {
   const tabsEl = root.querySelector('#inventory-tabs');
@@ -312,15 +405,23 @@ export function createInventoryView({ api, root, getProfiles, setStatus }) {
       if (id !== 'all') button.style.setProperty('--acct', colorFor(id));
       button.addEventListener('click', () => { activeTab = id; renderAll(); }); return button;
     };
-    tabsEl.replaceChildren(make('all', 'ทั้งหมด', items.length), ...names.map((name) => make(name, name, items.filter((item) => item.character === name).length)));
+    const newestSync = Math.max(0, ...snapshots.map((snapshot) => snapshot.syncedAt || 0));
+    tabsEl.replaceChildren(make('all', 'ทั้งหมด', items.length), ...names.map((name) => {
+      const button = make(name, name, items.filter((item) => item.character === name).length);
+      const old = oldSince(snapshots.find((snapshot) => snapshot.characterName === name), newestSync);
+      if (old) button.append(el('small', 'inv-tab-old', oldText(old)));
+      return button;
+    }));
   }
 
+  const TILE_STEP = 300;
+  let tileObserver = null;
   function renderGrid() {
     const visible = items.filter((item) => (activeTab === 'all' || item.character === activeTab) && matchesFilter(item, filter));
     const picked = Object.entries(filter.stats).filter(([, rule]) => rule.on).map(([key]) => key);
     const score = (item) => picked.reduce((sum, key) => sum + (item.stats[key] || 0), 0);
     visible.sort((a, b) => (picked.length ? score(b) - score(a) : 0) || b.tier - a.tier || b.refine - a.refine || a.name.localeCompare(b.name));
-    gridEl.replaceChildren(...visible.slice(0, 600).map((item) => {
+    const makeTile = (item) => {
       const tile = el('button', `inv-tile tier-${item.tier} grade-${item.grade}`); tile.type = 'button'; tile.style.setProperty('--acct', colorFor(item.character));
       tile.title = `${item.name}\n${item.character} · ${SOURCE_LABEL[item.source] || item.source}\n${Object.entries(item.stats).map(([k, v]) => `${k.toUpperCase()} ${v}`).join(' · ')}${item.cards.length ? `\n${item.cards.join(', ')}` : ''}`;
       const icon = item.icons.map((id) => iconCache.get(id)).find(Boolean);
@@ -331,35 +432,27 @@ export function createInventoryView({ api, root, getProfiles, setStatus }) {
       else if (item.tier) tile.appendChild(el('b', 'inv-badge grade', `Tier ${Object.keys(ROMAN)[item.tier - 1]}`));
       tile.addEventListener('click', () => { if (selectedKey === item.key) closeDetail(); else renderDetail(item); });
       return tile;
-    }));
-    root.querySelector('#inventory-count').textContent = `แสดง ${Math.min(visible.length, 600)} / ${visible.length} ชิ้น${picked.length ? ` · เรียงตาม ${picked.map((key) => statLabel(key)).join(' + ')} มากไปน้อย` : ''}`;
+    };
+    // Thousands of tiles at once are slow, so they are added in steps while scrolling. The end marker asks for the next step.
+    tileObserver?.disconnect();
+    const end = el('i', 'inv-grid-end'); let shown = 0;
+    const addTiles = () => { end.before(...visible.slice(shown, shown + TILE_STEP).map(makeTile)); shown += TILE_STEP; };
+    gridEl.replaceChildren(end); gridEl.scrollTop = 0;
+    addTiles();
+    tileObserver = new IntersectionObserver((entries) => {
+      if (!entries.some((entry) => entry.isIntersecting)) return;
+      addTiles();
+      tileObserver.unobserve(end);
+      if (shown < visible.length) tileObserver.observe(end); // observing again also reports a marker that is still in view
+    }, { root: gridEl, rootMargin: '600px 0px' });
+    if (shown < visible.length) tileObserver.observe(end);
+    root.querySelector('#inventory-count').textContent = `${visible.length.toLocaleString('th-TH')} ชิ้น${picked.length ? ` · เรียงตาม ${picked.map((key) => statLabel(key)).join(' + ')} มากไปน้อย` : ''}`;
   }
 
   function closeDetail() { selectedKey = ''; detailEl.classList.remove('open'); }
   function renderDetail(item) {
     selectedKey = item.key; detailEl.classList.add('open');
-    const head = el('header', 'inv-d-head');
-    const icon = item.icons.map((id) => iconCache.get(id)).find(Boolean);
-    const thumb = el('div', `inv-d-icon tier-${item.tier} grade-${item.grade}`); if (icon) { const img = el('img'); img.src = icon; img.alt = ''; thumb.appendChild(img); }
-    const title = el('div', 'inv-d-title'); title.appendChild(el('strong', '', item.name));
-    title.appendChild(el('small', '', `Equipment · ${SLOT_LABEL[item.slot] || item.slot}${item.tier ? ` · Tier ${Object.keys(ROMAN)[item.tier - 1]}` : ''}`));
-    const close = setIcon(el('button', 'icon-action', ''), 'x'); close.type = 'button'; close.setAttribute('aria-label', 'ปิดรายละเอียด'); close.addEventListener('click', closeDetail);
-    head.append(thumb, title, close);
-    const owner = el('div', 'inv-d-owner'); owner.style.setProperty('--acct', colorFor(item.character));
-    owner.textContent = `${item.character} · ${SOURCE_LABEL[item.source] || item.source}`;
-    const box = el('section', 'inv-d-box'); box.appendChild(el('h4', '', 'คุณสมบัติ'));
-    for (const [key, value] of Object.entries(item.stats)) {
-      const line = el('div', item.topKeys.has(key) ? 'inv-d-stat top' : 'inv-d-stat', `${statLabel(key, false)} ${value > 0 ? '+' : ''}${value}${key.endsWith('%') ? '%' : ''}`); box.appendChild(line);
-    }
-    for (const card of item.cards) {
-      const { name, lines } = cardLines(card);
-      const block = el('div', 'inv-d-card'); block.appendChild(el('strong', '', name));
-      for (const part of lines) block.appendChild(el('div', 'inv-d-stat', part));
-      box.appendChild(block);
-    }
-    const meta = el('div', 'inv-d-meta');
-    for (const line of [item.setName ? `เซต ${item.setName}` : '', item.gradeName ? `คุณภาพ ${item.gradeName}${item.roll ? ` · ${item.roll}` : ''}` : '', item.jobs ? `ใช้ได้โดย ${item.jobs}${item.level ? ` · Lv.${item.level}+` : ''}` : '', item.refine ? `ตีบวก +${item.refine}` : ''].filter(Boolean)) meta.appendChild(el('div', '', line));
-    detailEl.replaceChildren(head, owner, box, meta);
+    detailEl.replaceChildren(...buildDetailNodes(item, closeDetail));
   }
 
   async function renderAll() {
@@ -367,33 +460,73 @@ export function createInventoryView({ api, root, getProfiles, setStatus }) {
   }
 
   async function refresh() {
-    snapshots = await api.listInventory();
+    snapshots = onlineSnapshots(await api.listInventory(), getProfiles());
     items = buildItems(snapshots);
     if (activeTab !== 'all' && !snapshots.some((snapshot) => snapshot.characterName === activeTab)) activeTab = 'all';
     renderAll();
     await loadIcons(api, items);
     renderGrid();
-    const hidden = snapshots.filter((snapshot) => snapshot.gearHidden).map((snapshot) => snapshot.characterName);
-    setStatus(snapshots.length
-      ? `${items.length} ชิ้น จาก ${snapshots.length} ตัวละคร${hidden.length ? ` · ปิด gear inspect (ใช้ปุ่ม "อ่านของที่สวม" เสริม): ${hidden.join(', ')}` : ''}`
-      : 'ยังไม่มีข้อมูล กด "ซิงก์ข้อมูล"');
+    setStatus(snapshots.length ? '' : 'ยังไม่มีข้อมูลของตัวละครที่ออนไลน์ กด "ซิงก์ข้อมูล"');
   }
 
-  async function readGear() {
-    const profiles = getProfiles().filter((profile) => profile.characterName && (activeTab === 'all' || profile.characterName === activeTab));
-    if (!profiles.length) { setStatus('ไม่พบบัญชีที่ออนไลน์ของตัวละครนี้'); return; }
-    // refresh() rewrites the status line, so results are collected and shown after it; otherwise a failed read is never seen.
-    const outcomes = [];
-    for (const profile of profiles) {
-      setStatus(`กำลังอ่านของที่สวมของ ${profile.characterName}…`);
-      const result = await api.readGear(profile.id);
-      if (!result?.success) {
-        const reason = READ_GEAR_REASON[result?.reason] || result?.reason || 'ไม่ทราบสาเหตุ';
-        outcomes.push(`อ่าน ${profile.characterName} ไม่สำเร็จ: ${reason}${result?.toggles ? ` (ปุ่มที่พบ: ${result.toggles.join(', ')})` : ''}`);
-      } else outcomes.push(`อ่าน ${profile.characterName} ได้ ${result.count} ชิ้น`);
-      await refresh();
-    }
-    setStatus(outcomes.join(' · '));
+  const gameWarnings = (game) => (game?.skipped ? [`ข้ามของสวมใส่/Preset (${game.message})`]
+    : [...(game?.message ? [`อ่านของในเกมไม่ได้: ${game.message}`] : []), ...(game?.warnings || [])]);
+
+  // The bar counts finished reads, not time: three per online account, in this order. An account whose game page is closed skips the last two.
+  // After a sync it stays at 100% in place of the status line (the dialog's grid has one row for the two of them); warnings go under it.
+  const SYNC_STEPS = [['explorer', 'คลัง/กระเป๋า'], ['worn', 'สวม'], ['preset', 'Preset']];
+  const progressEl = root.querySelector('#inventory-progress');
+  const showBar = (on) => { progressEl.hidden = !on; root.querySelector('#inventory-status').hidden = on; };
+  const setSyncing = (on) => { syncing = on; root.querySelector('#inventory-sync').disabled = on; };
+  function drawProgress(part, text, warnings = []) {
+    progressEl.querySelector('progress').value = part;
+    progressEl.querySelector('span').textContent = `ซิงก์ ${Math.floor(part * 100)}%${text ? ` · ${text}` : ''}`;
+    const warnEl = progressEl.querySelector('.inv-warn'); warnEl.textContent = warnings.join('\n'); warnEl.hidden = !warnings.length;
+  }
+  function showProgress(accountIndex, accountCount, name, step) {
+    const total = accountCount * SYNC_STEPS.length;
+    const done = accountIndex * SYNC_STEPS.length + step;
+    drawProgress(done / total, done < total ? `กำลังอ่าน ${name} (${SYNC_STEPS[step][1]})` : 'กำลังแสดงผล');
+  }
+
+  // One account at a time, online accounts only.
+  let syncing = false;
+  async function sync() {
+    if (syncing) return;
+    const profiles = getProfiles().filter((profile) => profile.characterName && !profile.gameOff);
+    if (!profiles.length) { showBar(false); setStatus('ไม่มีตัวละครที่ออนไลน์ให้ซิงก์'); return; }
+    const warnings = [];
+    let current = null; // the account being read
+    const stopListening = api.onInventorySyncProgress(({ accountId, step }) => {
+      const index = SYNC_STEPS.findIndex(([id]) => id === step);
+      if (current?.id === accountId && index >= 0) showProgress(current.index, profiles.length, current.name, index);
+    });
+    setSyncing(true); showBar(true);
+    try {
+      for (const [index, profile] of profiles.entries()) {
+        const name = profile.characterName;
+        // Switched off or removed since the sync began. This must not reach main: inventory:sync deletes the saved items of an offline account.
+        if (!getProfiles().some((item) => item.id === profile.id && !item.gameOff)) { showProgress(index + 1, profiles.length, profiles[index + 1]?.characterName, 0); continue; }
+        current = { id: profile.id, index, name };
+        showProgress(index, profiles.length, name, 0);
+        try {
+          const result = (await api.syncInventory(profile.id))?.results?.[0];
+          if (!result) throw new Error('ไม่ได้รับผลลัพธ์');
+          const problems = [...(result.ok ? [] : [`ดึงคลัง/กระเป๋าไม่ได้: ${result.error}`]), ...gameWarnings(result.game)];
+          if (problems.length) warnings.push({ name, text: problems.join(' · ') });
+        } catch (error) { console.warn(`inventory: sync ${name} failed`, error); warnings.push({ name, text: `ซิงก์ไม่สำเร็จ: ${error.message || error}` }); }
+        finally { current = null; showProgress(index + 1, profiles.length, profiles[index + 1]?.characterName, 0); }
+        if (index < profiles.length - 1) await new Promise((resolve) => setTimeout(resolve, 1500));
+      }
+      try { await refresh(); }
+      catch (error) { console.warn('inventory: showing the synced items failed', error); warnings.push({ name: 'หน้าคลัง', text: `แสดงผลไม่สำเร็จ: ${error.message || error}` }); }
+    } finally { stopListening(); setSyncing(false); }
+    const newestSync = Math.max(0, ...snapshots.map((snapshot) => snapshot.syncedAt || 0));
+    drawProgress(1, '', warnings.map(({ name, text }) => {
+      const snapshot = snapshots.find((item) => item.characterName.toLowerCase() === name.toLowerCase());
+      const old = snapshot ? oldSince(snapshot, newestSync) : 0;
+      return `⚠ ${name}: ${text}${old ? ` · ${oldText(old)}` : ''}`;
+    }));
   }
 
   // Any click on the inventory screen outside the detail panel closes it; tiles handle their own open/switch/close.
@@ -403,7 +536,6 @@ export function createInventoryView({ api, root, getProfiles, setStatus }) {
     if (target && (target.closest('#inventory-detail') || target.closest('.inv-tile'))) return;
     closeDetail();
   });
-  root.querySelector('#inventory-read-gear').addEventListener('click', () => { void readGear(); });
   root.querySelector('#inventory-preset-save').addEventListener('click', () => {
     const input = root.querySelector('#inventory-preset-name'); const label = input.value.trim().slice(0, 40);
     if (!label) return; const all = loadPresets(); all[label] = JSON.parse(JSON.stringify(filter)); savePresets(all); input.value = ''; refreshPresetSelect(); presetSelect.value = label;
@@ -422,5 +554,5 @@ export function createInventoryView({ api, root, getProfiles, setStatus }) {
   });
   resizer.addEventListener('keydown', (event) => { if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') setWidth(layout.firstElementChild.getBoundingClientRect().width + (event.key === 'ArrowRight' ? 20 : -20)); });
   refreshPresetSelect();
-  return { refresh, syncDone: refresh };
+  return { refresh, sync };
 }

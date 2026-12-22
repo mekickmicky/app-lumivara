@@ -74,6 +74,35 @@ test('only one account operation runs at a time and mode requests share the queu
   controller.stop();
 });
 
+test('login storage read retries every 5 seconds until it succeeds, then waits for the normal schedule', async () => {
+  let now = 1_000;
+  let ready = false;
+  const calls = [];
+  const controller = createDashboardMaintenanceController({
+    getAccounts: () => [{ id: 'a' }],
+    isEligible: () => ({ eligible: true }),
+    runAccount: async () => { calls.push(now); return ready ? { success: true, storage: 5 } : { success: false, reason: 'storage-open-control-unavailable' }; },
+    now: () => now,
+    intervalMs: 3_600_000,
+  });
+  controller.start();
+  await flush();
+  controller.refreshAtLogin('a');
+  await flush();
+  assert.deepEqual(calls, [1_000, 1_000]);
+  now += 4_999; await controller.tick();
+  assert.equal(calls.length, 2);
+  ready = true;
+  now += 1; await controller.tick();
+  assert.equal(calls.length, 3);
+  assert.equal(controller.isLoginPending('a'), false);
+  now += 5_000; await controller.tick();
+  assert.equal(calls.length, 3);
+  now += 2 * 60 * 60 * 1_000; await controller.tick();
+  assert.equal(calls.length, 4);
+  controller.stop();
+});
+
 test('page operation uses verified storage/save selectors and emits parseable script', () => {
   const source = dashboardMaintenanceScript('storage-refresh', true, 42);
   assert.doesNotThrow(() => new Function(`return ${source}`));

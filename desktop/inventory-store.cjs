@@ -25,4 +25,10 @@ async function readAllSnapshots(dir) {
   return snapshots;
 }
 
-module.exports = { writeSnapshot, readAllSnapshots, safeFileName };
+// Removes one character's saved items. Returns false when there was nothing saved.
+async function deleteSnapshot(dir, characterName) {
+  try { await fs.unlink(path.join(dir, `${safeFileName(characterName)}.json`)); return true; }
+  catch (error) { if (error.code === 'ENOENT') return false; throw error; }
+}
+
+module.exports = { writeSnapshot, readAllSnapshots, deleteSnapshot, safeFileName };

@@ -1,5 +1,22 @@
-function createDashboardGameAccess({ waitForMaintenance, readState, unlock, restore, isWantedSave, onStatus = () => {}, sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), now = Date.now, timeoutMs = 12_000, maxUnlockAttempts = 4, retryUnlockAfterMs = 2_300 }) {
+function createDashboardGameAccess({ waitForMaintenance: rawWaitForMaintenance, readState: rawReadState, unlock: rawUnlock, restore: rawRestore, isWantedSave, onStatus = () => {}, sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), now = Date.now, timeoutMs = 12_000, maxUnlockAttempts = 4, retryUnlockAfterMs = 2_300, stepTimeoutMs = { maintenance: 20_000, readState: 10_000, unlock: 15_000, restore: 20_000 } }) {
   const leases = new Map();
+  // Bug 2026-12-22 (pages stuck after the World Boss): a page call that never answered (swipe on a hidden
+  // view, a Save Mode restore script on a busy page) left record.preparing/restoring pending forever. Every
+  // later acquire for that account then waited forever (tab unlock stuck) and isActive() stayed true, so the
+  // account never went back into Save Mode either. Every page step now gives up after a time limit.
+  const limited = (name, fn) => (...args) => {
+    const ms = Number(stepTimeoutMs?.[name]);
+    if (!(ms > 0)) return fn(...args);
+    let timer = null;
+    return Promise.race([
+      Promise.resolve().then(() => fn(...args)),
+      new Promise((_resolve, reject) => { timer = setTimeout(() => reject(new Error(`game-access-${name}-timeout`)), ms); }),
+    ]).finally(() => clearTimeout(timer));
+  };
+  const waitForMaintenance = limited('maintenance', rawWaitForMaintenance);
+  const readState = limited('readState', rawReadState);
+  const unlock = limited('unlock', rawUnlock);
+  const restore = limited('restore', rawRestore);
   const publish = (accountId, phase, error = '', evidence = null) => onStatus({ accountId, phase, error, evidence });
 
   const prepare = async (accountId) => {

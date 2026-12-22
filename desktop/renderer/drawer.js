@@ -1,5 +1,6 @@
 import './drawer.css';
 import { setIcon } from './icons.js';
+import { createPassiveView } from './passive-view.js';
 import { FARM_MAPS } from '../../src/domain/map-catalog.mjs';
 import { buffCountdownLabel } from '../../src/domain/buff-presentation.mjs';
 
@@ -58,6 +59,7 @@ const titles = {
   pk: 'PK', 'pk-list': 'รายชื่อ PK',
   'world-boss': 'World Boss',
   market: 'ค้นหาตลาด',
+  passive: 'Passive',
 };
 
 let activeAccountId = null;
@@ -308,12 +310,14 @@ function renderAutomation() {
   if (document.activeElement !== secondsInput) secondsInput.value = String(snapshot.buffSeconds || 50);
   const rotation = snapshot.buffRotation || { enabled: false, characterIndex: 0 };
   const farmConfig = snapshot.farmConfig || { rangeEnabled: false, rangeRadius: 300, dashEnabled: false, canvasDisabled: false };
-  for (const [id, value] of [['farm-range-enabled', farmConfig.rangeEnabled], ['farm-dash-enabled', farmConfig.dashEnabled], ['farm-canvas-disabled', farmConfig.canvasDisabled]]) {
+  // While a preset is being edited, the range toggle/radius show the preset's values, not the account's.
+  const rangeInputs = editingFarmPresetId ? [] : [['farm-range-enabled', farmConfig.rangeEnabled]];
+  for (const [id, value] of [...rangeInputs, ['farm-dash-enabled', farmConfig.dashEnabled], ['farm-canvas-disabled', farmConfig.canvasDisabled]]) {
     const input = document.getElementById(id);
     if (document.activeElement !== input) input.checked = value === true;
   }
   const radiusInput = document.getElementById('farm-range-radius');
-  if (document.activeElement !== radiusInput) radiusInput.value = String(farmConfig.rangeRadius || 300);
+  if (!editingFarmPresetId && document.activeElement !== radiusInput) radiusInput.value = String(farmConfig.rangeRadius || 300);
   renderFarmPresets(snapshot);
   renderBuffPresets(snapshot);
   const buffConfig = snapshot.buffConfig || {};
@@ -377,9 +381,13 @@ function setFarmPresetEditMode(preset) {
   if (preset) {
     document.getElementById('farm-preset-edit-name').value = preset.name;
     fillPointForm(preset.point);
+    document.getElementById('farm-range-enabled').checked = preset.farmConfig?.rangeEnabled === true;
+    document.getElementById('farm-range-radius').value = String(preset.farmConfig?.rangeRadius || 300);
   } else {
     const snapshot = automationByAccount.get(activeAccountId) || {};
     fillPointForm(snapshot.farmPoint);
+    document.getElementById('farm-range-enabled').checked = snapshot.farmConfig?.rangeEnabled === true;
+    document.getElementById('farm-range-radius').value = String(snapshot.farmConfig?.rangeRadius || 300);
     pointFormAccountId = activeAccountId;
     pointFormSignature = JSON.stringify(snapshot.farmPoint || null);
   }
@@ -517,6 +525,7 @@ function setAccount(payload) {
   renderEvents();
   renderLowResourceStatus();
   renderAutomation();
+  if (previousAccountId !== activeAccountId) passiveView.setAccount(activeAccountId);
   if (previousAccountId !== activeAccountId) syncFarmMinimapPreview();
 }
 
@@ -706,6 +715,8 @@ document.getElementById('pk-add-form').addEventListener('submit', async (event) 
   void refreshPkState();
 });
 
+const passiveView = createPassiveView({ api, panel: content.querySelector('[data-function-panel="passive"]'), badge: document.getElementById('passive-set-badge') });
+
 function showFunction(name) {
   if (name === 'buff') name = null;
   activeFunction = name && name !== activeFunction && titles[name] ? name : null;
@@ -723,6 +734,7 @@ function showFunction(name) {
   if (activeFunction === 'pk' || activeFunction === 'pk-list') void refreshPkState();
   if (activeFunction === 'world-boss') { void refreshWorldBossJobs(true); void refreshWorldBossLog(); }
   if (activeFunction === 'market') void loadMarketPresets();
+  if (activeFunction === 'passive') void passiveView.open();
 }
 
 // Steps of one World Boss round, in the order the app runs them. Each step is judged by the latest log
@@ -735,7 +747,6 @@ const WORLD_BOSS_CHECKLIST = [
   { label: 'เปลี่ยนอาชีพตอนเข้าบอส', ok: ['job-set', 'check-job'] },
   { label: 'เดินถึงระยะตีบอส', ok: ['walk-center', 'check-position'] },
   { label: 'เปิด Auto', ok: ['check-auto'] },
-  { label: '% ของเราขยับ (กำลังตีบอส)', ok: ['check-hitting'] },
   { label: 'ได้สิทธิ์รับรางวัล แล้วตีต่อ 10 วินาที', ok: ['qualified'], pending: ['qualifying'] },
   { label: 'สลับอาชีพกลับ', ok: ['job-restored'] },
   { label: 'คืนระยะ', ok: ['range-restored'] },
@@ -1029,7 +1040,11 @@ document.getElementById('farm-point-form').addEventListener('submit', async (eve
     button.disabled = true;
     setAccountActionMessage(accountId, 'farm-point-message', `กำลังบันทึกทับ Preset ${name}...`);
     try {
-      const next = presets.map((item) => (item.id === target.id ? { ...item, id: item.id, name, point } : item));
+      const farmConfig = {
+        rangeEnabled: document.getElementById('farm-range-enabled').checked,
+        rangeRadius: Number(document.getElementById('farm-range-radius').value),
+      };
+      const next = presets.map((item) => (item.id === target.id ? { ...item, id: item.id, name, point, farmConfig } : item));
       const result = await api.saveAutomationSettings(accountId, { farmPresets: next });
       if (!result?.success) throw new Error(result?.reason || 'บันทึก Preset ไม่สำเร็จ');
       updateAutomation(result);
@@ -1056,12 +1071,15 @@ document.getElementById('farm-point-form').addEventListener('submit', async (eve
 
 for (const id of ['farm-range-enabled', 'farm-range-radius', 'farm-dash-enabled', 'farm-canvas-disabled']) {
   document.getElementById(id).addEventListener('change', () => {
+    // Editing a preset: range toggle/radius belong to the preset and are saved with ✓, not to the account.
+    const editingRange = Boolean(editingFarmPresetId);
+    if (editingRange && (id === 'farm-range-enabled' || id === 'farm-range-radius')) return;
     const snapshot = automationByAccount.get(activeAccountId) || {};
     const previous = snapshot.farmConfig || {};
     void saveAutomationSettings({ farmConfig: {
       ...previous,
-      rangeEnabled: document.getElementById('farm-range-enabled').checked,
-      rangeRadius: Number(document.getElementById('farm-range-radius').value),
+      rangeEnabled: editingRange ? previous.rangeEnabled === true : document.getElementById('farm-range-enabled').checked,
+      rangeRadius: editingRange ? Number(previous.rangeRadius || 300) : Number(document.getElementById('farm-range-radius').value),
       dashEnabled: document.getElementById('farm-dash-enabled').checked,
       canvasDisabled: document.getElementById('farm-canvas-disabled').checked,
     } });
@@ -1333,6 +1351,7 @@ if (api) {
   api.on('drawer:event', addEvent);
   api.on('drawer:automation', updateAutomation);
   api.on('drawer:open-panel', (name) => showFunction(name));
+  api.on('drawer:passives', (snapshot) => passiveView.update(snapshot));
   api.on('drawer:dismiss', () => showFunction(null));
   api.getState().then(setAccount).catch(() => {
     accountLabel.textContent = 'โหลดบัญชีไม่สำเร็จ';
@@ -1346,3 +1365,21 @@ if (api) {
 window.setInterval(renderBuffCountdown, 1000);
 window.setInterval(() => { if (activeFunction === 'pk' || activeFunction === 'pk-list') void refreshPkState(); }, 3000);
 window.setInterval(() => { if (activeFunction === 'world-boss') void refreshWorldBossLog(); }, 3000);
+
+// After any action in the drawer (buttons, toggles, picking from a list), keyboard focus goes back to the visible game so
+// its keys work right away (user 2026-12-22). Typing fields keep focus; the drawer itself stays open.
+{
+  const isTypingField = (node) => Boolean(node && (node.isContentEditable || node instanceof HTMLTextAreaElement
+    || (node instanceof HTMLInputElement && !['button', 'submit', 'reset', 'checkbox', 'radio', 'range', 'color', 'file', 'image'].includes(node.type))));
+  const returnFocusToGame = (target) => {
+    if (!api?.focusGame || !(target instanceof Element) || target.closest('dialog') || isTypingField(target)) return;
+    window.setTimeout(() => { if (!isTypingField(document.activeElement) && !document.querySelector('dialog[open]')) api.focusGame(); }, 150);
+  };
+  document.addEventListener('click', (event) => {
+    const control = event.target instanceof Element ? event.target.closest('button, [role="button"], a[href], input[type="checkbox"], input[type="radio"]') : null;
+    if (control) returnFocusToGame(control);
+  });
+  document.addEventListener('change', (event) => {
+    if (event.target instanceof HTMLSelectElement || event.target?.type === 'checkbox' || event.target?.type === 'radio') returnFocusToGame(event.target);
+  });
+}

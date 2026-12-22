@@ -1,9 +1,10 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
-const allowedEvents = new Set(['drawer:state', 'drawer:event', 'drawer:automation', 'drawer:open-panel', 'drawer:dismiss']);
+const allowedEvents = new Set(['drawer:state', 'drawer:event', 'drawer:automation', 'drawer:open-panel', 'drawer:dismiss', 'drawer:passives']);
 
 contextBridge.exposeInMainWorld('lumivaraDrawer', {
   getState: () => ipcRenderer.invoke('drawer:get-state'),
+  focusGame: () => ipcRenderer.send('drawer:focus-game'),
   setExpanded: (expanded) => ipcRenderer.send('drawer:set-expanded', expanded === true),
   setSharedListOpen: (open) => ipcRenderer.send('drawer:set-shared-list-open', open === true),
   setSaveModeOnTabSwitch: (accountId, enabled) => ipcRenderer.invoke('accounts:set-save-mode-on-switch', accountId, enabled === true),
@@ -29,6 +30,11 @@ contextBridge.exposeInMainWorld('lumivaraDrawer', {
   getMarketPresets: () => ipcRenderer.invoke('market:presets'),
   marketSearch: (accountId, input) => ipcRenderer.invoke('market:search', accountId, input),
   marketReset: (accountId) => ipcRenderer.invoke('market:reset', accountId),
+  getPassiveCatalog: () => ipcRenderer.invoke('passives:catalog'),
+  getPassiveImages: (ids) => ipcRenderer.invoke('passives:images', ids),
+  getPassives: (accountId) => ipcRenderer.invoke('passives:get', accountId),
+  savePassiveSet: (accountId, key, preset, index, ids) => ipcRenderer.invoke('passives:save-set', accountId, key, preset, index, ids),
+  applyPassiveSet: (accountId, key, preset, index) => ipcRenderer.invoke('passives:apply', accountId, key, preset, index),
   addPkName: (name) => ipcRenderer.invoke('pk:add', name),
   deletePkName: (key) => ipcRenderer.invoke('pk:delete', key),
   on(eventName, callback) {

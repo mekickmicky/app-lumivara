@@ -3,8 +3,10 @@ import { setIcon } from './icons.js';
 import { createAccountTabs, classIconFor } from './account-tabs.js';
 import { dashboardWarning } from './dashboard-warning.mjs';
 import { createInventoryView } from './inventory-view.js';
+import { createEquipmentView } from './equipment-view.js';
 import { createSellView } from './sell-view.js';
 import { createTriageView } from './triage-view.js';
+import { createSetBuilderView } from './set-builder-view.js';
 import { createStatsView } from './stats-view.js';
 import { createJunkView } from './junk-view.js';
 import { createMarketLogView } from './market-log-view.js';
@@ -31,6 +33,25 @@ const buffOverlayByAccount = new Map();
 const dashboardByAccount = new Map();
 const dashboardMaintenanceByAccount = new Map();
 const dashboardSelectedFarmPresetByAccount = new Map();
+// Same value as ACCOUNT_FARM_POINT_ID in desktop/farm-presets-store.cjs.
+const ACCOUNT_FARM_POINT_ID = '__account__';
+
+// Fills a Dashboard / strip farm selector: the account's own saved point first, then the shared presets.
+function fillFarmPointSelect(select, snapshot, profileId, keyPrefix) {
+  const presets = snapshot.farmPresets || [];
+  const point = snapshot.farmPoint;
+  const placeholder = document.createElement('option'); placeholder.dataset.dashboardKey = `${keyPrefix}placeholder`; placeholder.value = '';
+  placeholder.textContent = presets.length || point ? 'เลือกจุดฟาร์ม' : 'ยังไม่มีจุดฟาร์ม'; select.append(placeholder);
+  if (point) {
+    const option = document.createElement('option'); option.dataset.dashboardKey = `${keyPrefix}account`; option.value = ACCOUNT_FARM_POINT_ID;
+    option.textContent = `จุดของบัญชี · ${point.mapName} (${point.x}, ${point.y})`; select.append(option);
+  }
+  for (const preset of presets) { const option = document.createElement('option'); option.dataset.dashboardKey = `${keyPrefix}${preset.id}`; option.value = preset.id; option.textContent = preset.name; select.append(option); }
+  const remembered = dashboardSelectedFarmPresetByAccount.has(profileId) ? dashboardSelectedFarmPresetByAccount.get(profileId) : snapshot.dashboardFarmPresetId || '';
+  if (remembered === ACCOUNT_FARM_POINT_ID ? Boolean(point) : presets.some((item) => item.id === remembered)) select.value = remembered;
+  select.title = select.selectedOptions[0]?.textContent || 'จุดฟาร์มที่เลือก';
+  return { presets, point };
+}
 const dashboardFarmPresetSaveRequestByAccount = new Map();
 const dashboardFarmPresetSaveErrorByAccount = new Map();
 const dashboardFarmCommandByAccount = new Map();
@@ -49,6 +70,21 @@ const dashboardWorldBossErrorByAccount = new Map();
 const dashboardPkDesiredByAccount = new Map();
 const dashboardPkInFlight = new Set();
 const dashboardPkErrorByAccount = new Map();
+const DAILY_TASKS = [['quest', 'Quest', 'scroll', 'รับรางวัล Quest อัตโนมัติ'], ['daily', 'Daily', 'gift', 'รับรางวัลล็อกอินรายวันอัตโนมัติ'], ['arena', 'Arena', 'swords', 'ลง Arena อัตโนมัติจนตั๋ววันนี้หมด']];
+const dailyTaskInFlight = new Set(); // `${accountId}:${kind}`
+const playerDisplayInFlight = new Set();
+const playerDisplayErrors = new Map(); // accountId -> message
+const mailClaimInFlight = new Set();
+const mailClaimErrors = new Map(); // accountId -> message
+const dailyTaskErrors = new Map(); // `${accountId}:${kind}` -> message
+function dailyTaskText(state) {
+  if (!state) return '';
+  const time = state.doneAt ? new Date(state.doneAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
+  if (state.status === 'done') return `✓ ${state.note || 'ทำแล้ว'}${time ? ` ${time}` : ''}`;
+  if (state.status === 'error') return `⚠ ${state.note || 'ทำไม่สำเร็จ'}`;
+  if (state.status === 'off') return 'ปิด';
+  return state.note || 'รอคิว';
+}
 const dashboardCardNodes = new Map();
 const dashboardDetailsStateByAccount = new Map();
 const memoryByAccount = new Map();
@@ -150,16 +186,44 @@ function closeTelegramSettings() {
   requestLayout();
 }
 
+// Online = the character is in the game now. The account switch alone is not enough: after an app start it stays on for
+// accounts whose game page has not been opened yet. In-game samples come every 3 s, so 30 s allows for a few missed ones.
+const ONLINE_SAMPLE_MS = 30_000;
+const isOnline = (profile) => {
+  const data = dashboardByAccount.get(profile.id)?.data;
+  return !profile.gameOff && Boolean(data?.characterName) && !data.characterSelectorVisible && Date.now() - Date.parse(data.sampledAt) <= ONLINE_SAMPLE_MS;
+};
+const onlineProfiles = () => profiles.filter(isOnline);
+
 const inventoryDialog = document.getElementById('inventory-dialog');
 const inventoryStatus = document.getElementById('inventory-status');
 const inventoryView = createInventoryView({
-  api, root: inventoryDialog, getProfiles: () => profiles,
+  api, root: inventoryDialog, getProfiles: onlineProfiles,
   setStatus: (message) => { inventoryStatus.textContent = message; },
 });
 
+const equipmentDialog = document.getElementById('equipment-dialog');
+const equipmentView = createEquipmentView({ api, root: equipmentDialog, getProfiles: () => profiles });
+async function openEquipment(accountId) {
+  equipmentDialog.showModal();
+  api.setRendererOverlay(true);
+  await equipmentView.open(accountId);
+}
+function wireEquipment() {
+  document.getElementById('equipment-open-dashboard').addEventListener('click', () => { void openEquipment(activeAccountId); });
+  document.getElementById('equipment-close').addEventListener('click', () => equipmentDialog.close());
+  equipmentDialog.addEventListener('cancel', (event) => { if (equipmentView.closeDetail()) event.preventDefault(); });
+  equipmentDialog.addEventListener('close', () => { equipmentView.stop(); api.setRendererOverlay(false); requestLayout(); focusAccountGame(); });
+  equipmentDialog.addEventListener('click', (event) => {
+    if (event.target !== equipmentDialog) return;
+    const box = equipmentDialog.getBoundingClientRect();
+    if (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom) equipmentDialog.close();
+  });
+}
+
 const sellDialog = document.getElementById('sell-dialog');
 const sellStatus = document.getElementById('sell-status');
-const sellView = createSellView({ api, root: sellDialog, setStatus: (message) => { sellStatus.textContent = message; } });
+const sellView = createSellView({ api, root: sellDialog, getProfiles: onlineProfiles, setStatus: (message) => { sellStatus.textContent = message; } });
 const statsDialog = document.getElementById('stats-dialog');
 const statsStatus = document.getElementById('stats-status');
 const statsView = createStatsView({ api, root: statsDialog, setStatus: (message) => { statsStatus.textContent = message; } });
@@ -199,19 +263,15 @@ function closeSell() {
 }
 const triageDialog = document.getElementById('triage-dialog');
 const triageStatus = document.getElementById('triage-status');
-const triageView = createTriageView({ api, root: triageDialog, setStatus: (message) => { triageStatus.textContent = message; } });
+const triageView = createTriageView({ api, root: triageDialog, getProfiles: onlineProfiles, setStatus: (message) => { triageStatus.textContent = message; } });
 async function openTriage() { triageDialog.showModal(); api.setRendererOverlay(true); await triageView.refresh(); }
 function closeTriage() { if (triageDialog.open) triageDialog.close(); api?.setRendererOverlay(false); requestLayout(); }
 
-async function syncInventory(accountId = null) {
-  inventoryStatus.textContent = 'กำลังดึงข้อมูล…';
-  const outcome = await api.syncInventory(accountId);
-  await inventoryView.refresh();
-  const failed = (outcome?.results || []).filter((result) => !result.ok);
-  if (failed.length || !outcome?.results?.length) {
-    inventoryStatus.textContent += ` · ${outcome?.results?.length ? `ไม่สำเร็จ: ${failed.map((result) => result.characterName).join(', ')}` : 'ยังไม่มีชื่อตัวละครให้ซิงก์'}`;
-  }
-}
+const setBuilderDialog = document.getElementById('set-builder-dialog');
+const setBuilderStatus = document.getElementById('set-builder-status');
+const setBuilderView = createSetBuilderView({ api, root: setBuilderDialog, getProfiles: onlineProfiles, setStatus: (message) => { setBuilderStatus.textContent = message; } });
+async function openSetBuilder() { setBuilderDialog.showModal(); api.setRendererOverlay(true); await setBuilderView.refresh(); }
+function closeSetBuilder() { if (setBuilderDialog.open) setBuilderDialog.close(); api?.setRendererOverlay(false); requestLayout(); }
 
 async function openInventory() {
   inventoryDialog.showModal();
@@ -230,7 +290,8 @@ const farmShortcutRows = [
   ['previousChannel', 'Channel ก่อนหน้า'], ['nextChannel', 'Channel ถัดไป'], ['toggleDash', 'เปิด/ปิด Dash'],
   ['openCharacter', 'เปลี่ยนตัวละคร'], ['toggleCanvas', 'เปิด/ปิด Canvas render'], ['commandPreset', 'เดินไป Preset ที่เลือก'],
   ['savePoint', 'บันทึกจุดฟาร์มปัจจุบัน'], ['toggleScreenSaver', 'กด Screen Saver'], ['toggleGameAuto', 'เปิด/ปิด Auto'],
-  ['togglePartySync', 'เปิด/ปิด Sync ปาร์ตี้ (คลิก+คีย์ตามตัวนี้)'],
+  ['togglePartySync', 'เปิด/ปิด Sync ปาร์ตี้ (คลิก+คีย์ตามตัวนี้)'], ['passiveSet1', 'ใช้ Passive Set 1 ของ Preset ที่ใช้อยู่'],
+  ['passiveSet2', 'ใช้ Passive Set 2 ของ Preset ที่ใช้อยู่'], ['passiveSet3', 'ใช้ Passive Set 3 ของ Preset ที่ใช้อยู่'],
 ];
 let farmShortcutBindings = {};
 let farmShortcutCapture = null;
@@ -371,7 +432,7 @@ function requestLayout() {
   layoutFrame = requestAnimationFrame(() => {
     if (!api) return;
     const activeProfile = profiles.find((profile) => profile.id === activeAccountId);
-    if (!activeProfile || panel.hidden) {
+    if (!activeProfile || activeProfile.gameOff || panel.hidden) {
       api.setViewport(null);
       return;
     }
@@ -393,7 +454,28 @@ function focusAccountGame(accountId = activeAccountId) {
   });
 }
 
+// After any action on the account page (buttons, toggles, picking from a list), keyboard focus goes back to the game so its
+// keys work right away (user 2026-12-22). Typing fields keep focus, and so does anything that opened a dialog.
+const isTypingField = (node) => Boolean(node && (node.isContentEditable || node instanceof HTMLTextAreaElement
+  || (node instanceof HTMLInputElement && !['button', 'submit', 'reset', 'checkbox', 'radio', 'range', 'color', 'file', 'image'].includes(node.type))));
+function returnFocusToGameAfterAction(target) {
+  if (!(target instanceof Element) || target.closest('dialog') || isTypingField(target)) return;
+  // A short wait lets a dialog that the button opens (some load data first) show up before deciding.
+  window.setTimeout(() => {
+    if (isTypingField(document.activeElement) || document.querySelector('dialog[open]')) return;
+    focusAccountGame();
+  }, 150);
+}
+panel.addEventListener('click', (event) => {
+  const control = event.target instanceof Element ? event.target.closest('button, [role="button"], a[href], input[type="checkbox"], input[type="radio"]') : null;
+  if (control && panel.contains(control)) returnFocusToGameAfterAction(control);
+});
+panel.addEventListener('change', (event) => {
+  if (event.target instanceof HTMLSelectElement || event.target?.type === 'checkbox' || event.target?.type === 'radio') returnFocusToGameAfterAction(event.target);
+});
+
 function accountState(accountId) {
+  if (profiles.find((profile) => profile.id === accountId)?.gameOff) return { state: 'off', label: 'ปิดเกมอยู่' };
   return stateByAccount.get(accountId) || { state: 'loading', label: 'กำลังเริ่ม' };
 }
 
@@ -449,8 +531,49 @@ function setPartySyncState(state) {
   renderTabs();
 }
 
+// Game on/off switch of an account row. On also selects the account: entering the game needs it on screen.
+const gameSwitchInFlight = new Set();
+async function setAccountGameOpen(accountId, open) {
+  if (!api?.setAccountGameOpen || gameSwitchInFlight.has(accountId)) return;
+  showError(formError, '');
+  gameSwitchInFlight.add(accountId);
+  renderTabs();
+  let changed = false;
+  try {
+    const result = await api.setAccountGameOpen(accountId, open);
+    changed = result?.success === true;
+    if (!changed) showError(formError, result?.message || 'เปลี่ยนสถานะเกมไม่สำเร็จ');
+  } catch (error) {
+    showError(formError, error.message || 'เปลี่ยนสถานะเกมไม่สำเร็จ');
+  } finally { gameSwitchInFlight.delete(accountId); }
+  if (changed) renderAccounts(profiles.map((profile) => (profile.id === accountId ? { ...profile, gameOff: !open } : profile)));
+  else renderTabs();
+  if (changed && open) selectAccount(accountId);
+  else focusAccountGame();
+}
+
+// Collapsed sidebar (user 2026-12-22): avatar + small name only. It always lists every account, but leaves sidebarMode
+// (and the party view sent to main) alone, because leaving party mode turns Party Sync off.
+let sidebarCollapsed = localStorage.getItem('lumivara.sidebarCollapsed') === '1';
+const sidebarToggle = document.getElementById('toggle-sidebar');
+function applySidebarCollapsed() {
+  document.querySelector('.app-shell').dataset.sidebar = sidebarCollapsed ? 'collapsed' : 'expanded';
+  sidebarToggle.setAttribute('aria-expanded', String(!sidebarCollapsed));
+  sidebarToggle.title = sidebarCollapsed ? 'ขยายแถบบัญชี' : 'ย่อแถบบัญชี';
+  sidebarToggle.setAttribute('aria-label', sidebarToggle.title);
+}
+applySidebarCollapsed();
+sidebarToggle.addEventListener('click', () => {
+  sidebarCollapsed = !sidebarCollapsed;
+  localStorage.setItem('lumivara.sidebarCollapsed', sidebarCollapsed ? '1' : '0');
+  applySidebarCollapsed();
+  renderTabs();
+  requestLayout();
+  focusAccountGame();
+});
+
 function renderTabs() {
-  const partyMode = sidebarMode === 'party';
+  const partyMode = sidebarMode === 'party' && !sidebarCollapsed;
   const list = partyMode
     ? partySyncState.members.map((id) => profiles.find((profile) => profile.id === id)).filter(Boolean)
     : profiles;
@@ -463,10 +586,10 @@ function renderTabs() {
       void savePartySync({ members: partySyncState.members.filter((id) => id !== accountId),
         leaderId: partySyncState.leaderId === accountId ? '' : partySyncState.leaderId });
     },
-  } : { onReorder: reorderAccounts });
+  } : { onReorder: reorderAccounts, gameSwitching: gameSwitchInFlight, onToggleGame: (accountId, open) => { void setAccountGameOpen(accountId, open); } });
   syncAccountTabAutoStates();
   renderPartySyncBar();
-  api?.setPartySyncView?.(partyMode);
+  api?.setPartySyncView?.(sidebarMode === 'party');
 }
 document.getElementById('sidebar-mode-accounts').addEventListener('click', () => {
   sidebarMode = 'accounts'; localStorage.setItem('lumivara.sidebarMode', sidebarMode); renderTabs();
@@ -560,6 +683,9 @@ function renderPanel() {
   const dashboardNavButton = document.getElementById('show-dashboard-nav');
   dashboardNavButton.setAttribute('aria-pressed', String(showingDashboard));
   if (profile) panelName.textContent = profile.characterName || profile.name;
+  document.getElementById('game-off-notice').hidden = profile?.gameOff !== true;
+  document.getElementById('game-off-open').disabled = gameSwitchInFlight.has(profile?.id);
+  document.getElementById('reload-account').disabled = profile?.gameOff === true;
   renderGameStrip();
   requestLayout();
 }
@@ -939,28 +1065,25 @@ function renderDashboard() {
       STOPPED_WAITING_FOR_RETURN: 'หยุดแล้ว', STOPPING: 'กำลังหยุด', RECOVERING: 'กำลังลองใหม่' };
     const worldBossPhaseLabel = worldBossPhases[worldBossState.phase] || worldBossState.phase || (worldBossConfig.enabled ? 'กำลังตรวจสอบ' : 'ปิด');
     const worldBossPhase = worldBossState.error && worldBossState.phase !== 'OFF' ? `${worldBossPhaseLabel} (${worldBossState.error})` : worldBossPhaseLabel;
-    const presets = snapshot.farmPresets || [];
     const presetSelect = document.createElement('select'); presetSelect.dataset.dashboardKey = 'farm-preset-select'; presetSelect.setAttribute('aria-label', `เลือก Farm Point ของ ${title.textContent}`);
-    const placeholder = document.createElement('option'); placeholder.dataset.dashboardKey = 'preset-placeholder'; placeholder.value = ''; placeholder.textContent = presets.length ? 'เลือกจุดฟาร์ม' : 'ไม่มี Farm Point preset'; presetSelect.append(placeholder);
-    for (const preset of presets) { const option = document.createElement('option'); option.dataset.dashboardKey = `preset-${preset.id}`; option.value = preset.id; option.textContent = preset.name; presetSelect.append(option); }
-    const rememberedPreset = dashboardSelectedFarmPresetByAccount.has(profile.id)
-      ? dashboardSelectedFarmPresetByAccount.get(profile.id) : snapshot.dashboardFarmPresetId || '';
-    if (rememberedPreset && presets.some((item) => item.id === rememberedPreset)) presetSelect.value = rememberedPreset;
+    const { presets, point: accountFarmPoint } = fillFarmPointSelect(presetSelect, snapshot, profile.id, 'preset-');
+    const hasFarmChoices = presets.length > 0 || Boolean(accountFarmPoint);
     const farmButton = document.createElement('button'); farmButton.type = 'button'; farmButton.dataset.dashboardKey = 'farm-command-button';
     farmButton.className = 'dashboard-action';
     if (dashboardFarmCommandInFlight.has(profile.id)) farmButton.textContent = '…'; else setIcon(farmButton, 'arrow-right');
     farmButton.setAttribute('aria-label', dashboardFarmCommandInFlight.has(profile.id) ? 'กำลังเริ่มเดินไปฟาร์ม' : 'เดินไปฟาร์ม');
     farmButton.disabled = !presetSelect.value || dashboardFarmCommandInFlight.has(profile.id) || !api;
-    farmButton.title = dashboardFarmCommandInFlight.has(profile.id) ? 'กำลังเริ่มเดินไปฟาร์ม…' : presetSelect.value ? 'เดินไปฟาร์ม (Auto Farm ไปยังจุดฟาร์มที่เลือก)' : presets.length ? 'เดินไปฟาร์ม: เลือกจุดฟาร์มก่อน' : 'เดินไปฟาร์ม: ยังไม่มี Farm Point preset';
+    farmButton.title = dashboardFarmCommandInFlight.has(profile.id) ? 'กำลังเริ่มเดินไปฟาร์ม…' : presetSelect.value ? 'เดินไปฟาร์ม (Auto Farm ไปยังจุดฟาร์มที่เลือก)' : hasFarmChoices ? 'เดินไปฟาร์ม: เลือกจุดฟาร์มก่อน' : 'เดินไปฟาร์ม: ยังไม่มีจุดฟาร์ม';
     presetSelect.addEventListener('change', () => {
       dashboardSelectedFarmPresetByAccount.set(profile.id, presetSelect.value);
       dashboardFarmPresetSaveErrorByAccount.delete(profile.id);
       farmButton.disabled = !presetSelect.value || dashboardFarmCommandInFlight.has(profile.id) || !api;
-      farmButton.title = presetSelect.value ? 'เดินไปฟาร์ม (Auto Farm ไปยังจุดฟาร์มที่เลือก)' : presets.length ? 'เดินไปฟาร์ม: เลือกจุดฟาร์มก่อน' : 'เดินไปฟาร์ม: ยังไม่มี Farm Point preset';
+      farmButton.title = presetSelect.value ? 'เดินไปฟาร์ม (Auto Farm ไปยังจุดฟาร์มที่เลือก)' : hasFarmChoices ? 'เดินไปฟาร์ม: เลือกจุดฟาร์มก่อน' : 'เดินไปฟาร์ม: ยังไม่มีจุดฟาร์ม';
+      presetSelect.title = presetSelect.selectedOptions[0]?.textContent || 'จุดฟาร์มที่เลือก';
       void saveDashboardFarmPresetSelection(profile.id, presetSelect.value);
     });
     farmButton.addEventListener('click', () => { void commandDashboardFarm(profile.id, presetSelect.value); });
-    presetSelect.title = 'จุดฟาร์มที่เลือก'; place.append(presetSelect);
+    place.append(presetSelect);
     const liveFarm = snapshot.autoFarm || {};
     const commandStatus = dashboardFarmCommandByAccount.get(profile.id);
     const farmPhases = {
@@ -990,6 +1113,7 @@ function renderDashboard() {
         ? `อ่านคลังแล้ว ${maintenance.completedAt ? new Date(maintenance.completedAt).toLocaleTimeString() : ''}`
         : maintenance?.status === 'complete' && maintenance.task === 'mode-sync'
           ? (maintenance.saveMode ? 'Save Mode เปิดอยู่' : 'บัญชีที่เลือกปลด Save Mode แล้ว')
+        : maintenance?.loginCheck ? `รออ่านคลังหลัง login · ลองใหม่ทุก 5 วินาที${maintenance.status === 'deferred-automation' ? ' (รอ Automation)' : ''}`
         : maintenance?.status === 'deferred-automation' ? 'รอ Automation ทำงานเสร็จ แล้วลองใหม่'
           : maintenance?.status === 'deferred' ? `รอลองใหม่: ${maintenance.reason || 'บัญชียังไม่พร้อม'}`
             : maintenance?.status === 'canceling' ? 'กำลังหยุดงานและคืนสถานะบัญชี' : '';
@@ -1004,6 +1128,10 @@ function renderDashboard() {
       ['activity-auto', 'Auto', autoStatus.textContent, autoStatus.classList.contains('error') ? 'error' : autoControl.actual === true ? 'active' : ''],
       ['activity-world-boss', 'World Boss', worldBossError || worldBossPhase, worldBossError || worldBossState.phase === 'ERROR' ? 'error' : worldBossActive ? 'active' : ''],
       ['activity-pk', 'PK', pkWarning ? `⚠ ${pkWarning}` : pkOn ? 'เปิดสลับอาชีพ' : '', pkWarning ? 'error' : pkOn ? 'active' : ''],
+      ...DAILY_TASKS.map(([kind, label]) => {
+        const state = snapshot.dailyTasks?.[kind];
+        return [`activity-daily-${kind}`, label, state?.enabled ? dailyTaskText(state) : '', state?.status === 'error' ? 'error' : state?.status === 'running' ? 'active' : ''];
+      }),
       ['activity-farm', 'ฟาร์ม', farmCommandText, farmCommandError ? 'error' : liveFarm.enabled ? 'active' : ''],
       ['activity-farm-meter', 'วัดฟาร์ม', farmMeterResetResult?.message || '', farmMeterResetResult?.error === true ? 'error' : ''],
       ['activity-deaths', 'บันทึกตาย', (death.log || []).slice(0, 3).join(' · '), ''],
@@ -1059,6 +1187,11 @@ function renderGameStrip() {
     ['strip-junk-total', 'ขยะรวม', junkTotalText(profile), '', 'มูลค่าขยะรวมตั้งแต่รีเซ็ต'],
     ['strip-aspd', 'ASPD', aspd?.value || '—', aspdWarning, 'ASPD (เขียว = 193)'],
     ['strip-kills-rate', 'ฆ่า/นาที', killsPerMinText(profile), '', `มอนที่ตัวนี้ฆ่าต่อนาที นับตั้งแต่ตัวแรกหลังรีเซ็ต · รวม ${(junkRowFor(profile)?.kills || 0).toLocaleString('en-US')} ตัว`],
+    // Same numbers as the Dashboard card (storage is read every 2 h and at login, so it can be older than the bag).
+    ['strip-storage', 'คลัง', `${Number.isFinite(data?.storage) ? data.storage.toLocaleString() : '—'} / ${(Number.isFinite(data?.storageMax) && data.storageMax > 0 ? data.storageMax : 600).toLocaleString()}`,
+      dashboardWarning(Number.isFinite(data?.storage) && data?.storageMax > 0 ? data.storage / data.storageMax * 100 : null), 'จำนวนของในคลัง'],
+    ['strip-bag', 'กระเป๋า', `${Number.isFinite(data?.bagCount) ? data.bagCount.toLocaleString() : '—'} / ${(Number.isFinite(data?.bagMax) && data.bagMax > 0 ? data.bagMax : 300).toLocaleString()}`,
+      dashboardWarning(Number.isFinite(data?.bagCount) && data?.bagMax > 0 ? data.bagCount / data.bagMax * 100 : null), 'จำนวนของในกระเป๋า'],
   ];
   for (const [key, label, value, tone, hint] of values) {
     const item = document.createElement('div'); item.className = `dashboard-metric${tone}`; item.dataset.dashboardKey = key; item.title = `${hint}: ${value}`;
@@ -1066,13 +1199,10 @@ function renderGameStrip() {
     const strong = document.createElement('strong'); strong.textContent = value;
     item.append(small, strong); metrics.append(item);
   }
-  const presets = snapshot.farmPresets || [];
   const presetSelect = document.createElement('select'); presetSelect.className = 'game-strip-preset'; presetSelect.dataset.dashboardKey = 'strip-preset';
-  presetSelect.setAttribute('aria-label', `เลือก Farm Point ของ ${name}`); presetSelect.title = 'จุดฟาร์มที่เลือก';
-  const placeholder = document.createElement('option'); placeholder.value = ''; placeholder.textContent = presets.length ? 'เลือกจุดฟาร์ม' : 'ไม่มี Farm Point preset'; presetSelect.append(placeholder);
-  for (const preset of presets) { const option = document.createElement('option'); option.dataset.dashboardKey = `strip-preset-${preset.id}`; option.value = preset.id; option.textContent = preset.name; presetSelect.append(option); }
-  const rememberedPreset = dashboardSelectedFarmPresetByAccount.has(profile.id) ? dashboardSelectedFarmPresetByAccount.get(profile.id) : snapshot.dashboardFarmPresetId || '';
-  if (rememberedPreset && presets.some((item) => item.id === rememberedPreset)) presetSelect.value = rememberedPreset;
+  presetSelect.setAttribute('aria-label', `เลือก Farm Point ของ ${name}`);
+  const { presets, point: accountFarmPoint } = fillFarmPointSelect(presetSelect, snapshot, profile.id, 'strip-preset-');
+  const hasFarmChoices = presets.length > 0 || Boolean(accountFarmPoint);
   const actions = document.createElement('div'); actions.className = 'dashboard-actions game-strip-actions'; actions.dataset.dashboardKey = 'strip-actions';
   const resetBusy = dashboardFarmMeterResetInFlight.has(profile.id);
   const resetButton = document.createElement('button'); resetButton.type = 'button'; resetButton.className = 'dashboard-action'; resetButton.dataset.dashboardKey = 'strip-reset';
@@ -1099,8 +1229,42 @@ function renderGameStrip() {
   farmButton.setAttribute('aria-label', farmBusy ? 'กำลังเริ่มกลับจุดฟาร์ม' : 'กลับจุดฟาร์ม');
   farmButton.disabled = !presetSelect.value || farmBusy || !api;
   const farmStatus = dashboardFarmCommandByAccount.get(profile.id);
-  farmButton.title = farmBusy ? 'กำลังเริ่มกลับจุดฟาร์ม…' : presetSelect.value ? `กลับจุดฟาร์มที่เลือก${farmStatus?.error ? `\n⚠ ${farmStatus.error}` : ''}` : presets.length ? 'กลับจุดฟาร์ม: เลือกจุดฟาร์มก่อน' : 'กลับจุดฟาร์ม: ยังไม่มี Farm Point preset';
-  actions.append(resetButton, bossToggle, pkToggle, farmButton);
+  farmButton.title = farmBusy ? 'กำลังเริ่มกลับจุดฟาร์ม…' : presetSelect.value ? `กลับจุดฟาร์มที่เลือก${farmStatus?.error ? `\n⚠ ${farmStatus.error}` : ''}` : hasFarmChoices ? 'กลับจุดฟาร์ม: เลือกจุดฟาร์มก่อน' : 'กลับจุดฟาร์ม: ยังไม่มีจุดฟาร์ม';
+  const dailyToggles = DAILY_TASKS.map(([kind, label, icon, hint]) => {
+    const key = `${profile.id}:${kind}`;
+    const state = snapshot.dailyTasks?.[kind];
+    const on = state?.enabled === true;
+    const problem = dailyTaskErrors.get(key) || '';
+    const toggle = document.createElement('button'); toggle.type = 'button'; toggle.dataset.dashboardKey = `strip-daily-${kind}`;
+    toggle.className = `dashboard-action toggle${problem || (on && state.status === 'error') ? ' warning' : ''}`;
+    setIcon(toggle, icon); toggle.setAttribute('aria-pressed', String(on));
+    toggle.disabled = dailyTaskInFlight.has(key) || !api;
+    toggle.setAttribute('aria-label', `${label} อัตโนมัติของ ${name}`);
+    toggle.title = `${hint}: ${on ? 'เปิด' : 'ปิด'} (กดเพื่อ${on ? 'ปิด' : 'เปิด'})${on ? `\n${dailyTaskText(state)}` : ''}${problem ? `\n⚠ ${problem}` : ''}`;
+    return toggle;
+  });
+  // Other players: on = the game's cheap look (no names, no skill effects), off = hidden. State is read from the game itself.
+  const playerDisplay = snapshot.data?.playerDisplay || '';
+  const playersOn = playerDisplay === 'minimal' || playerDisplay === 'all';
+  const playersProblem = playerDisplayErrors.get(profile.id) || '';
+  const playersToggle = document.createElement('button'); playersToggle.type = 'button'; playersToggle.dataset.dashboardKey = 'strip-players';
+  playersToggle.className = `dashboard-action toggle${playersProblem ? ' warning' : ''}`;
+  setIcon(playersToggle, 'users'); playersToggle.setAttribute('aria-pressed', String(playersOn));
+  playersToggle.disabled = !playerDisplay || playerDisplayInFlight.has(profile.id) || !api;
+  playersToggle.setAttribute('aria-label', `แสดงผู้เล่นคนอื่นแบบประหยัดของ ${name}`);
+  playersToggle.title = `แสดงผู้เล่นคนอื่นแบบประหยัด (ไม่มีชื่อและเอฟเฟกต์): ${!playerDisplay ? 'รอหน้าเกม' : playerDisplay === 'all' ? 'แสดงเต็ม (ตั้งไว้ในเกม · กดเพื่อซ่อน)' : playersOn ? 'เปิด (กดเพื่อซ่อน)' : 'ปิด (กดเพื่อแสดง)'}${playersProblem ? `\n⚠ ${playersProblem}` : ''}`;
+  const equipmentButton = document.createElement('button'); equipmentButton.type = 'button'; equipmentButton.className = 'dashboard-action'; equipmentButton.dataset.dashboardKey = 'strip-equipment';
+  setIcon(equipmentButton, 'shirt'); equipmentButton.title = 'ดูของสวมใส่ (อ่านจากหน้าอุปกรณ์ในเกม)';
+  equipmentButton.setAttribute('aria-label', `ดูของสวมใส่ของ ${name}`); equipmentButton.disabled = !api;
+  // One press = claim everything in the game's mailbox once (not a toggle).
+  const mailBusy = mailClaimInFlight.has(profile.id);
+  const mailProblem = mailClaimErrors.get(profile.id) || '';
+  const mailButton = document.createElement('button'); mailButton.type = 'button'; mailButton.dataset.dashboardKey = 'strip-mail';
+  mailButton.className = `dashboard-action${mailProblem ? ' warning' : ''}`;
+  if (mailBusy) mailButton.textContent = '…'; else setIcon(mailButton, 'mail');
+  mailButton.title = mailBusy ? 'กำลังรับของจากจดหมาย…' : `รับของทั้งหมดจากจดหมาย${mailProblem ? `\n⚠ ${mailProblem}` : ''}`;
+  mailButton.setAttribute('aria-label', `รับของทั้งหมดจากจดหมายของ ${name}`); mailButton.disabled = mailBusy || !api;
+  actions.append(resetButton, equipmentButton, mailButton, playersToggle, bossToggle, pkToggle, ...dailyToggles, farmButton);
   next.append(metrics, presetSelect, actions);
   if (!gameStrip.dataset.wired) {
     // Wired once: the synced nodes keep these listeners for every account.
@@ -1111,8 +1275,12 @@ function renderGameStrip() {
       if (!button || button.disabled || !accountId) return;
       const key = button.dataset.dashboardKey;
       if (key === 'strip-reset') void resetDashboardFarmMeter(accountId);
+      else if (key === 'strip-equipment') void openEquipment(accountId);
+      else if (key === 'strip-mail') void claimMail(accountId);
       else if (key === 'strip-world-boss') void setDashboardWorldBoss(accountId, button.getAttribute('aria-pressed') !== 'true');
       else if (key === 'strip-pk') void setDashboardPk(accountId, button.getAttribute('aria-pressed') !== 'true');
+      else if (key === 'strip-players') void setPlayerDisplay(accountId, button.getAttribute('aria-pressed') !== 'true');
+      else if (key.startsWith('strip-daily-')) void setDailyTask(accountId, key.slice('strip-daily-'.length), button.getAttribute('aria-pressed') !== 'true');
       else if (key === 'strip-farm') { const select = gameStrip.querySelector('select.game-strip-preset'); if (select?.value) void commandDashboardFarm(accountId, select.value); }
     });
     gameStrip.addEventListener('change', (event) => {
@@ -1131,6 +1299,9 @@ function renderGameStrip() {
 function setDashboard(snapshot) {
   if (!snapshot?.accountId || !profiles.some((profile) => profile.id === snapshot.accountId)) return;
   const previous = dashboardByAccount.get(snapshot.accountId) || {};
+  // The saved selection changed on the app side (e.g. the account's own farm point was just saved): follow it.
+  if (typeof snapshot.dashboardFarmPresetId === 'string' && typeof previous.dashboardFarmPresetId === 'string'
+    && snapshot.dashboardFarmPresetId !== previous.dashboardFarmPresetId) dashboardSelectedFarmPresetByAccount.delete(snapshot.accountId);
   dashboardByAccount.set(snapshot.accountId, { ...previous, ...snapshot,
     autoFarm: snapshot.autoFarm ?? previous.autoFarm,
     gameAuto: snapshot.gameAuto ? { ...(previous.gameAuto || {}), ...snapshot.gameAuto } : previous.gameAuto,
@@ -1168,6 +1339,56 @@ async function setDashboardGameAuto(accountId, enabled) {
       dashboardAutoInFlight.delete(accountId);
       dashboardAutoDesiredByAccount.delete(accountId);
     }
+    renderDashboard();
+  }
+}
+
+async function claimMail(accountId) {
+  if (!accountId || !api?.claimMail || mailClaimInFlight.has(accountId)) return;
+  mailClaimErrors.delete(accountId);
+  mailClaimInFlight.add(accountId);
+  renderDashboard();
+  try {
+    const result = await api.claimMail(accountId);
+    if (!result?.success) throw new Error(result?.message || 'รับของไม่สำเร็จ');
+  } catch (error) {
+    mailClaimErrors.set(accountId, error.message || 'รับของไม่สำเร็จ');
+  } finally {
+    mailClaimInFlight.delete(accountId);
+    renderDashboard();
+  }
+}
+
+async function setPlayerDisplay(accountId, shown) {
+  if (!accountId || !api?.setPlayerDisplay || playerDisplayInFlight.has(accountId)) return;
+  playerDisplayErrors.delete(accountId);
+  playerDisplayInFlight.add(accountId);
+  renderDashboard();
+  try {
+    const result = await api.setPlayerDisplay(accountId, shown === true);
+    if (!result?.success) throw new Error(result?.reason || 'ตั้งค่าไม่สำเร็จ');
+  } catch (error) {
+    playerDisplayErrors.set(accountId, error.message || 'ตั้งค่าไม่สำเร็จ');
+  } finally {
+    playerDisplayInFlight.delete(accountId);
+    renderDashboard();
+  }
+}
+
+async function setDailyTask(accountId, kind, enabled) {
+  const key = `${accountId}:${kind}`;
+  if (!accountId || !api?.setDailyTask || dailyTaskInFlight.has(key)) return;
+  dailyTaskErrors.delete(key);
+  dailyTaskInFlight.add(key);
+  renderDashboard();
+  try {
+    const result = await api.setDailyTask(accountId, kind, enabled === true);
+    if (!result?.success) throw new Error(`บันทึกการตั้งค่าไม่สำเร็จ (${result?.reason || 'unknown'})`);
+    setDashboard({ accountId, dailyTasks: result.dailyTasks });
+  } catch (error) {
+    dailyTaskErrors.set(key, error.message || 'บันทึกการตั้งค่าไม่สำเร็จ');
+  } finally {
+    dailyTaskInFlight.delete(key);
     renderDashboard();
   }
 }
@@ -1222,6 +1443,7 @@ async function setDashboardWorldBoss(accountId, enabled) {
 }
 
 const dashboardFarmErrorLabels = {
+  'account-farm-point-missing': 'บัญชีนี้ยังไม่ได้บันทึกจุดฟาร์ม',
   'world-boss-holding-auto': 'World Boss กำลังคุม Auto อยู่ (เข้าบอส/กำลังกลับจุดเดิม) รอให้กลับเสร็จก่อน',
   'in-dungeon': 'อยู่ในดันเจี้ยน ไม่เดินไปจุดฟาม',
   'party-sync-active': 'อยู่ใน Party Sync ไม่เข้า World Boss',
@@ -1382,6 +1604,9 @@ function renderAccounts(nextProfiles) {
   for (const id of dashboardWorldBossErrorByAccount.keys()) if (!ids.has(id)) dashboardWorldBossErrorByAccount.delete(id);
   for (const map of [dashboardPkDesiredByAccount, dashboardPkErrorByAccount]) for (const id of map.keys()) if (!ids.has(id)) map.delete(id);
   for (const id of dashboardPkInFlight) if (!ids.has(id)) dashboardPkInFlight.delete(id);
+  for (const id of playerDisplayErrors.keys()) if (!ids.has(id)) playerDisplayErrors.delete(id);
+  for (const id of mailClaimErrors.keys()) if (!ids.has(id)) mailClaimErrors.delete(id);
+  for (const key of dailyTaskErrors.keys()) if (!ids.has(key.slice(0, key.lastIndexOf(':')))) dailyTaskErrors.delete(key);
   if (!ids.has(activeAccountId)) activeAccountId = profiles[0]?.id || null;
   accountCount.textContent = `${profiles.length} บัญชี`;
   renderTabs();
@@ -1389,8 +1614,9 @@ function renderAccounts(nextProfiles) {
   renderDashboard();
 }
 
-function selectAccount(accountId) {
+function selectAccount(accountId, restoring = false) {
   if (!profiles.some((profile) => profile.id === accountId)) return;
+  if (restoring !== true) resetRestoreRun += 1;
   activeAccountId = accountId;
   showingDashboard = false;
   api?.setDashboardMode(false, activeAccountId);
@@ -1399,6 +1625,41 @@ function selectAccount(accountId) {
   renderTabs();
   renderPanel();
   focusAccountGame(accountId);
+}
+
+// After the reset button: open the accounts that were open before, one at a time (entering the game needs the
+// account on screen), then go back to the page the user was on. Any click on a tab or Dashboard ends it.
+const ENTRY_DONE_PHASES = new Set(['entered', 'already-in-game', 'manual-choice-needed', 'error', 'cancelled']);
+let resetRestoreRun = 0;
+async function restoreAccountsAfterReset() {
+  const restore = await api.takeResetRestore?.();
+  const accountIds = (restore?.accountIds || []).filter((id) => profiles.some((profile) => profile.id === id));
+  if (!accountIds.length) return;
+  const run = ++resetRestoreRun;
+  for (const accountId of accountIds) {
+    if (run !== resetRestoreRun) return;
+    if (!profiles.some((profile) => profile.id === accountId && !profile.gameOff)) continue; // removed or switched off meanwhile
+    selectAccount(accountId, true);
+    const deadline = Date.now() + 150_000;
+    while (run === resetRestoreRun && Date.now() < deadline && !ENTRY_DONE_PHASES.has(entryStatusByAccount.get(accountId)?.phase)) {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+  }
+  if (run === resetRestoreRun && restore.dashboard) showDashboard();
+}
+
+async function resetApp() {
+  const button = document.getElementById('reset-app');
+  showError(formError, '');
+  button.disabled = true;
+  try {
+    const result = await api.resetApp();
+    if (result?.success) return; // this page reloads by itself, the window stays open
+    showError(formError, result?.message || 'รีเซ็ตแอปไม่สำเร็จ');
+  } catch (error) {
+    showError(formError, error.message || 'รีเซ็ตแอปไม่สำเร็จ');
+  }
+  button.disabled = false;
 }
 
 function setAccountState(message) {
@@ -1495,6 +1756,7 @@ if (!api) {
 } else {
   addButton.addEventListener('click', addAccount);
   document.getElementById('reload-account').addEventListener('click', reloadAccount);
+  document.getElementById('game-off-open').addEventListener('click', () => { void setAccountGameOpen(activeAccountId, true); });
   document.getElementById('dashboard-farm-meter-reset-all').addEventListener('click', () => { void resetAllDashboardFarmMeters(); });
   document.getElementById('pk-list-open').addEventListener('click', () => api.openPkList());
   document.getElementById('pk-list-open-dashboard').addEventListener('click', () => api.openPkList());
@@ -1515,6 +1777,7 @@ if (!api) {
   });
   void refreshMemoryUsage();
   window.setInterval(() => { void refreshMemoryUsage(); }, 5000);
+  wireEquipment();
   document.getElementById('inventory-open').addEventListener('click', () => { void openInventory(); });
   document.getElementById('inventory-open-dashboard').addEventListener('click', () => { void openInventory(); });
   document.getElementById('inventory-close').addEventListener('click', closeInventory);
@@ -1522,6 +1785,9 @@ if (!api) {
   document.getElementById('sell-close').addEventListener('click', closeSell);
   document.getElementById('triage-open').addEventListener('click', () => { closeInventory(); void openTriage(); });
   document.getElementById('triage-close').addEventListener('click', closeTriage);
+  document.getElementById('set-builder-open').addEventListener('click', () => { closeInventory(); void openSetBuilder(); });
+  document.getElementById('set-builder-close').addEventListener('click', closeSetBuilder);
+  setBuilderDialog.addEventListener('cancel', () => { api.setRendererOverlay(false); requestLayout(); });
   document.getElementById('triage-refresh').addEventListener('click', () => { void triageView.refresh(); });
   triageDialog.addEventListener('cancel', () => { api.setRendererOverlay(false); requestLayout(); });
   document.getElementById('stats-open-dashboard').addEventListener('click', () => { void openStats(); });
@@ -1536,7 +1802,7 @@ if (!api) {
   document.getElementById('stats-refresh').addEventListener('click', () => { void statsView.refresh(); });
   statsDialog.addEventListener('cancel', () => { window.clearInterval(statsRefreshTimer); statsRefreshTimer = null; api.setRendererOverlay(false); requestLayout(); });
   sellDialog.addEventListener('cancel', () => { api.setRendererOverlay(false); requestLayout(); });
-  document.getElementById('inventory-sync').addEventListener('click', () => { void syncInventory(); });
+  document.getElementById('inventory-sync').addEventListener('click', () => { void inventoryView.sync(); });
   inventoryDialog.addEventListener('cancel', () => { api.setRendererOverlay(false); requestLayout(); });
   inventoryDialog.addEventListener('click', (event) => {
     // Close only on a real backdrop click: event.target is the dialog for its own padding too (e.g. around the status line).
@@ -1613,12 +1879,15 @@ if (!api) {
   }).then(({ diagnostics, maintenance }) => {
     applyDiagnostics(diagnostics);
     for (const status of maintenance || []) setDashboardMaintenance(status);
+    void restoreAccountsAfterReset().catch((error) => showError(formError, error.message || 'เปิดบัญชีกลับหลังรีเซ็ตไม่สำเร็จ'));
   }).catch((error) => {
     showError(formError, error.message || 'โหลดบัญชีไม่สำเร็จ');
   });
 }
 
-document.getElementById('show-dashboard-nav').addEventListener('click', () => { showingDashboard = true; void api?.activateAccount(null); api?.setDashboardMode(true, activeAccountId); renderPanel(); renderDashboard(); });
+function showDashboard() { showingDashboard = true; void api?.activateAccount(null); api?.setDashboardMode(true, activeAccountId); renderPanel(); renderDashboard(); }
+document.getElementById('show-dashboard-nav').addEventListener('click', () => { resetRestoreRun += 1; showDashboard(); });
+document.getElementById('reset-app').addEventListener('click', () => { if (api?.resetApp) void resetApp(); });
 window.setInterval(renderDashboard, 3000);
 
 window.setInterval(() => accountTabs.tickBuffOverlays(Date.now()), 1000);

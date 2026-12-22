@@ -85,3 +85,24 @@ test('dashboard command restores prior account settings when controller rejects 
   assert.deepEqual(records.persisted[1], before);
   assert.equal(options.inFlight.size, 0);
 });
+
+test('dashboard command with the account point walks to the saved point without overwriting it', async () => {
+  const { ACCOUNT_FARM_POINT_ID } = require('../desktop/farm-presets-store.cjs');
+  const { options, profile, records } = command({ presetId: ACCOUNT_FARM_POINT_ID });
+  const before = JSON.parse(JSON.stringify(profile.automation));
+  const result = await executeDashboardFarmCommand(options);
+  assert.equal(result.success, true);
+  assert.equal(result.presetName, 'จุดของบัญชี');
+  assert.deepEqual(profile.automation, before);
+  assert.deepEqual(records.executions[0].automation.farmPoint, { mapKey: 'old', x: 1, y: 1 });
+});
+
+test('dashboard command with the account point fails when the account has no saved point', async () => {
+  const { ACCOUNT_FARM_POINT_ID } = require('../desktop/farm-presets-store.cjs');
+  const { options, profile, records } = command({ presetId: ACCOUNT_FARM_POINT_ID });
+  delete profile.automation.farmPoint;
+  const result = await executeDashboardFarmCommand(options);
+  assert.equal(result.success, false);
+  assert.equal(result.reason, 'account-farm-point-missing');
+  assert.equal(records.executions.length, 0);
+});

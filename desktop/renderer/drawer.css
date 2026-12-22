@@ -264,3 +264,27 @@ button[aria-pressed="false"]:has(> .icon-chevron-left) .icon-svg, .account-auto-
 .world-boss-checklist li[data-status="ok"] { color: #9fd7ad; }
 .world-boss-checklist li[data-status="fail"] { color: #f5c679; }
 .world-boss-checklist li[data-status="doing"] { color: #8fc1f5; }
+
+/* Passive sets */
+.drawer-tabs [data-function-tab="passive"] { position: relative; background: #3a52a0; border-color: #3a52a0; color: #fff; }
+.drawer-tabs [data-function-tab="passive"][aria-expanded="false"] { background: transparent; border-color: #93a8ff; color: #93a8ff; }
+.passive-set-badge { position: absolute; top: 2px; right: 2px; min-width: 16px; padding: 0 4px; border-radius: 999px; background: #93a8ff; color: #0b1118; font-size: 11px; line-height: 16px; text-align: center; }
+.passive-presets { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin-bottom: 8px; }
+.passive-presets button { min-width: 0; min-height: 32px; padding: 4px 6px; font-size: 11px; }
+.passive-presets button[aria-pressed="true"] { border-color: #93a8ff; background: #202d57; color: #fff; }
+.passive-sets { display: grid; gap: 8px; }
+.passive-set { padding: 8px; border: 1px solid #2a394a; border-radius: 9px; background: #0d151e; }
+.passive-set.editing { border-color: #93a8ff; }
+.passive-set-head { display: flex; align-items: center; gap: 6px; margin-bottom: 7px; }
+.passive-set-head button { min-height: 28px; padding: 3px 9px; font-size: 11px; }
+.passive-set-head .passive-set-name { flex: 1; min-width: 0; overflow: hidden; text-align: left; text-overflow: ellipsis; white-space: nowrap; font-weight: 700; }
+.passive-set-name[aria-pressed="true"] { border-color: #93a8ff; }
+.passive-slots { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+.passive-tile { display: grid; justify-items: center; align-content: start; gap: 3px; min-width: 0; min-height: 66px; padding: 5px 2px; font-size: 10px; line-height: 1.2; }
+.passive-tile img { width: 34px; height: 34px; object-fit: contain; }
+.passive-tile span { max-width: 100%; overflow-wrap: anywhere; }
+.passive-tile.empty { align-content: center; border-style: dashed; color: #71849b; }
+.passive-tile.blocked { opacity: .5; }
+.passive-tile[aria-pressed="true"] { border-color: #93a8ff; background: #202d57; }
+.passive-picker h4 { margin: 10px 0 5px; color: #9cc4ff; font-size: 11px; }
+#passive-state { white-space: pre-line; }

@@ -204,6 +204,7 @@ const DASHBOARD_POLL_SCRIPT = `(() => {
     townReviveVisible, reviveHereVisible,
     location: mapName && coords && [x, y].every((value) => Number.isFinite(value) && value >= 0 && value <= 100)
       ? { mapName, mapTip, mapKey: rawMapKey && rawMapKey !== '-' ? rawMapKey : mapName, x, y, channel, channelType } : null,
+    playerDisplay: document.getElementById('player-display')?.value || '',
     premiumTexts, farmMeter, statusDerived, sampledAt: new Date().toISOString() };
 })()`;
 
@@ -267,6 +268,7 @@ function normalizeDashboardData(data, now = Date.now()) {
     foeDomChangedAt: typeof data.foeDomChangedAt === 'string' ? data.foeDomChangedAt : null,
     screenSaver: data.screenSaver === true ? true : data.screenSaver === false ? false : null,
     foesAvailable: data.foesAvailable === true,
+    playerDisplay: ['all', 'minimal', 'hidden'].includes(data.playerDisplay) ? data.playerDisplay : '',
     deathPk: data.deathPk === true, deathPkLog: typeof data.deathPkLog === 'string' ? data.deathPkLog.slice(0, 300) : '',
     characterName: typeof data.characterName === 'string' ? data.characterName.trim().slice(0, 48) : '',
     className: typeof data.className === 'string' ? data.className.trim().slice(0, 48) : '',

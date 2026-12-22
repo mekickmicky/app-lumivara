@@ -1,4 +1,7 @@
 const { randomUUID } = require('node:crypto');
+
+// Dashboard selection value meaning "use this account's own saved farm point" instead of a shared preset.
+const ACCOUNT_FARM_POINT_ID = '__account__';
 const fs = require('node:fs/promises');
 const path = require('node:path');
 
@@ -53,4 +56,4 @@ async function writeSharedFarmPresets(filePath, presets, fileSystem = fs) {
   await fileSystem.rename(tempPath, filePath);
 }
 
-module.exports = { normalizeSharedFarmPresets, applyFarmPreset, readSharedFarmPresets, writeSharedFarmPresets };
+module.exports = { ACCOUNT_FARM_POINT_ID, normalizeSharedFarmPresets, applyFarmPreset, readSharedFarmPresets, writeSharedFarmPresets };

@@ -24,7 +24,10 @@ const ENTRY_GIVE_UP_MS = 150_000;
 const MAX_ENTRY_ATTEMPTS = 50; // socket only, resent every ENTRY_RESEND_MS until ENTRY_GIVE_UP_MS
 const ENTRY_RESEND_MS = 3000;
 const BOSS_HP_STALL_MS = 15_000;
-const BOSS_CENTRE_MIN_Y = 35; // user 2026-12-21: boss room centre = minimap Y >= 35, reached by holding W
+const REVIVE_SETTLE_MS = 3000;
+const BOSS_GONE_EXIT_MS = 20_000; // user 2026-12-22: boss gone from the room this long = round over, even if the API still says active
+
+const BOSS_CENTRE_MAX_Y = 37; // user 2026-12-22: room centre is minimap Y ~35 (spawn ~56); W lowers Y; at most 37 counts as there
 // While the game is loading a map (likely the boss room) the entry give-up waits, up to this much longer.
 const ENTRY_LOADING_GRACE_MS = 60_000;
 // An event whose entry failed (never got into the room) is tried this many more times before it is latched as done.
@@ -156,6 +159,14 @@ function createWorldBossController({ request, report = () => {}, log = () => {},
       if (!state.statusAvailable || !state.quotaAvailable || !quota) { dataFailures += 1; throw new Error('world-boss-data-unavailable'); }
       dataFailures = 0;
 
+      // In the boss room (by the on-screen map name) with no round of ours running: the round is over or was
+      // already done. Leave the room instead of standing there (user 2026-12-22).
+      if (state.room === true && state.roomConfirmed === true && (!active || (eventKey && eventKey === completedEventKey) || completedEventKey === 'latch:completed')) {
+        stepOnce('leftover-room-exit', 'warning', 'อยู่ในห้องบอสแต่ไม่มีรอบที่ต้องตีแล้ว · ออกจากห้อง');
+        const exited = await call('worldBossExit', {}, token).catch((failure) => ({ success: false, reason: failure?.message }));
+        publish('WAITING_FOR_EXIT', exited?.exited === true ? 'leftover-room-exited' : (exited?.reason || 'leftover-room-exit-pending'));
+        return;
+      }
       if (!active) {
         if (eventWasActive) stepOnce('', 'info', 'World Boss จบรอบแล้ว');
         stepsDone.clear();
@@ -247,6 +258,7 @@ function createWorldBossController({ request, report = () => {}, log = () => {},
   let bossHpSince = 0;
   // Walk to the boss after entering, after a revive, when our % stalls, or when Auto drags the character away.
   let needCenter = true;
+  let reviveSettleUntil = 0; let centreReadyHits = 0; let bossGoneSince = 0;
   let walkLeg = 1; let walkStalls = 0; let walkLastDistance = null; let walkNote = ''; let lastTargetName = ''; let walkSentAt = 0;
   let bossHpLast = -Infinity; // last seen contribution %
   const checkStates = new Map();
@@ -272,6 +284,9 @@ function createWorldBossController({ request, report = () => {}, log = () => {},
     if (result?.success) {
       if (attempt > 0) stepOnce('', 'info', `ฟื้นในห้องบอสสำเร็จ (ครั้งที่ ${reviveAttempts})`);
       stepOnce('', 'info', 'ข้อ 2: ฟื้นแล้ว · ลูปจะเช็กตำแหน่ง (ข้อ 4) และ Auto (ข้อ 5) ต่อเอง');
+      // Revive puts the character back at the room's start point: give the HUD time to show the new spot,
+      // then walk to the centre again (a stale Y read right after revive used to count as "already there").
+      reviveSettleUntil = now() + REVIVE_SETTLE_MS; centreReadyHits = 0;
       checkStates.delete('position'); checkStates.delete('auto'); bossHpSince = 0; needCenter = true; walkLastDistance = null; walkStalls = 0; walkLeg = 1; walkNote = ''; walkSentAt = 0;
       publish('REVIVING', result.reason || 'world-boss-revived');
       return;
@@ -352,7 +367,9 @@ function createWorldBossController({ request, report = () => {}, log = () => {},
           publish('WAITING_FOR_EXIT', exited.reason || 'world-boss-exit-unconfirmed');
           return;
         }
-      } else if (state.sceneReady !== true) {
+      } else if (state.sceneReady !== true && !(state.uiMap && !/breach/i.test(state.uiMap))) {
+        // Out of the room is read from the on-screen map name; the scene is often unreadable (user 2026-12-22:
+        // left the room, transaction stayed in EXITING and the tab would not unlock).
         publish('WAITING_FOR_EXIT', 'world-boss-exit-unconfirmed');
         return;
       }
@@ -412,6 +429,28 @@ function createWorldBossController({ request, report = () => {}, log = () => {},
         await restoreTransaction(token);
         return;
       }
+      // The status API can stay "active" after the boss died (user 2026-12-22), and a character that never got
+      // the reward would then stay in the room. At the centre the boss is always in the scene: if it has been
+      // gone for BOSS_GONE_EXIT_MS, the round is over, so leave.
+      const atCentre = Number.isFinite(state.y) && state.y <= BOSS_CENTRE_MAX_Y && state.lifeState !== 'dead';
+      // Only when the game scene is readable: an unreadable scene has no mobs at all (00:02 round: false exit, job
+      // switched back before the reward).
+      if (state.roomConfirmed === true && atCentre && state.sceneReady === true && state.bossInScene === false) {
+        if (!bossGoneSince) bossGoneSince = now();
+      } else bossGoneSince = 0;
+      if (bossGoneSince && now() - bossGoneSince >= BOSS_GONE_EXIT_MS) {
+        bossGoneSince = 0;
+        stepOnce('boss-gone-exit', 'warning', `ไม่เห็นตัวบอสในห้อง ${BOSS_GONE_EXIT_MS / 1000} วินาที · ถือว่าจบรอบ ออกจากห้องและกลับจุดฟาร์ม`);
+        qualifyingSince = 0;
+        qualifyingLastReadAt = 0;
+        transaction.stage = 'EXITING';
+        publish('EXITING', 'world-boss-not-in-room');
+        const exited = await exitRoom(token);
+        if (exited.room === true || exited.exited !== true) { publish('WAITING_FOR_EXIT', exited.reason || 'world-boss-exit-unconfirmed'); return; }
+        transaction.stage = 'RETURNING';
+        await restoreTransaction(token);
+        return;
+      }
       if (!enabled) {
         qualifyingSince = 0;
         qualifyingLastReadAt = 0;
@@ -467,22 +506,32 @@ function createWorldBossController({ request, report = () => {}, log = () => {},
         return; // next tick reads a fresh state
       }
       // In-room loop (user plan 2026-12-17): one ordered check per tick, act on the first one that fails.
-      // 4. Position (user 2026-12-21): hold W until the minimap Y is at least BOSS_CENTRE_MIN_Y (the room centre).
+      // 4. Position (user 2026-12-22): hold W while the minimap Y is above BOSS_CENTRE_MAX_Y (the room centre); checked every tick.
       //    The minimap/navigation walk never reached the centre. W stays held while Auto is on, and the Auto
       //    check (step 5) still runs every tick, so walking does not end the tick.
-      const walkingToCentre = needCenter || !(Number.isFinite(state.y) && state.y >= BOSS_CENTRE_MIN_Y);
+      const walkingToCentre = needCenter || !(Number.isFinite(state.y) && state.y <= BOSS_CENTRE_MAX_Y);
       let holdingW = false;
+      if (now() < reviveSettleUntil) {
+        publish('FIGHTING', 'revived-waiting-for-respawn-position');
+        return;
+      }
       if (walkingToCentre) {
-        const walk = await call('worldBossHoldW', { minY: BOSS_CENTRE_MIN_Y }, token).catch((failure) => ({ success: false, reason: failure?.message || 'world-boss-hold-w-failed' }));
+        const walk = await call('worldBossHoldW', { maxY: BOSS_CENTRE_MAX_Y }, token).catch((failure) => ({ success: false, reason: failure?.message || 'world-boss-hold-w-failed' }));
         if (!live(token)) return;
+        if (walk?.success && walk.ready === true && reviveSettleUntil && centreReadyHits < 1) {
+          // First Y >= centre read after a revive: confirm it on the next tick before trusting it.
+          centreReadyHits += 1;
+          publish('FIGHTING', `revived-confirming-position y=${walk.y ?? '?'}`);
+          return;
+        }
         if (walk?.success && walk.ready === true) {
-          needCenter = false; walkNote = '';
-          check('position', true, '', `ข้อ 4: ถึงจุดกลางห้องแล้ว (Y ${walk.y ?? '?'} ≥ ${BOSS_CENTRE_MIN_Y})`);
+          needCenter = false; walkNote = ''; reviveSettleUntil = 0; centreReadyHits = 0;
+          check('position', true, '', `ข้อ 4: ถึงจุดกลางห้องแล้ว (Y ${walk.y ?? '?'} ≤ ${BOSS_CENTRE_MAX_Y})`);
           try { step('info', `ข้อ 4 · ถึงจุดกลางห้องแล้ว · Y ${walk.y ?? '?'}`, 'walk-center'); } catch (failure) { log(`world boss step log failed: ${failure?.message || failure}`); }
         } else {
           holdingW = walk?.success === true;
           checkStates.set('position', false);
-          const note = walk?.success ? `ข้อ 4 · กด W เดินไปจุดกลางห้อง · Y ${walk.y ?? '?'} (ต้อง ≥ ${BOSS_CENTRE_MIN_Y})`
+          const note = walk?.success ? `ข้อ 4 · กด W เดินไปจุดกลางห้อง · Y ${walk.y ?? '?'} (ต้อง ≤ ${BOSS_CENTRE_MAX_Y})`
             : `ข้อ 4 · กด W เดินไปจุดกลางห้องไม่ได้ (${walk?.reason || 'unknown'})`;
           // Log when what is happening changes, not every tick.
           const noteKey = note.replace(/Y [\d.?]+ /, '');
@@ -508,19 +557,7 @@ function createWorldBossController({ request, report = () => {}, log = () => {},
         return;
       }
       if (autoWanted()) check('auto', true, '', 'ข้อ 5: Auto เปิดอยู่');
-      // 6. Really hitting the boss (user 2026-12-17): many players hit it, so boss HP always drops. Our own
-      //    contribution % must rise; if it does not move for 15s the character is not attacking.
-      if (!holdingW && autoWanted() && Number.isFinite(state.contributionPercent)) {
-        if (!bossHpSince || state.contributionPercent > bossHpLast) { bossHpSince = now(); bossHpLast = state.contributionPercent; check('hitting', true, '', `ข้อ 6: % ของเราขยับ (${state.contributionPercent}%) · กำลังตี`); }
-        else if (now() - bossHpSince >= BOSS_HP_STALL_MS) {
-          check('hitting', false, `ข้อ 6: % ของเราไม่ขยับ ${BOSS_HP_STALL_MS / 1000} วินาที (${state.contributionPercent}%) · เช็กตำแหน่งจุดกลางห้องใหม่`);
-          // Re-check the centre position (step 4 holds W again if Y dropped below the centre).
-          bossHpSince = now(); bossHpLast = state.contributionPercent;
-          needCenter = true; walkLastDistance = null; walkStalls = 0; walkLeg = 1;
-          publish('FIGHTING', 'contribution-stalled');
-          return;
-        }
-      }
+      // 6. (removed 2026-12-22, user: ignore our %, only the reward mark matters)
       // The combat and navigation actions may take time; only start/continue the timer
       // from a fresh, fully readable state after they finish.
       const fresh = await call('worldBossState', {}, token);
@@ -536,15 +573,13 @@ function createWorldBossController({ request, report = () => {}, log = () => {},
         await reviveInRoom(token);
         return;
       }
-      if (!fresh.statusAvailable || !fresh.quotaAvailable) {
-        qualifyingSince = 0;
-        qualifyingLastReadAt = 0;
-        publish('FIGHTING', 'world-boss-data-unavailable');
-        return;
-      }
-      const eventEndedFresh = fresh.status?.on === false || Boolean(fresh.status?.current?.fell) || Boolean(fresh.status?.current?.outcome);
+      // The status/quota API fails often with many accounts (00:02 round 2026-12-22: every other second), and
+      // each failure restarted the 10 s reward wait so it never finished. The reward mark is read from the
+      // screen, so the API is only needed to see the event end.
+      const eventEndedFresh = fresh.statusAvailable === true && (fresh.status?.on === false || Boolean(fresh.status?.current?.fell) || Boolean(fresh.status?.current?.outcome));
       const percent = fresh.contributionPercent;
-      const qualifies = fresh.lifeState === 'alive' && fresh.rewardEligible === true && Number.isFinite(percent) && percent >= 2;
+      // User 2026-12-22: no 2% minimum any more; the game's "✓ ได้รับรางวัล" mark is enough.
+      const qualifies = fresh.lifeState === 'alive' && fresh.rewardEligible === true;
       if (eventEndedFresh) {
         qualifyingSince = 0;
         qualifyingLastReadAt = 0;
@@ -566,7 +601,7 @@ function createWorldBossController({ request, report = () => {}, log = () => {},
         if (!qualifyingSince) qualifyingSince = now();
         qualifyingLastReadAt = now();
         publish('QUALIFYING');
-        stepOnce('qualifying', 'info', `ได้สิทธิ์รับรางวัลแล้ว (${percent}%) · รอยืนยัน 10 วินาที`);
+        stepOnce('qualifying', 'info', `ได้สิทธิ์รับรางวัลแล้ว${Number.isFinite(percent) ? ` (${percent}%)` : ''} · รอยืนยัน 10 วินาที`);
         if (now() - qualifyingSince < QUALIFY_MS) return;
         stepOnce('qualified', 'info', 'ยืนยันสิทธิ์รับรางวัลครบ 10 วินาที');
       } else {

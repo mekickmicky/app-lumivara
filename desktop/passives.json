@@ -1,0 +1,761 @@
+{
+  "source": "https://lumivaraonline.com/wiki/#skills",
+  "capturedAt": "2026-12-22",
+  "imageBase": "https://lumivaraonline.com/",
+  "slotsPerSet": 4,
+  "setsPerClass": 3,
+  "classes": {
+    "acolyte": "Cleric",
+    "angler": "Angler",
+    "archer": "Archer",
+    "battlechef": "Battle Chef",
+    "berserker": "Blood Cutting",
+    "harvestknight": "HarvestKnight",
+    "ironfist": "Iron Fist",
+    "kensei": "Kensei",
+    "king": "The King",
+    "mage": "Mage",
+    "mamushi": "Mamushi",
+    "mechanist": "Mechanist",
+    "merchant": "Merchant",
+    "necromancer": "Wicked Necromancer",
+    "nekobaku": "Nekobaku",
+    "novice": "Novice",
+    "plaguedoctor": "Plague Doctor",
+    "sinister": "Sinister",
+    "spellblade": "Spellblade",
+    "swordman": "Swordsman",
+    "templar": "Templar",
+    "thief": "Thief"
+  },
+  "passives": {
+    "blessedjudgment": {
+      "name": "Blessed Searing Judgment",
+      "classId": "acolyte",
+      "jobLevel": 3,
+      "use": "slot",
+      "image": "skills/blessedjudgment-transparent-v3.webp"
+    },
+    "lowerresist": {
+      "name": "Shadow Spirit",
+      "classId": "necromancer",
+      "jobLevel": 7,
+      "use": "slot",
+      "image": "skills/lowerresist-transparent-v3.webp"
+    },
+    "swordmastery": {
+      "name": "Close-Combat Mastery",
+      "classId": "swordman",
+      "jobLevel": 2,
+      "use": "slot",
+      "image": "skills/swordmastery-transparent-v3.webp"
+    },
+    "hprecovery": {
+      "name": "Vigor",
+      "classId": "swordman",
+      "jobLevel": 4,
+      "use": "slot",
+      "image": "skills/hprecovery-transparent-v3.webp"
+    },
+    "sp_recovery": {
+      "name": "Meditation",
+      "classId": "mage",
+      "jobLevel": 2,
+      "use": "slot",
+      "image": "skills/sp_recovery-transparent-v3.webp"
+    },
+    "owleye": {
+      "name": "Keen Eye",
+      "classId": "archer",
+      "jobLevel": 2,
+      "use": "slot",
+      "image": "skills/owleye-transparent-v3.webp"
+    },
+    "vultureeye": {
+      "name": "Far Sight",
+      "classId": "archer",
+      "jobLevel": 4,
+      "use": "slot",
+      "image": "skills/vultureeye-transparent-v3.webp"
+    },
+    "demonbane": {
+      "name": "Sacred & Divine",
+      "classId": "acolyte",
+      "jobLevel": 4,
+      "use": "slot",
+      "image": "skills/demonbane-transparent-v3.webp"
+    },
+    "lightshadow": {
+      "name": "Light & Shadow",
+      "classId": "acolyte",
+      "jobLevel": 1,
+      "use": "slot",
+      "image": "skills/lightshadow-transparent-v3.webp"
+    },
+    "discount": {
+      "name": "Haggler & Markup",
+      "classId": "merchant",
+      "jobLevel": 2,
+      "use": "always",
+      "image": "skills/discount-transparent-v3.webp"
+    },
+    "overcharge": {
+      "name": "Treasury Vitality",
+      "classId": "merchant",
+      "jobLevel": 4,
+      "use": "slot",
+      "image": "skills/overcharge-transparent-v3.webp"
+    },
+    "doubleattack": {
+      "name": "Twin Strike",
+      "classId": "thief",
+      "jobLevel": 2,
+      "use": "slot",
+      "image": "skills/doubleattack-transparent-v3.webp"
+    },
+    "improvedodge": {
+      "name": "Fleet Foot",
+      "classId": "thief",
+      "jobLevel": 4,
+      "use": "slot",
+      "image": "skills/improvedodge-transparent-v3.webp"
+    },
+    "ironbody": {
+      "name": "Iron Body",
+      "classId": "swordman",
+      "jobLevel": 9,
+      "use": "slot",
+      "image": "skills/ironbody-transparent-v3.webp"
+    },
+    "mentality": {
+      "name": "Mentality",
+      "classId": "mage",
+      "jobLevel": 9,
+      "use": "slot",
+      "image": "skills/mentality-transparent-v3.webp"
+    },
+    "weighttraining": {
+      "name": "Weight Training",
+      "classId": "merchant",
+      "jobLevel": 9,
+      "use": "slot",
+      "image": "skills/weighttraining-transparent-v3.webp"
+    },
+    "venommastery": {
+      "name": "Venom Mastery",
+      "classId": "mamushi",
+      "jobLevel": 2,
+      "use": "slot",
+      "image": "skills/venommastery-transparent-v3.webp"
+    },
+    "numbingtoxin": {
+      "name": "Numbing Toxin",
+      "classId": "mamushi",
+      "jobLevel": 4,
+      "use": "slot",
+      "image": "skills/numbingtoxin-transparent-v3.webp"
+    },
+    "predator": {
+      "name": "Predator's Patience",
+      "classId": "mamushi",
+      "jobLevel": 9,
+      "use": "slot",
+      "image": "skills/predator-transparent-v3.webp"
+    },
+    "katanamastery": {
+      "name": "Katana Mastery",
+      "classId": "kensei",
+      "jobLevel": 2,
+      "use": "own-class",
+      "image": "skills/katanamastery-transparent-v3.webp"
+    },
+    "shukuchi": {
+      "name": "Shukuchi",
+      "classId": "kensei",
+      "jobLevel": 4,
+      "use": "slot",
+      "image": "skills/shukuchi-transparent-v3.webp"
+    },
+    "zanshin": {
+      "name": "Zanshin",
+      "classId": "kensei",
+      "jobLevel": 9,
+      "use": "slot",
+      "image": "skills/zanshin-transparent-v3.webp"
+    },
+    "fatalsense": {
+      "name": "Fatal Sense",
+      "classId": "thief",
+      "jobLevel": 9,
+      "use": "slot",
+      "image": "skills/fatalsense-transparent-v3.webp"
+    },
+    "alchemymastery": {
+      "name": "Alchemy Mastery",
+      "classId": "nekobaku",
+      "jobLevel": 2,
+      "use": "slot",
+      "image": "skills/alchemymastery-transparent-v3.webp"
+    },
+    "ninelives": {
+      "name": "Feline Miracle",
+      "classId": "nekobaku",
+      "jobLevel": 4,
+      "use": "slot",
+      "image": "skills/ninelives-neko-rework-v1.webp"
+    },
+    "catreflex": {
+      "name": "Chaotic Whiskers",
+      "classId": "nekobaku",
+      "jobLevel": 9,
+      "use": "own-class",
+      "image": "skills/catreflex-neko-rework-v1.webp"
+    },
+    "ironhide": {
+      "name": "Three-Step Stalking",
+      "classId": "ironfist",
+      "jobLevel": 2,
+      "use": "slot",
+      "image": "skills/ironhide-transparent-v3.webp"
+    },
+    "fivetriple": {
+      "name": "Indestructible Stance",
+      "classId": "ironfist",
+      "jobLevel": 4,
+      "use": "slot",
+      "image": "skills/fivetriple-transparent-v3.webp"
+    },
+    "vanguard": {
+      "name": "Hemp-Bound Knuckles",
+      "classId": "ironfist",
+      "jobLevel": 9,
+      "use": "own-class",
+      "image": "skills/vanguard-transparent-v3.webp"
+    },
+    "blackrestore": {
+      "name": "Black Restore",
+      "classId": "necromancer",
+      "jobLevel": 3,
+      "use": "own-class",
+      "image": "skills/blackrestore-transparent-v3.webp"
+    },
+    "summonmastery": {
+      "name": "Summon Mastery",
+      "classId": "necromancer",
+      "jobLevel": 5,
+      "use": "own-class",
+      "image": "skills/summonmastery-transparent-v3.webp"
+    },
+    "peratio": {
+      "name": "Fair Value",
+      "classId": "king",
+      "jobLevel": 3,
+      "use": "slot",
+      "image": "skills/peratio-transparent-v3.webp"
+    },
+    "priceceiling": {
+      "name": "HFT",
+      "classId": "king",
+      "jobLevel": 5,
+      "use": "slot",
+      "image": "skills/priceceiling-transparent-v3.webp"
+    },
+    "dogseye": {
+      "name": "Dog's Eye",
+      "classId": "sinister",
+      "jobLevel": 5,
+      "use": "own-class",
+      "image": "skills/dogseye-transparent-v3.webp"
+    },
+    "dogsbane": {
+      "name": "Horizon Breaker",
+      "classId": "sinister",
+      "jobLevel": 7,
+      "use": "slot",
+      "image": "skills/dogsbane-horizon-v1.webp"
+    },
+    "poonstrike": {
+      "name": "Poon-poon's Strike",
+      "classId": "sinister",
+      "jobLevel": 9,
+      "use": "slot",
+      "image": "skills/poonstrike-transparent-v3.webp"
+    },
+    "callpoon": {
+      "name": "Call of Poon-poon",
+      "classId": "sinister",
+      "jobLevel": 1,
+      "use": "slot",
+      "image": "skills/callpoon-transparent-v3.webp"
+    },
+    "templarmastery": {
+      "name": "Templar Mastery",
+      "classId": "templar",
+      "jobLevel": 5,
+      "use": "slot",
+      "image": "skills/templarmastery-transparent-v3.webp"
+    },
+    "bastionshield": {
+      "name": "Bastion Shield",
+      "classId": "templar",
+      "jobLevel": 9,
+      "use": "slot",
+      "image": "skills/bastionshield-transparent-v3.webp"
+    },
+    "undyingdawn": {
+      "name": "Undying Dawn",
+      "classId": "templar",
+      "jobLevel": 1,
+      "use": "own-class",
+      "image": "skills/undyingdawn-transparent-v3.webp"
+    },
+    "anglingmastery": {
+      "name": "Angling Mastery",
+      "classId": "angler",
+      "jobLevel": 4,
+      "use": "own-class",
+      "image": "skills/anglingmastery-transparent-v3.webp"
+    },
+    "tighttension": {
+      "name": "Tight Tension",
+      "classId": "angler",
+      "jobLevel": 6,
+      "use": "slot",
+      "image": "skills/tighttension-transparent-v3.webp"
+    },
+    "barbedhook": {
+      "name": "Barbed Hook",
+      "classId": "angler",
+      "jobLevel": 7,
+      "use": "slot",
+      "image": "skills/barbedhook-transparent-v3.webp"
+    },
+    "whirlpoolcast": {
+      "name": "Whirlpool Cast",
+      "classId": "angler",
+      "jobLevel": 8,
+      "use": "slot",
+      "image": "skills/whirlpoolcast-transparent-v3.webp"
+    },
+    "fishingjob": {
+      "name": "Fishing Job",
+      "classId": "angler",
+      "jobLevel": 1,
+      "use": "always",
+      "image": "skills/fishingjob-transparent-v3.webp"
+    },
+    "whetstoneexpert": {
+      "name": "Whetstone Expert",
+      "classId": "harvestknight",
+      "jobLevel": 4,
+      "use": "slot",
+      "image": "skills/whetstoneexpert-transparent-v3.webp"
+    },
+    "enduringwill": {
+      "name": "Enduring Will",
+      "classId": "harvestknight",
+      "jobLevel": 6,
+      "use": "slot",
+      "image": "skills/enduringwill-transparent-v3.webp"
+    },
+    "reapingorbit": {
+      "name": "Reaping Orbit",
+      "classId": "harvestknight",
+      "jobLevel": 7,
+      "use": "slot",
+      "image": "skills/reapingorbit-transparent-v3.webp"
+    },
+    "ironharvest": {
+      "name": "Iron Harvest",
+      "classId": "harvestknight",
+      "jobLevel": 8,
+      "use": "slot",
+      "image": "skills/ironharvest-transparent-v3.webp"
+    },
+    "farmingjob": {
+      "name": "Farming Job",
+      "classId": "harvestknight",
+      "jobLevel": 1,
+      "use": "always",
+      "image": "skills/farmingjob-transparent-v3.webp"
+    },
+    "bloodrestore": {
+      "name": "Blood Restore",
+      "classId": "berserker",
+      "jobLevel": 4,
+      "use": "own-class",
+      "image": "skills/bloodrestore-transparent-v3.webp"
+    },
+    "axemastery": {
+      "name": "Axe Mastery",
+      "classId": "berserker",
+      "jobLevel": 6,
+      "use": "own-class",
+      "image": "skills/axemastery-transparent-v3.webp"
+    },
+    "bleedmastery": {
+      "name": "Bleed Mastery",
+      "classId": "berserker",
+      "jobLevel": 7,
+      "use": "own-class",
+      "image": "skills/bleedmastery-transparent-v3.webp"
+    },
+    "crimsonhelix": {
+      "name": "Crimson Helix",
+      "classId": "berserker",
+      "jobLevel": 8,
+      "use": "slot",
+      "image": "skills/crimsonhelix-transparent-v3.webp"
+    },
+    "woodcuttingjob": {
+      "name": "Woodcutting Job",
+      "classId": "berserker",
+      "jobLevel": 1,
+      "use": "always",
+      "image": "skills/woodcuttingjob-transparent-v3.webp"
+    },
+    "chemicalfusion": {
+      "name": "Chemical Fusion Mastery",
+      "classId": "battlechef",
+      "jobLevel": 4,
+      "use": "own-class",
+      "image": "skills/chemicalfusion-transparent-v3.webp"
+    },
+    "umamiessence": {
+      "name": "Umami Essence Accumulation",
+      "classId": "battlechef",
+      "jobLevel": 6,
+      "use": "slot",
+      "image": "skills/umamiessence-transparent-v3.webp"
+    },
+    "thermalshock": {
+      "name": "Thermal Shock",
+      "classId": "battlechef",
+      "jobLevel": 7,
+      "use": "slot",
+      "image": "skills/thermalshock-transparent-v3.webp"
+    },
+    "culinaryrhythm": {
+      "name": "Culinary Rhythm",
+      "classId": "battlechef",
+      "jobLevel": 8,
+      "use": "slot",
+      "image": "skills/culinaryrhythm-transparent-v3.webp"
+    },
+    "cookjob": {
+      "name": "Become a Cook Job",
+      "classId": "battlechef",
+      "jobLevel": 1,
+      "use": "always",
+      "image": "skills/cookjob-transparent-v3.webp"
+    },
+    "arcanecharge": {
+      "name": "Arcane Charge",
+      "classId": "spellblade",
+      "jobLevel": 4,
+      "use": "own-class",
+      "image": "skills/arcanecharge-transparent-v3.webp"
+    },
+    "bladeparry": {
+      "name": "Blade Parry",
+      "classId": "spellblade",
+      "jobLevel": 6,
+      "use": "own-class",
+      "image": "skills/bladeparry-transparent-v3.webp"
+    },
+    "twinelement": {
+      "name": "Twin Element",
+      "classId": "spellblade",
+      "jobLevel": 7,
+      "use": "own-class",
+      "image": "skills/twinelement-transparent-v3.webp"
+    },
+    "prismoverload": {
+      "name": "Prismatic Overload",
+      "classId": "spellblade",
+      "jobLevel": 8,
+      "use": "own-class",
+      "image": "skills/prismoverload-transparent-v3.webp"
+    },
+    "bladewaltz": {
+      "name": "Blade Waltz",
+      "classId": "spellblade",
+      "jobLevel": 10,
+      "use": "own-class",
+      "image": "skills/bladewaltz-transparent-v3.webp"
+    },
+    "beakmask": {
+      "name": "Beak-Mask Filtration",
+      "classId": "plaguedoctor",
+      "jobLevel": 2,
+      "use": "own-class",
+      "image": "skills/beakmask-transparent-v3.webp"
+    },
+    "virulentexploit": {
+      "name": "Virulent Exploit",
+      "classId": "plaguedoctor",
+      "jobLevel": 4,
+      "use": "own-class",
+      "image": "skills/virulentexploit-transparent-v3.webp"
+    },
+    "vitaltransmutation": {
+      "name": "Vital Transmutation",
+      "classId": "plaguedoctor",
+      "jobLevel": 6,
+      "use": "own-class",
+      "image": "skills/vitaltransmutation-transparent-v3.webp"
+    },
+    "pathology": {
+      "name": "Pathology Mastery",
+      "classId": "plaguedoctor",
+      "jobLevel": 9,
+      "use": "own-class",
+      "image": "skills/pathology-transparent-v3.webp"
+    },
+    "carrier": {
+      "name": "Carrier",
+      "classId": "plaguedoctor",
+      "jobLevel": 14,
+      "use": "own-class",
+      "image": "skills/carrier-transparent-v3.webp"
+    },
+    "machinetuning": {
+      "name": "Machine Tuning",
+      "classId": "mechanist",
+      "jobLevel": 4,
+      "use": "own-class",
+      "image": "skills/machinetuning-transparent-v3.webp"
+    },
+    "reinforcedframe": {
+      "name": "Reinforced Frame",
+      "classId": "mechanist",
+      "jobLevel": 6,
+      "use": "own-class",
+      "image": "skills/reinforcedframe-transparent-v3.webp"
+    },
+    "damagelink": {
+      "name": "Damage Link",
+      "classId": "mechanist",
+      "jobLevel": 7,
+      "use": "own-class",
+      "image": "skills/damagelink-transparent-v3.webp"
+    },
+    "shieldingmatrix": {
+      "name": "Shielding Matrix",
+      "classId": "mechanist",
+      "jobLevel": 8,
+      "use": "own-class",
+      "image": "skills/shieldingmatrix-transparent-v3.webp"
+    },
+    "pricefloor": {
+      "name": "Cash Flow",
+      "classId": "king",
+      "jobLevel": 9,
+      "use": "slot",
+      "image": "skills/pricefloor-transparent-v3.webp"
+    },
+    "battlemomentum": {
+      "name": "Battle Momentum",
+      "classId": "swordman",
+      "jobLevel": 14,
+      "use": "own-class",
+      "image": "skills/battlemomentum-transparent-v3.webp"
+    },
+    "unyieldinggrit": {
+      "name": "Unyielding Grit",
+      "classId": "swordman",
+      "jobLevel": 16,
+      "use": "slot",
+      "image": "skills/unyieldinggrit-transparent-v3.webp"
+    },
+    "elementalresonance": {
+      "name": "Elemental Resonance",
+      "classId": "mage",
+      "jobLevel": 12,
+      "use": "slot",
+      "image": "skills/elementalresonance-transparent-v3.webp"
+    },
+    "arcaneconduit": {
+      "name": "Arcane Conduit",
+      "classId": "mage",
+      "jobLevel": 14,
+      "use": "slot",
+      "image": "skills/arcaneconduit-transparent-v3.webp"
+    },
+    "spellweave": {
+      "name": "Spellweave Synergy",
+      "classId": "mage",
+      "jobLevel": 16,
+      "use": "slot",
+      "image": "skills/spellweave-transparent-v3.webp"
+    },
+    "elementalquiver": {
+      "name": "Elemental Quiver",
+      "classId": "archer",
+      "jobLevel": 12,
+      "use": "slot",
+      "image": "skills/elementalquiver-transparent-v3.webp"
+    },
+    "focusroot": {
+      "name": "Thorn Resonance",
+      "classId": "archer",
+      "jobLevel": 14,
+      "use": "own-class",
+      "image": "skills/focusroot-transparent-v3.webp"
+    },
+    "huntingjob": {
+      "name": "Hunting Job",
+      "classId": "archer",
+      "jobLevel": 16,
+      "use": "always",
+      "image": "skills/huntingjob-transparent-v3.webp"
+    },
+    "solarijudgment": {
+      "name": "Solari Judgment",
+      "classId": "acolyte",
+      "jobLevel": 12,
+      "use": "slot",
+      "image": "skills/solarijudgment-transparent-v3.webp"
+    },
+    "twilightequilibrium": {
+      "name": "Twilight Equilibrium",
+      "classId": "acolyte",
+      "jobLevel": 14,
+      "use": "slot",
+      "image": "skills/twilightequilibrium-transparent-v3.webp"
+    },
+    "cartwheels": {
+      "name": "Merchant's Greed Ledger",
+      "classId": "merchant",
+      "jobLevel": 14,
+      "use": "slot",
+      "image": "skills/cartwheels-greed-ledger-v1.webp"
+    },
+    "heavycart": {
+      "name": "Heavy Cart Armor",
+      "classId": "merchant",
+      "jobLevel": 16,
+      "use": "slot",
+      "image": "skills/heavycart-transparent-v3.webp"
+    },
+    "counterstep": {
+      "name": "Phantom Predator",
+      "classId": "thief",
+      "jobLevel": 14,
+      "use": "slot",
+      "image": "skills/counterstep-transparent-v3.webp"
+    },
+    "combofinisher": {
+      "name": "Serial Execution",
+      "classId": "thief",
+      "jobLevel": 16,
+      "use": "own-class",
+      "image": "skills/combofinisher-transparent-v3.webp"
+    },
+    "sheddingskin": {
+      "name": "Shedding Skin",
+      "classId": "mamushi",
+      "jobLevel": 14,
+      "use": "slot",
+      "image": "skills/sheddingskin-transparent-v3.webp"
+    },
+    "coldblooded": {
+      "name": "Cold-Blooded Precision",
+      "classId": "mamushi",
+      "jobLevel": 16,
+      "use": "slot",
+      "image": "skills/coldblooded-transparent-v3.webp"
+    },
+    "unstableconcoction": {
+      "name": "Catalytic Resonance",
+      "classId": "nekobaku",
+      "jobLevel": 14,
+      "use": "own-class",
+      "image": "skills/unstableconcoction-neko-rework-v1.webp"
+    },
+    "alchemyjob": {
+      "name": "Alchemy Job",
+      "classId": "nekobaku",
+      "jobLevel": 16,
+      "use": "always",
+      "image": "skills/alchemyjob-transparent-v3.webp"
+    },
+    "kasumiedge": {
+      "name": "Kasumi Edge",
+      "classId": "kensei",
+      "jobLevel": 14,
+      "use": "own-class",
+      "image": "skills/kasumiedge-transparent-v3.webp"
+    },
+    "akatsukikenki": {
+      "name": "Akatsuki Kenki",
+      "classId": "kensei",
+      "jobLevel": 16,
+      "use": "slot",
+      "image": "skills/akatsukikenki-transparent-v3.webp"
+    },
+    "pistonrhythm": {
+      "name": "Phlai Chumphon Flurry",
+      "classId": "ironfist",
+      "jobLevel": 14,
+      "use": "own-class",
+      "image": "skills/pistonrhythm-transparent-v3.webp"
+    },
+    "ironcladknuckle": {
+      "name": "Leklai Iron Body",
+      "classId": "ironfist",
+      "jobLevel": 16,
+      "use": "slot",
+      "image": "skills/ironcladknuckle-transparent-v3.webp"
+    },
+    "soullantern": {
+      "name": "Soul-Lantern Harvest",
+      "classId": "necromancer",
+      "jobLevel": 14,
+      "use": "slot",
+      "image": "skills/soullantern-transparent-v3.webp"
+    },
+    "felinepact": {
+      "name": "Feline Pact",
+      "classId": "necromancer",
+      "jobLevel": 16,
+      "use": "own-class",
+      "image": "skills/felinepact-transparent-v3.webp"
+    },
+    "circuitbreaker": {
+      "name": "Market Circuit-Breaker",
+      "classId": "king",
+      "jobLevel": 14,
+      "use": "slot",
+      "image": "skills/circuitbreaker-transparent-v3.webp"
+    },
+    "sovereigndividend": {
+      "name": "Sovereign Dividend Yield",
+      "classId": "king",
+      "jobLevel": 16,
+      "use": "slot",
+      "image": "skills/sovereigndividend-transparent-v3.webp"
+    },
+    "ankleclamp": {
+      "name": "Poon-poon Ankle Clamp",
+      "classId": "sinister",
+      "jobLevel": 14,
+      "use": "slot",
+      "image": "skills/ankleclamp-transparent-v3.webp"
+    },
+    "sacredguillotine": {
+      "name": "Sacred Guillotine Chain",
+      "classId": "templar",
+      "jobLevel": 12,
+      "use": "slot",
+      "image": "skills/sacredguillotine-transparent-v3.webp"
+    },
+    "colossusbash": {
+      "name": "Colossus Radiant Bash",
+      "classId": "templar",
+      "jobLevel": 14,
+      "use": "own-class",
+      "image": "skills/colossusbash-transparent-v3.webp"
+    }
+  }
+}
