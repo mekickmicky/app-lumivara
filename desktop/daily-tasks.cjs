@@ -1,5 +1,8 @@
 'use strict';
 
+const fs = require('node:fs/promises');
+const path = require('node:path');
+
 // Daily tasks per account: claim the quest reward, claim the login reward, fight the Arena tickets.
 // User 2026-12-22: one account at a time, in the order the toggles were switched on; the game resets at
 // 00:00 but the run starts at 01:00 so quests have time to complete. An enabled task with no record for
@@ -12,11 +15,20 @@ const QUEST_RECHECK_MS = 30 * 60 * 1000; // quest not complete yet: look again
 const DEFER_MS = 60 * 1000;
 const RETRY_BASE_MS = 5 * 60 * 1000;
 const RETRY_MAX_MS = 60 * 60 * 1000;
+const MAX_RELOCKS_PER_RUN = 4; // Save Mode came back in the middle of a fight: unlock and carry on this many times
 const MAX_ARENA_ROUNDS_PER_RUN = 20; // safety stop only; the ticket count decides when Arena is finished
 
 function dailyRunDay(timestamp) {
   const date = new Date(timestamp - RUN_DAY_OFFSET_MS);
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+}
+
+// Dev runs keep a log inside the project (logs/daily-tasks.log): the Dashboard row is gone once the page is reopened.
+function devLog(account, message) {
+  if (/\.asar([\\/]|$)/.test(__dirname)) return;
+  const dir = path.join(__dirname, '..', 'logs');
+  const line = `${new Date().toISOString()} [${account?.name || account?.id || '-'}] ${message}\n`;
+  void fs.mkdir(dir, { recursive: true }).then(() => fs.appendFile(path.join(dir, 'daily-tasks.log'), line)).catch(() => {});
 }
 
 // getTasks(account) -> stored { quest: { enabled, enabledAt, doneDay, doneAt, note }, ... }
@@ -25,6 +37,7 @@ function dailyRunDay(timestamp) {
 // openSession(account) -> { ensureUnlocked(), run(kind), close() }
 function createDailyTasksController({ getAccounts, getTasks, saveTask, isEligible, openSession, onChange = () => {}, log = () => {}, now = Date.now, intervalMs = 5000 }) {
   const runtime = new Map(); // `${accountId}:${kind}` -> { day, status, note, notBefore, failures }
+  const idleOwed = new Set(); // accounts whose game idle Save Mode setting still has to be put back
   let timer = null;
   let stopped = true;
   let running = false;
@@ -53,6 +66,7 @@ function createDailyTasksController({ getAccounts, getTasks, saveTask, isEligibl
     await saveTask(account, kind, { doneDay: dailyRunDay(now()), doneAt: now(), note });
     runtime.delete(keyOf(account.id, kind));
     log(account, 'info', `${DAILY_TASK_LABELS[kind]}: ${note}`);
+    devLog(account, `${kind} done: ${note}`);
     onChange(account);
   };
   const markFailed = (account, kind, message) => {
@@ -60,8 +74,20 @@ function createDailyTasksController({ getAccounts, getTasks, saveTask, isEligibl
     const wait = Math.min(RETRY_MAX_MS, RETRY_BASE_MS * 2 ** (failures - 1));
     setRuntime(account, kind, { status: 'error', note: message, notBefore: now() + wait, failures });
     log(account, 'warning', `${DAILY_TASK_LABELS[kind]}: ${message} · ลองใหม่ใน ${Math.round(wait / 60000)} นาที`);
+    devLog(account, `${kind} failed: ${message} · retry in ${Math.round(wait / 60000)} min`);
   };
-  const markDeferred = (account, kind, reason) => setRuntime(account, kind, { status: 'waiting', note: reason, notBefore: now() + DEFER_MS });
+  const markDeferred = (account, kind, reason) => {
+    setRuntime(account, kind, { status: 'waiting', note: reason, notBefore: now() + DEFER_MS });
+    devLog(account, `${kind} deferred: ${reason}`);
+  };
+
+  // User 2026-12-26: the game's idle Save Mode is off while the tasks run and goes back to its old value afterwards.
+  // World Boss and dungeons manage the same setting, so an account that went into one is put back once it is free again.
+  const restoreIdle = async (account, session) => {
+    if (!(await isEligible(account)).eligible) return;
+    const result = await session.run('idle-restore');
+    if (result?.success) { idleOwed.delete(account.id); devLog(account, `idle Save Mode restored: ${result.value || 'unchanged'}`); }
+  };
 
   // Returns false when the whole session must stop (the account became busy).
   const runTask = async (account, kind, session) => {
@@ -79,6 +105,7 @@ function createDailyTasksController({ getAccounts, getTasks, saveTask, isEligibl
       return true;
     }
     let fought = 0;
+    let relocks = 0;
     for (let round = 0; round < MAX_ARENA_ROUNDS_PER_RUN; round += 1) {
       if (stopped || !exists(account)) return false;
       if (taskOf(account, kind).enabled !== true) { runtime.delete(keyOf(account.id, kind)); onChange(account); return true; }
@@ -88,6 +115,12 @@ function createDailyTasksController({ getAccounts, getTasks, saveTask, isEligibl
       }
       await session.ensureUnlocked();
       const result = await session.run(kind);
+      devLog(account, `arena round ${round + 1}: ${JSON.stringify(result)}`);
+      if (result?.resumed) fought += 1;
+      if (result?.saveMode === true && relocks < MAX_RELOCKS_PER_RUN) {
+        relocks += 1; // the next round unlocks again and first closes the fight that was left on screen
+        continue;
+      }
       if (!result?.success) throw new Error(`${result?.reason || 'สู้ไม่สำเร็จ'}${fought ? ` (สู้ไปแล้ว ${fought} รอบ)` : ''}`);
       if (result.fought) fought += 1;
       if (result.remaining === 0) { await markDone(account, kind, fought ? `สู้ครบแล้ว ${fought} รอบ` : 'ตั๋ววันนี้หมดแล้ว'); return true; }
@@ -100,6 +133,8 @@ function createDailyTasksController({ getAccounts, getTasks, saveTask, isEligibl
     let session = null;
     try {
       session = await openSession(account);
+      idleOwed.add(account.id);
+      devLog(account, `session start: ${pendingKinds(account).join(', ')}`);
       const attempted = new Set();
       // Re-read the list every time so a toggle switched on meanwhile joins this same unlock.
       while (!stopped && exists(account)) {
@@ -114,7 +149,10 @@ function createDailyTasksController({ getAccounts, getTasks, saveTask, isEligibl
     } catch (error) {
       if (!stopped) for (const kind of pendingKinds(account)) markFailed(account, kind, error?.message || 'ปลด Save Mode ไม่สำเร็จ');
     } finally {
-      if (session) await session.close().catch(() => {});
+      if (session) {
+        if (idleOwed.has(account.id)) await restoreIdle(account, session).catch(() => {});
+        await session.close().catch(() => {});
+      }
     }
   };
 
@@ -122,6 +160,12 @@ function createDailyTasksController({ getAccounts, getTasks, saveTask, isEligibl
     if (stopped || running) return;
     running = true;
     try {
+      for (const id of [...idleOwed]) {
+        const account = getAccounts().find((item) => item.id === id);
+        if (!account) idleOwed.delete(id);
+        else if ((await isEligible(account)).eligible) await restoreIdle(account, await openSession(account)).catch(() => {});
+      }
+      if (stopped) return;
       const queue = getAccounts().map((account) => ({ account, kinds: pendingKinds(account) })).filter((row) => row.kinds.length)
         .sort((a, b) => (taskOf(a.account, a.kinds[0]).enabledAt || 0) - (taskOf(b.account, b.kinds[0]).enabledAt || 0));
       let picked = null;
@@ -172,9 +216,32 @@ function createDailyTasksController({ getAccounts, getTasks, saveTask, isEligibl
 function dailyTaskScript(kind, token) {
   return `(${async function runDailyTask(task, opToken) {
     window.__lumivaraDailyTaskToken = opToken;
+    // The old value is kept in the page's storage, so a run cut off by a reload can still put it back later.
+    const idleKey = 'lumivara.dailyTasks.idleBefore';
+    const setIdle = (value) => {
+      const select = document.getElementById('battery-saver-idle');
+      if (!select || ![...select.options].some((option) => option.value === value)) return false;
+      if (select.value !== value) {
+        select.value = value;
+        select.dispatchEvent(new Event('input', { bubbles: true }));
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+      return select.value === value;
+    };
+    const idleValue = () => document.getElementById('battery-saver-idle')?.value || '';
+    if (task === 'idle-restore') {
+      const before = localStorage.getItem(idleKey);
+      // Not 'off' any more: something else (World Boss, dungeon) has already set it, leave that alone.
+      if (before && idleValue() === 'off' && !setIdle(before)) return { success: false, reason: 'idle-restore-failed' };
+      localStorage.removeItem(idleKey);
+      return { success: true, value: idleValue() };
+    }
+    const idleBefore = idleValue();
+    if (idleBefore && idleBefore !== 'off') { localStorage.setItem(idleKey, idleBefore); setIdle('off'); }
     const pause = async (ms) => {
       await new Promise((resolve) => setTimeout(resolve, ms));
       if (window.__lumivaraDailyTaskToken !== opToken) throw new Error('ยกเลิกแล้ว');
+      if (visible(document.getElementById('battery-saver'))) throw Object.assign(new Error('Save Mode กลับมาล็อคระหว่างทำ'), { saveMode: true });
     };
     const visible = (element) => {
       if (!element || element.closest('[hidden], [aria-hidden="true"]')) return false;
@@ -195,7 +262,8 @@ function dailyTaskScript(kind, token) {
     const windowId = { quest: 'quest-window', daily: 'daily-window', arena: 'arena-window' }[task];
     const isOpen = () => visible(document.getElementById(windowId));
     const toggleButton = () => document.querySelector(`button[data-toggle="${windowId}"]`);
-    let opened = false;
+    // Remembered on the page: a run cut off by Save Mode leaves its window open, and the next run must still close it.
+    let opened = window.__lumivaraDailyOpenedWindow === windowId;
 
     const openWindow = async () => {
       if (isOpen()) return;
@@ -203,6 +271,7 @@ function dailyTaskScript(kind, token) {
       if (!button || button.disabled) throw new Error('ไม่พบปุ่มเปิดหน้าต่าง');
       button.click();
       opened = true;
+      window.__lumivaraDailyOpenedWindow = windowId;
       if (!await waitFor(isOpen, 10000)) throw new Error('เปิดหน้าต่างไม่สำเร็จ');
       await pause(1500); // let the window load its live numbers
     };
@@ -212,6 +281,7 @@ function dailyTaskScript(kind, token) {
       (close || toggleButton())?.click();
       const deadline = Date.now() + 3000;
       while (Date.now() < deadline && isOpen()) await new Promise((resolve) => setTimeout(resolve, 100));
+      if (!isOpen()) window.__lumivaraDailyOpenedWindow = null;
     };
 
     const claimReward = async () => {
@@ -256,22 +326,23 @@ function dailyTaskScript(kind, token) {
     // Press "ข้าม" while it is offered, then "กลับ" once the result is shown.
     const finishFight = async () => {
       const deadline = Date.now() + 90000;
-      let skips = 0; let skippedAt = 0;
+      let skippedAt = 0;
       while (Date.now() < deadline) {
+        // "ข้าม" stays on screen for the whole replay; "กลับ" only shows once the result is up.
         const skip = skipButton(); const back = backButton();
-        const settled = Date.now() - skippedAt > 1500;
-        if (skip && skips < 3 && settled) { skip.click(); skips += 1; skippedAt = Date.now(); }
-        else if (back && (!skip || settled)) {
+        if (!back && skip && Date.now() - skippedAt > 5000) { skip.click(); skippedAt = Date.now(); }
+        else if (back) {
           back.click();
           if (await waitFor(() => !backButton(), 5000)) return;
           throw new Error('กดกลับแล้วหน้าต่อสู้ไม่ปิด');
         }
         await pause(200);
       }
+      // The server has already decided this fight, so leave the replay instead of covering the game with it.
+      document.querySelector('#arena-replay button[data-ar-close]')?.click();
       throw new Error('รอผลการต่อสู้นานเกินไป');
     };
     const fightArena = async () => {
-      if (skipButton() || backButton()) await finishFight(); // left over from an interrupted fight
       let before = await waitFor(() => tickets(), 5000);
       if (before === null) before = tickets();
       if (before === null) throw new Error('อ่านจำนวนตั๋ว Arena ไม่ได้');
@@ -285,15 +356,32 @@ function dailyTaskScript(kind, token) {
       return { success: true, fought: true, remaining: tickets() };
     };
 
+    // Second guard next to the idle setting above. The game enters Save Mode after an idle minute and button.click() does not count as activity. Save Mode puts the game
+    // loop to sleep, so an Arena replay never ends and "กลับ" never shows (user 2026-12-26: every account stuck at 2 rounds
+    // left). The game's idle timer listens for pointermove on window, so report one while a task runs.
+    const stayAwake = () => window.dispatchEvent(new PointerEvent('pointermove', { pointerType: 'mouse', clientX: Math.round(innerWidth / 2), clientY: Math.round(innerHeight / 2) }));
+    stayAwake();
+    const awakeTimer = setInterval(stayAwake, 5000);
+    let resumed = false;
     try {
       const name = label(document.getElementById('mm-player-name'));
       if (!name || name === '-') throw new Error('ยังไม่ได้เข้าตัวละคร');
+      // A fight left on screen must be closed first: while it shows, the game hides every other window
+      // (body.arena-watching), so no window can be opened and each retry failed the same way.
+      if (skipButton() || backButton()) {
+        await finishFight();
+        resumed = true;
+        document.querySelector('button[data-close="arena-window"]')?.click(); // "กลับ" brings this window back
+        await pause(300);
+      }
       await openWindow();
-      return task === 'arena' ? await fightArena() : await claimReward();
+      const result = task === 'arena' ? await fightArena() : await claimReward();
+      return { ...result, resumed, idle: idleValue() };
     } catch (error) {
-      return { success: false, reason: error && error.message ? error.message : String(error) };
+      return { success: false, reason: error && error.message ? error.message : String(error), saveMode: Boolean(error?.saveMode), resumed, idle: idleValue(), tickets: tickets() };
     } finally {
       try { await closeWindow(); } catch {}
+      clearInterval(awakeTimer);
     }
   }.toString()})(${JSON.stringify(kind)}, ${JSON.stringify(token)})`;
 }

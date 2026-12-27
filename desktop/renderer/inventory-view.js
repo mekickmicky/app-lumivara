@@ -4,7 +4,9 @@ import cardIds from './card-ids.json';
 import weaponJobs from './weapon-jobs.json';
 const ROMAN = { I: 1, II: 2, III: 3, IV: 4, V: 5, VI: 6 };
 const MAIN_STATS = ['str', 'agi', 'vit', 'int', 'dex', 'luk'];
-export const SLOT_LABEL = { sword: 'อาวุธ', shield: 'มือซ้าย/ธนู', ammo: 'กระสุน', head: 'หัวบน', face: 'หัวกลาง', mouth: 'หัวล่าง', armor: 'ลำตัว', garment: 'ผ้าคลุม', shoes: 'รองเท้า', accessory1: 'เครื่องประดับ', accessory2: 'เครื่องประดับ' };
+export const SLOT_LABEL = { sword: 'อาวุธ', shield: 'มือซ้าย/ธนู', ammo: 'กระสุน', head: 'หัวบน', face: 'หัวกลาง', mouth: 'หัวล่าง', armor: 'ลำตัว', garment: 'ผ้าคลุม', shoes: 'รองเท้า', accessory1: 'เครื่องประดับ', accessory2: 'เครื่องประดับ', accessory: 'เครื่องประดับ' };
+// Both ring slots are one filter choice: a ring's slot follows its type, so choosing one slot would hide half the rings.
+const filterSlot = (slot) => /^accessory\d$/.test(slot) ? 'accessory' : slot;
 export const SOURCE_LABEL = { storage: 'คลัง', bag: 'กระเป๋า', preset: 'Preset', worn: 'สวมอยู่' };
 const PRESET_KEY = 'lumivara-inventory-filter-presets';
 const iconCache = new Map();
@@ -232,7 +234,7 @@ export function matchesFilter(item, filter) {
   if (filter.traits.includes('special') && !Object.entries(item.stats).some(([key, value]) => groupOf(key) === 'special' && value > 0)) return false;
   if (filter.tiers.length && !filter.tiers.includes(String(item.tier))) return false;
   if (filter.sets.length && !filter.sets.includes(item.set)) return false;
-  if (filter.slots.length && !filter.slots.includes(item.slot)) return false;
+  if (filter.slots.length && !filter.slots.some((slot) => filterSlot(slot) === filterSlot(item.slot))) return false;
   if (filter.sources.length && !filter.sources.includes(item.source)) return false;
   if (filter.jobs.length && !filter.jobs.some((job) => item.jobs === 'ทุกอาชีพ' || item.jobs.toLowerCase().includes(job.toLowerCase()))) return false;
   const text = filter.text.trim().toLowerCase();
@@ -319,7 +321,7 @@ export function createInventoryView({ api, root, getProfiles, setStatus }) {
 
   function renderFilters() {
     const scoped = activeTab === 'all' ? items : items.filter((item) => item.character === activeTab);
-    const slots = [...new Set(scoped.map((item) => item.slot).filter(Boolean))];
+    const slots = [...new Set(scoped.map((item) => filterSlot(item.slot)).filter(Boolean))];
     const statCount = new Map();
     for (const item of scoped) for (const key of Object.keys(item.stats)) statCount.set(key, (statCount.get(key) || 0) + 1);
         const nodes = [];
@@ -540,7 +542,7 @@ export function createInventoryView({ api, root, getProfiles, setStatus }) {
     const input = root.querySelector('#inventory-preset-name'); const label = input.value.trim().slice(0, 40);
     if (!label) return; const all = loadPresets(); all[label] = JSON.parse(JSON.stringify(filter)); savePresets(all); input.value = ''; refreshPresetSelect(); presetSelect.value = label;
   });
-  presetSelect.addEventListener('change', () => { const saved = loadPresets()[presetSelect.value]; if (saved) { filter = { ...blankFilter(), ...saved }; renderAll(); } });
+  presetSelect.addEventListener('change', () => { const saved = loadPresets()[presetSelect.value]; if (saved) { filter = { ...blankFilter(), ...saved }; filter.slots = [...new Set(filter.slots.map(filterSlot))]; renderAll(); } });
   root.querySelector('#inventory-preset-delete').addEventListener('click', () => { const all = loadPresets(); delete all[presetSelect.value]; savePresets(all); refreshPresetSelect(); });
   const layout = root.querySelector('.inv-layout'); const resizer = root.querySelector('#inventory-resizer');
   const setWidth = (value) => { const width = Math.min(Math.max(value, 260), 720); layout.style.setProperty('--inv-filter-w', `${width}px`); try { localStorage.setItem('lumivara-inventory-filter-width', String(width)); } catch { /* ignore */ } };

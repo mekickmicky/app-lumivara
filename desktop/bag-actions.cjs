@@ -5,6 +5,8 @@
 // Every piece is found by its in-game id. Before each final button the script checks that exactly the confirmed pieces are
 // selected and stops otherwise. Nothing is ever dropped or destroyed: "#bag-drop" and the red delete buttons are not used.
 
+const { gameWindowFilters } = require('./game-window-filters.cjs');
+
 const BATCH = 50;
 const ACTIONS = ['shop', 'salvage', 'market'];
 const GAME_ID = /^[\w-]{8,60}$/;
@@ -28,7 +30,7 @@ const actionTimeoutMs = (jobs) => 60_000 + 25_000 * (Math.ceil(jobs.shop.length 
   + 1_500 * (jobs.shop.length + jobs.salvage.length);
 
 function bagActionScript(token, jobs) {
-  return `(${async function runBagActions(opToken, work, batchSize) {
+  return `(${async function runBagActions(opToken, work, batchSize, filters) {
     window.__lumivaraBagActionToken = opToken;
     const canceled = () => window.__lumivaraBagActionToken !== opToken;
     const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -58,11 +60,12 @@ function bagActionScript(token, jobs) {
     const grid = () => bag()?.querySelector('.bag-grid');
     const slotOf = (id) => grid()?.querySelector(`.bag-slot[data-gear-id="${CSS.escape(id)}"]`);
     const picking = () => bag()?.dataset.pick === 'true';
-    let bagCategory = '';
+    let bagCategory = ''; let savedFilters = null;
     const openBag = async () => {
       await openWindow('inventory-window', 'bag-not-opened');
       bagCategory ||= bag().dataset.category || 'all';
       if (bag().dataset.category !== 'equipment') { bag().querySelector('[data-category="equipment"]')?.click(); await pause(250); }
+      if (!savedFilters) { savedFilters = filters.bag.clear(); await pause(150); } // the player's own filters would hide pieces
     };
     // Only the rows on screen exist in the page, so the bag is scrolled until the piece shows up.
     const findSlot = async (id) => {
@@ -199,11 +202,12 @@ function bagActionScript(token, jobs) {
       const cancelCard = byId('bag-pick-cancel'); if (visible(cancelCard)) cancelCard.click();
       const cancelMarket = byId('market-confirm-no'); if (visible(cancelMarket)) cancelMarket.click();
       if (picking()) byId('bag-pick')?.click();
+      if (savedFilters) filters.bag.restore(savedFilters);
       if (bagCategory && bag()?.dataset.category !== bagCategory) bag()?.querySelector(`[data-category="${CSS.escape(bagCategory)}"]`)?.click();
       for (const id of opened) closeWindow(id);
     }
     return { success: !reason, reason, tried, skipped, notes };
-  }.toString()})(${JSON.stringify(token)}, ${JSON.stringify(jobs)}, ${BATCH})`;
+  }.toString()})(${JSON.stringify(token)}, ${JSON.stringify(jobs)}, ${BATCH}, (${gameWindowFilters.toString()})())`;
 }
 
 module.exports = { ACTIONS, normalizeJobs, actionTimeoutMs, bagActionScript };

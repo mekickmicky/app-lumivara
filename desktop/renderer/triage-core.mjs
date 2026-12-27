@@ -1,4 +1,4 @@
-// Sorts the player's own gear into keep / market / shop / salvage by the user's rules (2026-12-22). No DOM and no game access.
+// Sorts the player's own gear into keep / market / shop / salvage by the user's rules (2026-12-22, rings with AGI/VIT 2026-12-27). No DOM and no game access.
 // Items are the ones buildItems() makes for the inventory page.
 import { ARMOR_SLOTS, MAIN_STATS, setIdOf } from './set-builder-core.mjs';
 
@@ -83,6 +83,9 @@ function judgeHand(item, roll) {
   const pair = statText(roll);
   if (physical >= 15 && has(PHYSICAL)) return verdict('keep', `สายกายภาพ ${pair}`);
   if (magic >= 15 && has(MAGIC)) return verdict('keep', `สายเวท ${pair}`);
+  // User, 2026-12-27: they have few rings with AGI or VIT 16-18. Counts for every ring: Obsidian (crit) and Platinum (atk) are physical, Emerald (mcrit) and Diamond (matk) magic.
+  const nimble = ['agi', 'vit'].filter((key) => lines[key] >= 16).map((key) => `${key.toUpperCase()} ${lines[key]}`);
+  if (item.slot.startsWith('accessory') && nimble.length) return verdict('keep', `แหวน ${nimble.join(' / ')} ยังมีน้อย`);
   const aegis = /\bLionheart Aegis$/.test(item.base);
   const lantern = /\bPlague Lantern$/.test(item.base);
   if (aegis || lantern || /\bQuarterstaff$/.test(item.base)) {
@@ -93,6 +96,7 @@ function judgeHand(item, roll) {
   if (lantern) return verdict('salvage', `Plague Lantern ไม่ถึงเกณฑ์ (${pair})`, true); // new weapon, hardly any seen yet
   if ((physical >= 13 && has(PHYSICAL)) || (magic >= 13 && has(MAGIC))) return verdict('salvage', `ออปพิเศษตรงสาย แต่สเตตัสไม่ถึง 15 (${pair})`, true);
   if (specials.length && (best >= FULL || (best >= 15 && second >= 15))) return verdict('salvage', `สเตตัสสูง ${pair} แต่ออปพิเศษไม่ตรงสาย`, true);
+  if (best >= 17 && second >= 16) return verdict('salvage', `สเตตัสสูงคู่ ${pair} แต่ไม่มีออปพิเศษ`, true);
   return verdict('salvage', specials.length ? `ไม่เข้าเกณฑ์อาวุธ/แหวน (${pair})` : `ไม่มีออปพิเศษ (${pair})`);
 }
 

@@ -1,7 +1,27 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 const listeners = new Map();
-const allowedEvents = new Set(['accounts:list', 'accounts:state', 'accounts:info', 'accounts:readiness', 'accounts:buff-overlay', 'accounts:entry-status', 'accounts:dashboard', 'accounts:dashboard-maintenance', 'accounts:layout-request', 'accounts:farm-shortcut', 'accounts:party-sync', 'telegram:status']);
+const allowedEvents = new Set(['accounts:list', 'accounts:state', 'accounts:info', 'accounts:readiness', 'accounts:buff-overlay', 'accounts:entry-status', 'accounts:dashboard', 'accounts:dashboard-maintenance', 'accounts:layout-request', 'accounts:farm-shortcut', 'accounts:party-sync', 'telegram:status', 'sync:status', 'sync:ticks', 'cloud:status']);
+
+// Sync: the lists the page keeps in localStorage. What came from the other computer is put in before the page reads them.
+const SYNCED_LISTS = ['lumivara-sell-prices', 'lumivara-triage-prices', 'lumivara-inventory-filter-presets', 'lumivara-inventory-account-colors', 'lumivara-set-builder', 'lumivara.accountOrder'];
+let sentLists = '';
+function sendLists(force) {
+  try {
+    const lists = Object.fromEntries(SYNCED_LISTS.map((key) => [key, localStorage.getItem(key)]));
+    const text = JSON.stringify(lists);
+    if (!force && text === sentLists) return;
+    sentLists = text;
+    ipcRenderer.send('sync:local', lists);
+  } catch (error) { console.warn('sync: lists could not be sent', error); }
+}
+try {
+  for (const [key, text] of Object.entries(ipcRenderer.sendSync('sync:local-take') || {})) if (SYNCED_LISTS.includes(key)) localStorage.setItem(key, text);
+} catch (error) { console.warn('sync: lists could not be put in', error); }
+ipcRenderer.on('sync:local-request', () => sendLists(true));
+sendLists(true);
+setInterval(() => sendLists(false), 5000);
+window.addEventListener('pagehide', () => sendLists(false));
 
 contextBridge.exposeInMainWorld('lumivaraApp', {
   getAppVersion: () => ipcRenderer.invoke('app:get-version'),
@@ -31,9 +51,29 @@ contextBridge.exposeInMainWorld('lumivaraApp', {
   setDailyTask: (accountId, kind, enabled) => ipcRenderer.invoke('accounts:set-daily-task', accountId, kind, enabled),
   setDashboardMode: (show, selectedAccountId) => ipcRenderer.send('accounts:dashboard-mode', { show, selectedAccountId }),
   activateAccount: (accountId) => ipcRenderer.invoke('accounts:activate', accountId),
+  getSync: () => ipcRenderer.invoke('sync:get'),
+  getCloud: () => ipcRenderer.invoke('cloud:get'),
+  openCloudPage: (page) => ipcRenderer.invoke('cloud:open', page),
+  copyCloudValue: (name) => ipcRenderer.invoke('cloud:copy', name),
+  useCloudToken: (text) => ipcRenderer.invoke('cloud:token', text),
+  loginCloud: (clientId) => ipcRenderer.invoke('cloud:login', clientId),
+  chooseCloudAccount: (id) => ipcRenderer.invoke('cloud:account', id),
+  retryCloud: () => ipcRenderer.invoke('cloud:retry'),
+  cancelCloud: () => ipcRenderer.invoke('cloud:cancel'),
+  startCloudSync: () => ipcRenderer.invoke('cloud:start'),
+  getWebLink: () => ipcRenderer.invoke('web:link'),
+  openWebPage: () => ipcRenderer.invoke('web:open'),
+  closeWebPages: () => ipcRenderer.invoke('web:close'),
+  syncNow: () => ipcRenderer.invoke('sync:now'),
+  disconnectSync: () => ipcRenderer.invoke('sync:disconnect'),
   addAccount: () => ipcRenderer.invoke('accounts:add'),
   removeAccount: (accountId) => ipcRenderer.invoke('accounts:remove', accountId),
   setAccountGameOpen: (accountId, open) => ipcRenderer.invoke('accounts:set-game-open', accountId, open),
+  getOpenSet: () => ipcRenderer.invoke('accounts:open-set:get'),
+  saveOpenSet: (ids) => ipcRenderer.invoke('accounts:open-set:save', ids),
+  prepareOpenSetAccount: (accountId) => ipcRenderer.invoke('accounts:open-set:prepare', accountId),
+  getOpenSetGate: () => ipcRenderer.invoke('accounts:open-set:gate'),
+  setOpenSetOpening: (opening) => ipcRenderer.send('accounts:open-set:opening', opening === true),
   reloadAccount: (accountId) => ipcRenderer.invoke('accounts:reload', accountId),
   getMemoryUsage: () => ipcRenderer.invoke('accounts:memory-usage'),
   trimMemory: (accountId) => ipcRenderer.invoke('accounts:trim-memory', accountId || null),

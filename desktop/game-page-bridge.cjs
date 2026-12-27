@@ -177,6 +177,21 @@ function pageBridgeSource() {
       const now = Date.now();
       for (let index = 0; index < Math.min(count - previous, 50) && killState.kills.length < 2000; index += 1) killState.kills.push(now);
     };
+    // Own silver from the socket. A full snapshot (it has self.name) carries it; whether small updates do is unconfirmed,
+    // so 'live' stays null (the HUD text is used) until one small update has carried it. A new full snapshot starts over.
+    const silverState = { live: null };
+    window[Symbol.for('lumivara.controller.silver')] = silverState;
+    const observeSilver = (data) => {
+      if (data.indexOf('"self":{') < 0) return;
+      const mayHaveSilver = data.indexOf('"silver":') >= 0;
+      if (!mayHaveSilver && data.indexOf('"inventory":{') < 0) return;
+      let packet;
+      try { packet = JSON.parse(data); } catch { return; }
+      const self = packet?.self;
+      if (!self || typeof self !== 'object') return;
+      if (self.id && self.name) { silverState.live = null; return; }
+      if (Number.isSafeInteger(self.silver) && self.silver >= 0) silverState.live = self.silver;
+    };
     // Own passives, job and Preset from the socket. Snapshots carry only the self fields that changed; a field that
     // became empty is named in the packet's "unset" list. A row with id and name is a full one (new connection).
     const passiveState = { self: null, changedAt: 0 };
@@ -228,6 +243,7 @@ function pageBridgeSource() {
       if (typeof data !== 'string') return;
       observePassives(data);
       observeKills(data);
+      observeSilver(data);
       observePlayers(data);
       observeSelfStatuses(data);
       observeInventory(data);

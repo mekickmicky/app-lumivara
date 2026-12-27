@@ -1,9 +1,8 @@
-import { iconIdsOf, onlineSnapshots } from './inventory-view.js';
+import { iconIdsOf, onlineSnapshots, SLOT_LABEL } from './inventory-view.js';
 
 const PRICE_KEY = 'lumivara-sell-prices';
 const MAX_SELECT = 50;
 const CONFIDENCE = { high: 'แม่น', medium: 'พอใช้', low: 'คร่าวๆ', none: 'ไม่มีข้อมูล' };
-const SLOT_LABEL = { sword: 'อาวุธ', shield: 'มือซ้าย', head: 'หัวบน', face: 'หัวกลาง', mouth: 'หัวล่าง', armor: 'ลำตัว', garment: 'ผ้าคลุม', shoes: 'รองเท้า', ammo: 'กระสุน' };
 const ROMAN = ['', 'I', 'II', 'III', 'IV', 'V', 'VI'];
 const SET_NAME = { might: 'Warlord', arcana: 'Archmage', phantom: 'Phantom Dancer', hawkeye: 'Hawkeye', sage: 'Mystic Sage', fortune: 'Lucky Star', bastion: 'Iron Bastion', bloodlord: 'Blood Lord', executioner: 'Executioner', breaker: 'Armor Breaker', spellbreaker: 'Spell Breaker' };
 

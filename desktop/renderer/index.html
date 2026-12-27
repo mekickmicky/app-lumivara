@@ -11,12 +11,11 @@
     <div class="app-shell">
       <aside class="account-sidebar" aria-label="บัญชีเกม">
         <div class="sidebar-heading">
-          <span class="eyebrow">LUMIVARA · DESKTOP</span>
           <div class="sidebar-title-row">
             <h1>บัญชีเกม</h1>
+            <span id="account-count" class="account-count">0 บัญชี</span>
             <div class="sidebar-title-actions"><button id="reset-app" class="dashboard-nav-button" type="button" aria-label="รีเซ็ตแอป" title="รีเซ็ตแอปโดยไม่ปิดโปรแกรม แล้วเปิดบัญชีที่เปิดอยู่กลับมาเอง"><svg class="icon-svg icon-refresh" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg></button><button id="show-dashboard-nav" class="dashboard-nav-button" type="button" aria-label="เปิดภาพรวมทุกบัญชี" title="Dashboard"><svg class="icon-svg icon-grid" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg></button><button id="toggle-sidebar" class="dashboard-nav-button sidebar-collapse-button" type="button" aria-expanded="true" aria-controls="account-tabs" aria-label="ย่อแถบบัญชี" title="ย่อแถบบัญชี"><svg class="icon-svg icon-chevron-left" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg></button></div>
           </div>
-          <span id="account-count" class="account-count">0 บัญชี</span>
         </div>
 
         <div class="sidebar-mode" role="tablist" aria-label="มุมมองรายการบัญชี">
@@ -42,6 +41,11 @@
           </div>
           <div id="packet-capture-status" class="party-sync-status" role="status"></div>
         </div>
+        <div id="open-set-bar" class="open-set-bar" role="status" hidden>
+          <span id="open-set-bar-text"></span>
+          <button id="open-set-bar-skip" type="button" title="เปิดตัวถัดไปทั้งที่แรมยังตึง" hidden>เปิดเลย</button>
+          <button id="open-set-bar-close" type="button" aria-label="ปิดข้อความ"><svg class="icon-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+        </div>
         <div class="account-nav-frame">
           <nav id="account-tabs" class="account-tabs" aria-label="เลือกบัญชี"></nav>
         </div>
@@ -51,11 +55,20 @@
         </div>
       </aside>
 
+      <div id="account-menu" class="account-menu" role="menu" hidden></div>
+
       <main class="account-main">
         <section id="dashboard-panel" class="dashboard-panel" aria-label="ภาพรวมทุกบัญชี">
           <header class="dashboard-header">
+            <div id="open-set" class="open-set">
+              <button id="open-set-run" class="primary open-set-run" type="button">▶ เริ่มฟาร์ม</button><button id="open-set-list-toggle" class="primary open-set-list-toggle" type="button" aria-expanded="false" aria-controls="open-set-list" aria-label="เลือกตัวในชุดเริ่มฟาร์ม" title="เลือกตัวในชุดเริ่มฟาร์ม"><svg class="icon-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
+              <div id="open-set-list" class="open-set-list" hidden>
+                <div class="open-set-list-actions"><button id="open-set-all" type="button">ติ๊กทั้งหมด</button><button id="open-set-none" type="button">เอาออกทั้งหมด</button></div>
+                <div id="open-set-rows" class="open-set-rows"></div>
+              </div>
+            </div>
             <div id="dashboard-totals" class="dashboard-totals"></div>
-            <div class="panel-actions"><button id="market-log-open-dashboard" class="icon-action text-action" type="button" aria-label="บันทึกราคาตลาด" title="ราคาของที่เห็นจากการค้นหาตลาด (🛒)">ราคาตลาด</button><button id="junk-open-dashboard" class="icon-action text-action" type="button" aria-label="มูลค่าขยะต่อชั่วโมง" title="มูลค่าขยะที่ได้ต่อชั่วโมง + ตั้งราคาขยะ">ขยะ</button><button id="stats-open-dashboard" class="icon-action text-action" type="button" aria-label="สถิติ" title="สถิติ RAM, Silver, PK และ Activity">สถิติ</button><button id="equipment-open-dashboard" class="icon-action text-action" type="button" aria-label="ดูของสวมใส่" title="ดูของที่ตัวละครสวมใส่อยู่">ของสวมใส่</button><button id="inventory-open-dashboard" class="icon-action text-action" type="button" aria-label="ดูของทั้งหมด" title="ดูของทั้งหมด">คลังของ</button><button id="dashboard-farm-meter-reset-all" class="icon-action text-action" type="button">รีเซ็ตวัดการฟาร์มทั้งหมด</button><button id="pk-list-open-dashboard" class="icon-action text-action" type="button" aria-label="รายชื่อ PK ร่วมกัน" title="รายชื่อ PK">รายชื่อ PK</button><button id="telegram-settings-open-dashboard" class="icon-action text-action" type="button" aria-label="ตั้งค่าการแจ้งเตือน Telegram" title="ตั้งค่าการแจ้งเตือน Telegram">Telegram</button><button id="farm-shortcuts-open-dashboard" class="icon-action text-action" type="button" aria-label="ตั้งค่าคีย์ลัด" title="ตั้งค่าคีย์ลัด">คีย์ลัด</button><button id="trim-memory-dashboard" class="icon-action text-action" type="button" aria-label="ลด RAM ของทุกบัญชีโดยไม่โหลดเกมใหม่" title="ลด RAM ของทุกบัญชีโดยไม่โหลดเกมใหม่">ลด RAM</button><select id="trim-memory-auto" class="memory-auto-select" aria-label="ลด RAM อัตโนมัติ" title="ลด RAM อัตโนมัติ"><option value="0">ลด RAM อัตโนมัติ: ปิด</option><option value="15">ทุก 15 นาที</option><option value="30">ทุก 30 นาที</option><option value="60">ทุก 60 นาที</option></select><button id="check-update-dashboard" class="icon-action text-action" type="button" aria-label="ตรวจสอบอัปเดต" title="ตรวจสอบอัปเดต">อัปเดต</button></div>
+            <div class="panel-actions"><button id="market-log-open-dashboard" class="icon-action text-action" type="button" aria-label="บันทึกราคาตลาด" title="ราคาของที่เห็นจากการค้นหาตลาด (🛒)">ราคาตลาด</button><button id="junk-open-dashboard" class="icon-action text-action" type="button" aria-label="มูลค่าขยะต่อชั่วโมง" title="มูลค่าขยะที่ได้ต่อชั่วโมง + ตั้งราคาขยะ">ขยะ</button><button id="stats-open-dashboard" class="icon-action text-action" type="button" aria-label="สถิติ" title="สถิติ RAM, Silver, PK และ Activity">สถิติ</button><button id="equipment-open-dashboard" class="icon-action text-action" type="button" aria-label="ดูของสวมใส่" title="ดูของที่ตัวละครสวมใส่อยู่">ของสวมใส่</button><button id="inventory-open-dashboard" class="icon-action text-action" type="button" aria-label="ดูของทั้งหมด" title="ดูของทั้งหมด">คลังของ</button><button id="dashboard-farm-meter-reset-all" class="icon-action text-action" type="button">รีเซ็ตวัดการฟาร์มทั้งหมด</button><button id="pk-list-open-dashboard" class="icon-action text-action" type="button" aria-label="รายชื่อ PK ร่วมกัน" title="รายชื่อ PK">รายชื่อ PK</button><button id="settings-open-dashboard" class="icon-action text-action settings-open" type="button" data-state="off" title="ตั้งค่า Cloudflare และ sync ระหว่างเครื่อง">⚙ ตั้งค่า</button><button id="telegram-settings-open-dashboard" class="icon-action text-action" type="button" aria-label="ตั้งค่าการแจ้งเตือน Telegram" title="ตั้งค่าการแจ้งเตือน Telegram">Telegram</button><button id="farm-shortcuts-open-dashboard" class="icon-action text-action" type="button" aria-label="ตั้งค่าคีย์ลัด" title="ตั้งค่าคีย์ลัด">คีย์ลัด</button><button id="trim-memory-dashboard" class="icon-action text-action" type="button" aria-label="ลด RAM ของทุกบัญชีโดยไม่โหลดเกมใหม่" title="ลด RAM ของทุกบัญชีโดยไม่โหลดเกมใหม่">ลด RAM</button><select id="trim-memory-auto" class="memory-auto-select" aria-label="ลด RAM อัตโนมัติ" title="ลด RAM อัตโนมัติ"><option value="0">ลด RAM อัตโนมัติ: ปิด</option><option value="15">ทุก 15 นาที</option><option value="30">ทุก 30 นาที</option><option value="60">ทุก 60 นาที</option></select><button id="check-update-dashboard" class="icon-action text-action" type="button" aria-label="ตรวจสอบอัปเดต" title="ตรวจสอบอัปเดต">อัปเดต</button></div>
           </header>
           <div id="dashboard-accounts" class="dashboard-accounts"></div>
         </section>
@@ -68,12 +81,12 @@
         <section id="account-panel" class="account-panel" aria-label="เกมของบัญชีที่เลือก" hidden>
           <header class="panel-header">
             <div class="panel-title">
-              <span class="eyebrow">บัญชีที่เลือก</span>
               <h2 id="active-account-name"></h2>
             </div>
             <div class="panel-actions">
               <button id="inventory-open" class="icon-action text-action" type="button" aria-label="ดูของทั้งหมด" title="ดูของทั้งหมด">คลังของ</button>
               <button id="pk-list-open" class="icon-action text-action" type="button" aria-label="รายชื่อ PK ร่วมกัน" title="รายชื่อ PK">รายชื่อ PK</button>
+              <button id="settings-open" class="icon-action text-action settings-open" type="button" data-state="off" title="ตั้งค่า Cloudflare และ sync ระหว่างเครื่อง">⚙ ตั้งค่า</button>
               <button id="telegram-settings-open" class="icon-action text-action" type="button" aria-label="ตั้งค่าการแจ้งเตือน Telegram" title="ตั้งค่าการแจ้งเตือน Telegram">Telegram</button>
               <button id="farm-shortcuts-open" class="icon-action text-action" type="button" aria-label="ตั้งค่าคีย์ลัด" title="ตั้งค่าคีย์ลัด">คีย์ลัด</button>
               <button id="market-log-open" class="icon-action text-action" type="button" aria-label="บันทึกราคาตลาด" title="ราคาของที่เห็นจากการค้นหาตลาด (🛒)">ราคาตลาด</button>
@@ -104,6 +117,12 @@
         <p id="telegram-settings-status" class="settings-status" role="status"></p>
         <footer><button id="telegram-test" class="icon-action" type="button" aria-label="บันทึกและส่งข้อความทดสอบ" title="บันทึกและส่งข้อความทดสอบ"><svg class="icon-svg icon-send" viewBox="0 0 24 24" aria-hidden="true"><path d="M22 2 11 13"/><path d="M22 2 15 22l-4-9-9-4z"/></svg></button><button class="primary icon-action" type="submit" aria-label="บันทึกการตั้งค่า" title="บันทึกการตั้งค่า"><svg class="icon-svg icon-check" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg></button></footer>
       </form>
+    </dialog>
+    <dialog id="cloud-dialog" class="settings-dialog cloud-dialog" aria-labelledby="cloud-title">
+      <header><h2 id="cloud-title">ตั้งค่า Cloudflare</h2><button id="cloud-close" class="icon-action" type="button" aria-label="ปิด" title="ปิด"><svg class="icon-svg icon-x" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button></header>
+      <ol id="cloud-stages" class="cloud-stages"></ol>
+      <div id="cloud-body" class="cloud-box"></div>
+      <p id="cloud-status" class="settings-status" role="status"></p>
     </dialog>
     <dialog id="farm-shortcuts-dialog" class="settings-dialog farm-shortcuts-dialog" aria-labelledby="farm-shortcuts-title">
       <header><div><span class="eyebrow">KEYBOARD</span><h2 id="farm-shortcuts-title">ตั้งค่าคีย์ลัด</h2></div><button id="farm-shortcuts-close" class="icon-action" type="button" aria-label="ปิด" title="ปิด"><svg class="icon-svg icon-x" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button></header>

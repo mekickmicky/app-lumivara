@@ -30,25 +30,54 @@ function createTriageStore(dir) {
     return choices;
   }
 
-  async function save(change) {
+  // Puts one change into choices and returns its line for the history file.
+  function apply(choices, change, at) {
     const id = text(change?.id, 200); const to = change?.to;
     if (!id || !CATEGORIES.includes(to) || !CATEGORIES.includes(change.auto)) throw new Error('invalid change');
-    const at = Date.now(); const character = text(change.character, 48);
-    const choices = await read();
+    const character = text(change.character, 48);
     // The same piece may have been saved under another id before it moved between bag and storage.
     delete choices[text(change.choiceId, 200)];
     // Kept even when it equals what the rules say now, so a later change of the rules cannot move the piece again.
     choices[id] = { category: to, character, signature: text(change.signature, 600), at };
-    const event = {
+    return {
       at, id, character, from: CATEGORIES.includes(change.from) ? change.from : change.auto, to, auto: change.auto, reason: text(change.reason, 200), unsure: change.unsure === true,
       confirmed: change.from === to, // the user agreed with the category the piece was already in
       ...(to === 'market' ? { price: priceValue(change.price), suggested: priceValue(change.suggested) } : {}),
       item: itemFacts(change.item),
     };
+  }
+  async function write(choices, events) {
     await fs.mkdir(dir, { recursive: true });
     await fs.writeFile(`${choicesFile}.tmp`, JSON.stringify({ version: 1, choices }), { encoding: 'utf8', mode: 0o600 });
     await fs.rename(`${choicesFile}.tmp`, choicesFile);
-    await fs.appendFile(historyFile, `${JSON.stringify(event)}\n`, { encoding: 'utf8', mode: 0o600 });
+    await fs.appendFile(historyFile, events.map((event) => `${JSON.stringify(event)}\n`).join(''), { encoding: 'utf8', mode: 0o600 });
+  }
+  // Several pieces changed with one press: all of them are saved or none. Returns the saved choices as they were, for undo.
+  async function saveAll(changes) {
+    const choices = await read(); const at = Date.now(); const before = {};
+    for (const change of changes) for (const id of [text(change?.id, 200), text(change?.choiceId, 200)]) if (id && !Object.hasOwn(before, id)) before[id] = choices[id] || null;
+    const events = changes.map((change) => ({ ...apply(choices, change, at), ...(changes.length > 1 ? { together: changes.length } : {}) }));
+    await write(choices, events);
+    return before;
+  }
+  // before: what saveAll returned.
+  async function restore(before) {
+    const choices = await read(); const ids = Object.keys(before);
+    for (const id of ids) {
+      const old = before[id];
+      if (old === null) delete choices[id];
+      else if (CATEGORIES.includes(old?.category)) choices[id] = { category: old.category, character: text(old.character, 48), signature: text(old.signature, 600), at: Number(old.at) || Date.now() };
+      else throw new Error('invalid undo');
+    }
+    await write(choices, [{ at: Date.now(), undone: ids.map((id) => text(id, 200)) }]);
+  }
+
+  // The whole list as agreed with the user's other computers. The history file only holds what was done on this one.
+  async function replace(next) {
+    const choices = Object.fromEntries(Object.entries(next).filter(([, choice]) => CATEGORIES.includes(choice?.category)));
+    await fs.mkdir(dir, { recursive: true });
+    await fs.writeFile(`${choicesFile}.tmp`, JSON.stringify({ version: 1, choices }), { encoding: 'utf8', mode: 0o600 });
+    await fs.rename(`${choicesFile}.tmp`, choicesFile);
   }
 
   // A market price the user typed (or put back to the suggested one).
@@ -66,11 +95,15 @@ function createTriageStore(dir) {
     await fs.appendFile(historyFile, entries.map((entry) => `${JSON.stringify({ at, done: entry.action, gameId: text(entry.id, 60), character: text(character, 48), auto: text(entry.auto, 12), ...(entry.action === 'market' ? { price: priceValue(entry.price) } : {}), item: itemFacts({ ...entry.item, name: entry.item?.name || entry.name }) })}\n`).join(''), { encoding: 'utf8', mode: 0o600 });
   }
 
+  const queued = (work) => { const result = queue.then(work); queue = result.catch(() => {}); return result; };
   return {
     logDone,
     savePrice,
     read: () => queue.then(read),
-    save(change) { const result = queue.then(() => save(change)); queue = result.catch(() => {}); return result; },
+    save: (change) => queued(() => saveAll([change])),
+    saveAll: (changes) => queued(() => saveAll(changes)),
+    restore: (before) => queued(() => restore(before)),
+    replace: (choices) => queued(() => replace(choices)),
   };
 }
 

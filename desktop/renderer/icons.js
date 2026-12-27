@@ -1,6 +1,7 @@
 // Shared line icons (SVG, stroke = currentColor). Use setIcon(button, name).
 export const ICONS = {
  "chevron-left": "<svg class=\"icon-svg icon-chevron-left\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"m15 18-6-6 6-6\"/></svg>",
+ "chevron-right": "<svg class=\"icon-svg icon-chevron-right\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"m9 18 6-6-6-6\"/></svg>",
  "crosshair": "<svg class=\"icon-svg icon-crosshair\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><circle cx=\"12\" cy=\"12\" r=\"8\"/><path d=\"M12 2v4M12 18v4M2 12h4M18 12h4\"/><circle cx=\"12\" cy=\"12\" r=\"1.5\"/></svg>",
  "check": "<svg class=\"icon-svg icon-check\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M20 6 9 17l-5-5\"/></svg>",
  "plus": "<svg class=\"icon-svg icon-plus\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M12 5v14M5 12h14\"/></svg>",

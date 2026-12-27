@@ -10,6 +10,8 @@ import { createSetBuilderView } from './set-builder-view.js';
 import { createStatsView } from './stats-view.js';
 import { createJunkView } from './junk-view.js';
 import { createMarketLogView } from './market-log-view.js';
+import { createOpenSet } from './open-set.js';
+import { createSettingsView } from './settings-view.js';
 
 const api = window.lumivaraApp;
 const addButton = document.getElementById('add-account');
@@ -76,6 +78,8 @@ const playerDisplayInFlight = new Set();
 const playerDisplayErrors = new Map(); // accountId -> message
 const mailClaimInFlight = new Set();
 const mailClaimErrors = new Map(); // accountId -> message
+const channelMoveInFlight = new Map(); // accountId -> 'previousChannel' | 'nextChannel'
+const channelMoveErrors = new Map(); // accountId -> message
 const dailyTaskErrors = new Map(); // `${accountId}:${kind}` -> message
 function dailyTaskText(state) {
   if (!state) return '';
@@ -150,7 +154,7 @@ function syncDashboardChildren(parent, nextParent) {
   }
   for (const existing of existingNodes) if (!used.has(existing) && existing.parentNode === parent) parent.removeChild(existing);
 }
-const accountTabs = createAccountTabs(tabs, selectAccount, removeAccount, (accountId) => {
+const accountTabs = createAccountTabs(tabs, selectAccount, (accountId) => {
   const snapshot = dashboardByAccount.get(accountId) || {};
   const desired = dashboardAutoDesiredByAccount.has(accountId)
     ? dashboardAutoDesiredByAccount.get(accountId) : snapshot.gameAuto?.desired === true;
@@ -420,6 +424,7 @@ document.addEventListener('keyup', (event) => {
 let profiles = [];
 let activeAccountId = null;
 let layoutFrame = 0;
+let layoutTimer = 0;
 let showingDashboard = true;
 
 function showError(element, message) {
@@ -429,7 +434,8 @@ function showError(element, message) {
 
 function requestLayout() {
   cancelAnimationFrame(layoutFrame);
-  layoutFrame = requestAnimationFrame(() => {
+  clearTimeout(layoutTimer);
+  const layout = () => {
     if (!api) return;
     const activeProfile = profiles.find((profile) => profile.id === activeAccountId);
     if (!activeProfile || activeProfile.gameOff || panel.hidden) {
@@ -444,7 +450,9 @@ function requestLayout() {
       width: rect.width,
       height: rect.height,
     });
-  });
+  };
+  // A minimized or covered window gets no animation frames, and opening the ticked accounts goes on meanwhile.
+  if (document.hidden) layoutTimer = setTimeout(layout, 0); else layoutFrame = requestAnimationFrame(layout);
 }
 
 function focusAccountGame(accountId = activeAccountId) {
@@ -586,7 +594,7 @@ function renderTabs() {
       void savePartySync({ members: partySyncState.members.filter((id) => id !== accountId),
         leaderId: partySyncState.leaderId === accountId ? '' : partySyncState.leaderId });
     },
-  } : { onReorder: reorderAccounts, gameSwitching: gameSwitchInFlight, onToggleGame: (accountId, open) => { void setAccountGameOpen(accountId, open); } });
+  } : { onReorder: reorderAccounts, isTicked: (accountId) => openSet?.has(accountId) === true, gameSwitching: gameSwitchInFlight, onToggleGame: (accountId, open) => { void setAccountGameOpen(accountId, open); } });
   syncAccountTabAutoStates();
   renderPartySyncBar();
   api?.setPartySyncView?.(sidebarMode === 'party');
@@ -790,6 +798,7 @@ async function refreshJunkRates() {
 window.setInterval(() => { void refreshJunkRates(); }, 1_000);
 
 function renderDashboard() {
+  openSet?.render();
   const now = Date.now();
   let silverTotal = 0, silverAccounts = 0, storage = 0, storageMax = 0, storageAccounts = 0, bag = 0, bagMax = 0, bagAccounts = 0, deaths = 0, deathAccounts = 0;
   const accountIds = new Set(profiles.map((profile) => profile.id));
@@ -1264,7 +1273,25 @@ function renderGameStrip() {
   if (mailBusy) mailButton.textContent = '…'; else setIcon(mailButton, 'mail');
   mailButton.title = mailBusy ? 'กำลังรับของจากจดหมาย…' : `รับของทั้งหมดจากจดหมาย${mailProblem ? `\n⚠ ${mailProblem}` : ''}`;
   mailButton.setAttribute('aria-label', `รับของทั้งหมดจากจดหมายของ ${name}`); mailButton.disabled = mailBusy || !api;
-  actions.append(resetButton, equipmentButton, mailButton, playersToggle, bossToggle, pkToggle, ...dailyToggles, farmButton);
+  // Previous / next channel: the same command as the shortcut keys. The number is the channel read from the game.
+  const channelNow = data?.location?.channel || null;
+  const channelBusy = channelMoveInFlight.get(profile.id) || '';
+  const channelProblem = channelMoveErrors.get(profile.id) || '';
+  const channelGroup = document.createElement('div'); channelGroup.dataset.dashboardKey = 'strip-channel';
+  channelGroup.className = `game-strip-channel${channelProblem ? ' warning' : ''}`;
+  const channelText = document.createElement('span'); channelText.className = 'game-strip-channel-now'; channelText.dataset.dashboardKey = 'strip-channel-now';
+  channelText.textContent = channelNow ? `${data.location.channelType === 'pk' ? 'PK' : 'CH'} ${channelNow}` : 'CH —';
+  channelText.title = `Channel ที่อยู่ตอนนี้${channelProblem ? `\n⚠ ${channelProblem}` : ''}`;
+  const channelButton = (action, icon, label) => {
+    const button = document.createElement('button'); button.type = 'button'; button.className = 'dashboard-action'; button.dataset.dashboardKey = `strip-${action}`;
+    if (channelBusy === action) button.textContent = '…'; else setIcon(button, icon);
+    button.title = channelBusy ? 'กำลังเปลี่ยน Channel…' : `${label}${channelProblem ? `\n⚠ ${channelProblem}` : ''}`;
+    button.setAttribute('aria-label', `${label}ของ ${name}`); button.disabled = Boolean(channelBusy) || !api;
+    return button;
+  };
+  channelGroup.append(channelButton('previousChannel', 'chevron-left', 'Channel ก่อนหน้า'), channelText,
+    channelButton('nextChannel', 'chevron-right', 'Channel ถัดไป'));
+  actions.append(channelGroup, resetButton, equipmentButton, mailButton, playersToggle, bossToggle, pkToggle, ...dailyToggles, farmButton);
   next.append(metrics, presetSelect, actions);
   if (!gameStrip.dataset.wired) {
     // Wired once: the synced nodes keep these listeners for every account.
@@ -1277,6 +1304,7 @@ function renderGameStrip() {
       if (key === 'strip-reset') void resetDashboardFarmMeter(accountId);
       else if (key === 'strip-equipment') void openEquipment(accountId);
       else if (key === 'strip-mail') void claimMail(accountId);
+      else if (key === 'strip-previousChannel' || key === 'strip-nextChannel') void moveChannel(accountId, key.slice('strip-'.length));
       else if (key === 'strip-world-boss') void setDashboardWorldBoss(accountId, button.getAttribute('aria-pressed') !== 'true');
       else if (key === 'strip-pk') void setDashboardPk(accountId, button.getAttribute('aria-pressed') !== 'true');
       else if (key === 'strip-players') void setPlayerDisplay(accountId, button.getAttribute('aria-pressed') !== 'true');
@@ -1355,6 +1383,39 @@ async function claimMail(accountId) {
     mailClaimErrors.set(accountId, error.message || 'รับของไม่สำเร็จ');
   } finally {
     mailClaimInFlight.delete(accountId);
+    renderDashboard();
+  }
+}
+
+const channelMoveErrorLabels = {
+  'adjacent-channel-unavailable': 'ไม่มี Channel ให้ไปต่อทางนี้แล้ว',
+  'current-channel-unavailable': 'อ่าน Channel ปัจจุบันจากเกมไม่ได้',
+  'channel-selector-unavailable': 'ไม่พบปุ่มเลือก Channel ในเกม',
+  'channel-list-unavailable': 'เปิดรายการ Channel ในเกมไม่ได้',
+  'channel-changed-before-selection': 'Channel เปลี่ยนไปก่อนแล้ว กดใหม่อีกครั้ง',
+  'channel-packet-readback-mismatch': 'เกมพาไป Channel อื่นที่ไม่ใช่ช่องที่ขอ',
+  'channel-readback-failed': 'กดแล้ว แต่ Channel ยังไม่เปลี่ยน',
+  'farm-shortcut-in-progress': 'กำลังทำคำสั่งก่อนหน้าอยู่',
+  'farm-shortcut-account-not-visible': 'ต้องเปิดหน้าเกมของบัญชีนี้อยู่',
+};
+async function moveChannel(accountId, action) {
+  if (!accountId || !api?.runFarmShortcut || channelMoveInFlight.has(accountId)) return;
+  channelMoveErrors.delete(accountId);
+  channelMoveInFlight.set(accountId, action);
+  renderDashboard();
+  try {
+    const result = await api.runFarmShortcut(accountId, action);
+    if (!result?.success) throw new Error(channelMoveErrorLabels[result?.reason] || dashboardFarmErrorLabels[result?.reason] || `เปลี่ยน Channel ไม่สำเร็จ (${result?.reason || 'ไม่ทราบสาเหตุ'})`);
+    // Show the new number right away instead of waiting for the next reading.
+    const current = dashboardByAccount.get(accountId);
+    if (current?.data?.location && Number.isSafeInteger(result.channel)) {
+      dashboardByAccount.set(accountId, { ...current, data: { ...current.data,
+        location: { ...current.data.location, channel: result.channel, channelType: result.channelType === 'pk' ? 'pk' : 'normal' } } });
+    }
+  } catch (error) {
+    channelMoveErrors.set(accountId, error.message || 'เปลี่ยน Channel ไม่สำเร็จ');
+  } finally {
+    channelMoveInFlight.delete(accountId);
     renderDashboard();
   }
 }
@@ -1606,6 +1667,7 @@ function renderAccounts(nextProfiles) {
   for (const id of dashboardPkInFlight) if (!ids.has(id)) dashboardPkInFlight.delete(id);
   for (const id of playerDisplayErrors.keys()) if (!ids.has(id)) playerDisplayErrors.delete(id);
   for (const id of mailClaimErrors.keys()) if (!ids.has(id)) mailClaimErrors.delete(id);
+  for (const id of channelMoveErrors.keys()) if (!ids.has(id)) channelMoveErrors.delete(id);
   for (const key of dailyTaskErrors.keys()) if (!ids.has(key.slice(0, key.lastIndexOf(':')))) dailyTaskErrors.delete(key);
   if (!ids.has(activeAccountId)) activeAccountId = profiles[0]?.id || null;
   accountCount.textContent = `${profiles.length} บัญชี`;
@@ -1616,7 +1678,7 @@ function renderAccounts(nextProfiles) {
 
 function selectAccount(accountId, restoring = false) {
   if (!profiles.some((profile) => profile.id === accountId)) return;
-  if (restoring !== true) resetRestoreRun += 1;
+  if (restoring !== true) { resetRestoreRun += 1; openSet?.userMoved(false); }
   activeAccountId = accountId;
   showingDashboard = false;
   api?.setDashboardMode(false, activeAccountId);
@@ -1624,7 +1686,7 @@ function selectAccount(accountId, restoring = false) {
   showError(panelError, '');
   renderTabs();
   renderPanel();
-  focusAccountGame(accountId);
+  if (restoring !== true || !document.querySelector('dialog[open]')) focusAccountGame(accountId); // not while the user types in a dialog
 }
 
 // After the reset button: open the accounts that were open before, one at a time (entering the game needs the
@@ -1750,6 +1812,22 @@ async function removeAccount(accountId) {
   }
 }
 
+const openSet = api?.getOpenSet ? createOpenSet({
+  api, tabs, isOnline, getProfiles: () => profiles,
+  getEntryStatus: (accountId) => entryStatusByAccount.get(accountId),
+  getDashboard: (accountId) => dashboardByAccount.get(accountId),
+  selectAccount: (accountId) => { resetRestoreRun += 1; selectAccount(accountId, true); },
+  showDashboard, isDashboardShown: () => showingDashboard, removeAccount,
+  moveAccount: (accountId, by) => {
+    const ids = profiles.map((profile) => profile.id);
+    const at = ids.indexOf(accountId);
+    ids.splice(at + by, 0, ...ids.splice(at, 1));
+    reorderAccounts(ids);
+  },
+  setOverlay: (open) => { api.setRendererOverlay(open); if (!open) requestLayout(); },
+  onTicksChanged: renderTabs,
+}) : null;
+
 if (!api) {
   addButton.disabled = true;
   showError(formError, 'เชื่อมต่อ Electron ไม่สำเร็จ กรุณาเปิดแอปด้วย pnpm dev หรือ pnpm start');
@@ -1814,6 +1892,9 @@ if (!api) {
   document.getElementById('telegram-settings-open-dashboard').addEventListener('click', openTelegramSettings);
   document.getElementById('farm-shortcuts-open').addEventListener('click', openFarmShortcuts);
   document.getElementById('farm-shortcuts-open-dashboard').addEventListener('click', openFarmShortcuts);
+  createSettingsView({ api, openButtons: [document.getElementById('settings-open-dashboard'), document.getElementById('settings-open')], dialog: document.getElementById('cloud-dialog'),
+    setOverlay: (open) => { api.setRendererOverlay(open); if (!open) requestLayout(); } });
+  api.on('sync:ticks', () => { void openSet?.load(); });
   document.getElementById('farm-shortcuts-close').addEventListener('click', closeFarmShortcuts);
   farmShortcutsDialog.addEventListener('cancel', () => { farmShortcutCapture = null; api.setRendererOverlay(false); requestLayout(); });
   farmShortcutsDialog.addEventListener('click', (event) => { if (event.target === farmShortcutsDialog) closeFarmShortcuts(); });
@@ -1872,6 +1953,10 @@ if (!api) {
   api.on('telegram:status', (payload) => setTelegramStatus(payload?.message || '', true));
   window.addEventListener('resize', requestLayout);
   new ResizeObserver(requestLayout).observe(viewport);
+  // A page reload drops any open dialog, but the main process still has the overlay flag set and keeps the game pages
+  // hidden. Clear the viewport first so no game page shows over the Dashboard.
+  api.setViewport(null);
+  api.setRendererOverlay(false);
   api.listAccounts().then(renderAccounts).then(async () => {
     api.setDashboardMode(showingDashboard, activeAccountId);
     const [diagnostics, maintenance] = await Promise.all([api.getDiagnostics(), api.getDashboardMaintenance()]);
@@ -1879,6 +1964,7 @@ if (!api) {
   }).then(({ diagnostics, maintenance }) => {
     applyDiagnostics(diagnostics);
     for (const status of maintenance || []) setDashboardMaintenance(status);
+    void openSet?.load();
     void restoreAccountsAfterReset().catch((error) => showError(formError, error.message || 'เปิดบัญชีกลับหลังรีเซ็ตไม่สำเร็จ'));
   }).catch((error) => {
     showError(formError, error.message || 'โหลดบัญชีไม่สำเร็จ');
@@ -1886,7 +1972,7 @@ if (!api) {
 }
 
 function showDashboard() { showingDashboard = true; void api?.activateAccount(null); api?.setDashboardMode(true, activeAccountId); renderPanel(); renderDashboard(); }
-document.getElementById('show-dashboard-nav').addEventListener('click', () => { resetRestoreRun += 1; showDashboard(); });
+document.getElementById('show-dashboard-nav').addEventListener('click', () => { resetRestoreRun += 1; openSet?.userMoved(true); showDashboard(); });
 document.getElementById('reset-app').addEventListener('click', () => { if (api?.resetApp) void resetApp(); });
 window.setInterval(renderDashboard, 3000);
 

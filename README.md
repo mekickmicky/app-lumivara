@@ -21,7 +21,7 @@ pnpm install --frozen-lockfile
 pnpm dev
 ```
 
-`pnpm dev` opens the Electron app and starts Vite at `http://127.0.0.1:5178/`. Press Ctrl+C in the terminal to stop both. UI changes reload through Vite; changes to the Electron main/preload files restart Electron.
+`pnpm dev` opens the Electron app and starts Vite at `http://127.0.0.1:5178/`. Press Ctrl+C in the terminal to stop both. UI changes reload through Vite; changes to the Electron main/preload files (`desktop/*.cjs`, `desktop/*.json`) are loaded while the app runs, without closing game pages; the terminal says when a file still needs a restart. Type `r` and press Enter in the terminal to restart the app. How the main process is split up is described at the top of `desktop/main-core.cjs`.
 
 To run the built renderer instead:
 

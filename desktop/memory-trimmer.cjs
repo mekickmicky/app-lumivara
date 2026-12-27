@@ -2,14 +2,19 @@
 // Everything here is safe while the game is running: no reload, no storage/cookie
 // clearing, so logins and in-game settings stay intact.
 
+const { refreshRealMemory, realMemoryMb } = require('./real-memory.cjs');
+
 const TRIM_SETTLE_MS = 1_500;
 const TRIM_GAP_MS = 400;
 
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // Electron reports memory in KB. privateBytes exists on Windows only and is closest
-// to what Task Manager shows as "Memory"; fall back to the working set elsewhere.
+// to what Task Manager shows as "Memory". On macOS the real number comes from real-memory.cjs (call
+// refreshRealMemory first); the working set is only the fallback, because it leaves out compressed memory.
 function processMemoryMb(metric) {
+  const real = realMemoryMb(metric?.pid);
+  if (real !== null) return Math.round(real);
   const memory = metric?.memory || {};
   const kb = Number.isFinite(memory.privateBytes) && memory.privateBytes > 0 ? memory.privateBytes : memory.workingSetSize;
   return Number.isFinite(kb) ? Math.round(kb / 1024) : null;
@@ -49,6 +54,7 @@ async function trimWebContents(webContents) {
 }
 
 async function trimAccounts(app, entries) {
+  await refreshRealMemory({ maxAgeMs: 0 });
   const before = readMemoryUsage(app, entries);
   const results = [];
   for (const [index, entry] of entries.entries()) {
@@ -56,6 +62,7 @@ async function trimAccounts(app, entries) {
     results.push({ accountId: entry.accountId, ...(await trimWebContents(entry.webContents)) });
   }
   await pause(TRIM_SETTLE_MS);
+  await refreshRealMemory({ maxAgeMs: 0 });
   const after = readMemoryUsage(app, entries);
   const beforeById = new Map(before.accounts.map((item) => [item.accountId, item.mb]));
   const afterById = new Map(after.accounts.map((item) => [item.accountId, item.mb]));

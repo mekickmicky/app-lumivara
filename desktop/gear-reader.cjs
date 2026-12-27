@@ -1,11 +1,12 @@
 const { splitParts } = require('./equipment-reader.cjs');
+const { gameWindowFilters } = require('./game-window-filters.cjs');
 
 // Reads the gear in the game's own bag window: Preset pieces (data-kind="preset", "P" badge) and loose gear.
 // Worn gear is not in the bag; equipment-reader.cjs reads that. The caller unlocks Save Mode first.
-// The bag is only opened, scrolled, read and closed. Nothing inside it is ever clicked.
+// The bag is only opened, scrolled, read and closed. No piece is ever clicked; the player's own filters are cleared for the read and put back.
 
 function gearReadScript(token) {
-  return `(${async function readGear(opToken) {
+  return `(${async function readGear(opToken, filters) {
     window.__lumivaraGearReadToken = opToken;
     const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
     const canceled = () => window.__lumivaraGearReadToken !== opToken;
@@ -38,7 +39,7 @@ function gearReadScript(token) {
       setName: text(slot.querySelector('.gear-set-word')), setRarity: slot.querySelector('.gear-grade')?.dataset.setRarity || '',
       icon: slot.querySelector('img')?.getAttribute('src') || '', label: slot.getAttribute('aria-label') || '', tip: slot.dataset.tip || '',
     });
-    let toggle = ''; let scroller = null; let scrollBack = 0;
+    let toggle = ''; let scroller = null; let scrollBack = 0; let savedFilters = null;
     try {
       if (saverOn()) return { success: false, reason: 'save-mode-on' };
       if (!isOpen()) {
@@ -50,6 +51,7 @@ function gearReadScript(token) {
         button.click();
         if (!await waitFor(isOpen, 8000)) return { success: false, reason: canceled() ? 'cancelled' : 'bag-window-not-opened' };
       }
+      savedFilters = filters.bag.clear(); await pause(150);
       await waitFor(() => grid()?.querySelector('.bag-slot'), 5000);
       // Only the rows on screen exist in the page (".bag-pad" stands for the others), so scroll through the whole bag.
       for (let node = grid(); node && node !== document.body; node = node.parentElement) {
@@ -85,10 +87,11 @@ function gearReadScript(token) {
     } catch (cause) {
       return { success: false, reason: cause?.message || 'gear-read-failed' };
     } finally {
+      if (savedFilters) filters.bag.restore(savedFilters);
       if (scroller) scroller.scrollTop = scrollBack;
       if (toggle && isOpen()) document.querySelector(`[data-close="${toggle}"]`)?.click();
     }
-  }.toString()})(${JSON.stringify(token)})`;
+  }.toString()})(${JSON.stringify(token)}, (${gameWindowFilters.toString()})())`;
 }
 
 const ICON_FILE = /^\/items\/([a-z0-9_]{1,80})\.webp$/;

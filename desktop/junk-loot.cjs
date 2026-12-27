@@ -13,6 +13,11 @@ const GEAR = '__gear'; // pseudo item: number of equipment pieces in the bag
 const CARD = '__card'; // pseudo price key shared by every *_card item
 const BUILT_IN = { [GEAR]: 100, [CARD]: 1800 }; // user's rough values: 100 per equipment piece, ~1800 per card
 const MAX_GAP_MS = 45 * 60_000; // a longer silence means the app was off: re-baseline instead of guessing
+const MAX_PICKUP = 50; // one pickup is 1-20 pieces; more at once is a stack moved in (storage, trade, mail), not farming
+const MAX_ITEM_PER_HOUR = 5000; // real farming reaches about 2,000 of one item per hour
+const FULL_STACK = 9999;
+// Hours saved before MAX_PICKUP existed can hold moved stacks: take whole stacks out when reading, the file is not changed.
+function farmedCount(count) { if (count <= MAX_ITEM_PER_HOUR) return count; const rest = count % FULL_STACK; return rest <= MAX_ITEM_PER_HOUR ? rest : 0; }
 const pad = (n) => String(n).padStart(2, '0');
 const hourKey = (time) => { const d = new Date(time); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}`; };
 
@@ -28,7 +33,8 @@ function holdingsFromPlayer(player) {
 
 function cleanPrice(value) { const n = Math.round(Number(value)); return Number.isFinite(n) && n > 0 ? Math.min(n, 1e9) : 0; }
 
-function createJunkLoot({ dir, fs, defaults = {}, catalog: names = {}, maps = {} }) {
+// others: hours counted on the user's other computers, [{ hour: { name: row } }]
+function createJunkLoot({ dir, fs, defaults = {}, catalog: names = {}, maps = {}, others = async () => [] }) {
   const lootFile = path.join(dir, 'loot.json');
   const priceFile = path.join(dir, 'prices.json');
   let state = null; let prices = null; let dirty = false;
@@ -109,6 +115,19 @@ function createJunkLoot({ dir, fs, defaults = {}, catalog: names = {}, maps = {}
     await writeJson(lootFile, state);
   }
 
+  async function allHours() {
+    let rest = [];
+    try { rest = await others(); } catch (error) { console.warn('[junk] other computers could not be read:', error.message); }
+    return [state.hours, ...rest].flatMap((hours) => Object.entries(hours));
+  }
+  async function hoursOf(day) { await load(); return Object.fromEntries(Object.entries(state.hours).filter(([hour]) => hour.startsWith(`${day}T`))); }
+  // The whole price table as agreed with the other computers.
+  async function replacePrices(table) {
+    await load();
+    prices = Object.fromEntries(Object.entries(table).filter(([id]) => /^[a-z0-9_]{1,80}$/.test(id)).map(([id, value]) => [id, cleanPrice(value)]));
+    await writeJson(priceFile, prices);
+  }
+
   async function setPrice(id, value) {
     await load();
     if (!/^[a-z0-9_]{1,80}$/.test(String(id))) return false;
@@ -140,7 +159,7 @@ function createJunkLoot({ dir, fs, defaults = {}, catalog: names = {}, maps = {}
     await load();
     const since = hourKey(now - days * 86_400_000);
     const accounts = {}; const byHour = {}; const itemTotals = {};
-    for (const [hour, names] of Object.entries(state.hours)) {
+    for (const [hour, names] of await allHours()) {
       if (hour < since) continue;
       for (const [name, row] of Object.entries(names)) {
         const acc = (accounts[name] ||= { name, ms: 0, value: 0, items: {} });
@@ -188,6 +207,30 @@ function createJunkLoot({ dir, fs, defaults = {}, catalog: names = {}, maps = {}
     };
   }
 
+  // Value of what each character picked up between two times (whole clock hours), for the stats page ranking.
+  async function farmed({ from, to = Date.now() }) {
+    await load();
+    const first = hourKey(from); const last = hourKey(to);
+    const accounts = new Map(); const spots = new Map(); const unpriced = new Set();
+    const worth = (items) => Object.entries(items || {}).reduce((sum, [id, count]) => {
+      const price = priceOf(id); if (!price) unpriced.add(id);
+      return sum + price * farmedCount(count);
+    }, 0);
+    for (const [hour, rows] of await allHours()) {
+      if (hour < first || hour > last) continue;
+      for (const [name, row] of Object.entries(rows)) {
+        const key = name.toLowerCase();
+        const acc = accounts.get(key) || { name, value: 0, ms: 0 };
+        acc.value += worth(row.items); acc.ms += row.ms || 0; accounts.set(key, acc);
+        for (const [spotName, part] of Object.entries(row.spots || {})) {
+          const s = spots.get(spotName) || { spot: spotName, value: 0, ms: 0, names: new Set() };
+          s.value += worth(part.items); s.ms += part.ms || 0; s.names.add(name); spots.set(spotName, s);
+        }
+      }
+    }
+    return { accounts: [...accounts.values()], spots: [...spots.values()].map(({ names: who, ...s }) => ({ ...s, accounts: [...who] })), unpriced: [...unpriced].map(labelOf) };
+  }
+
   // Event path (real time): every increase the page saw on the websocket, with its own timestamp. No diffing, no confirmation reads.
   async function addGains({ name, gains = [], kills = [], bag = null, now = Date.now(), mapKey = '', mapName = '' }) {
     await load();
@@ -198,11 +241,15 @@ function createJunkLoot({ dir, fs, defaults = {}, catalog: names = {}, maps = {}
     if (!session || now - (session.at || session.startAt || 0) > MAX_GAP_MS) { session = newSession(now); sessions.set(lower, session); }
     const bucket = (state.hours[hourKey(now)] ||= {});
     const row = (bucket[name] ||= { ms: 0, items: {} });
-    row.ms += Math.min(now - (session.at || now), 60_000);
+    const elapsed = Math.min(now - (session.at || now), 60_000);
+    row.ms += elapsed;
+    const spot = mapName ? ((row.spots ||= {})[mapName] ||= { ms: 0, items: {} }) : null;
+    if (spot) spot.ms += elapsed;
     session.at = now;
     const onMap = mapEtc(mapKey, mapName);
     const counted = {};
     for (const gain of gains) {
+      if (gain.n > MAX_PICKUP) continue;
       if (!tracked(gain.id) || (onMap && Object.hasOwn(names, gain.id) && !onMap.has(gain.id))) continue;
       counted[gain.id] = (counted[gain.id] || 0) + gain.n;
       changeLog.push({ at: gain.at, name, id: gain.id, from: 0, to: gain.n, increase: true });
@@ -210,6 +257,7 @@ function createJunkLoot({ dir, fs, defaults = {}, catalog: names = {}, maps = {}
     if (session.startAt === null && Object.keys(counted).length) session.startAt = Math.min(...gains.filter((gain) => counted[gain.id]).map((gain) => gain.at));
     for (const [id, count] of Object.entries(counted)) {
       session.items[id] = (session.items[id] || 0) + count; row.items[id] = (row.items[id] || 0) + count;
+      if (spot) spot.items[id] = (spot.items[id] || 0) + count;
       const list = recent.get(name) || []; list.push({ at: now, ms: 0, items: { [id]: count } }); recent.set(name, list);
     }
     // Own monster kills (socket "defeat" events): their own clock, started at the first kill, like the junk clock.
@@ -249,7 +297,7 @@ function createJunkLoot({ dir, fs, defaults = {}, catalog: names = {}, maps = {}
     for (const key of name ? [String(name).toLowerCase()] : [...sessions.keys()]) if (sessions.has(key)) sessions.set(key, newSession(now)); // the clocks restart with the next junk / kill received
   }
 
-  return { observe, flush, setPrice, catalog, summary, rates, resetSession, addGains, exportPrices, importPrices };
+  return { observe, flush, setPrice, catalog, summary, farmed, rates, resetSession, addGains, exportPrices, importPrices, replacePrices, hoursOf };
 }
 
 module.exports = { createJunkLoot, holdingsFromPlayer, hourKey };

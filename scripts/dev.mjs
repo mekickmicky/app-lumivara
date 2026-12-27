@@ -1,5 +1,4 @@
 import { spawn } from 'node:child_process';
-import { statSync, watch } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
@@ -17,11 +16,11 @@ let stopped = false;
 
 function launchElectron() {
   if (stopped) return;
-  electronProcess = spawn(electronBinary, ['.'], { cwd: projectRoot, env, stdio: 'inherit' });
+  electronProcess = spawn(electronBinary, ['.'], { cwd: projectRoot, env, stdio: ['ignore', 'inherit', 'inherit'] });
   electronProcess.on('exit', (code, signal) => {
     electronProcess = null;
     if (!stopped && !restarting) {
-      console.info(`[dev] Electron exited (${signal || code}); waiting for main-process changes.`);
+      console.info(`[dev] Electron exited (${signal || code}); type r + Enter to open it again.`);
     }
   });
 }
@@ -54,18 +53,15 @@ await viteServer.listen();
 viteServer.printUrls();
 launchElectron();
 
-for (const file of ['desktop/main.cjs', 'desktop/preload.cjs', 'desktop/drawer-preload.cjs', 'desktop/game-page-bridge.cjs', 'desktop/world-boss-controller.cjs', 'desktop/junk-loot.cjs', 'desktop/junk-catalog.json', 'desktop/junk-maps.json', 'desktop/junk-default-prices.json']) {
-  const watchedPath = path.join(projectRoot, file);
-  let lastModified = statSync(watchedPath).mtimeMs;
-  watch(watchedPath, { persistent: true }, () => {
-    let modified;
-    try { modified = statSync(watchedPath).mtimeMs; } catch { return; }
-    if (modified === lastModified) return;
-    lastModified = modified;
-    console.info(`[dev] Restarting Electron after ${file} changed.`);
-    void restartElectron();
-  });
-}
+// Saving main-side code never restarts Electron: that would close every game page. The app loads new code by itself
+// (desktop/main-core.cjs) and says in this terminal which files still need a restart.
+console.info('[dev] Type r + Enter to restart the app. Saved code loads without closing the games.');
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', (text) => {
+  if (!text.split(/\r?\n/).some((line) => line.trim().toLowerCase() === 'r')) return;
+  console.info('[dev] Restarting the app.');
+  void restartElectron();
+});
 
 process.on('SIGINT', () => { void shutdown(); });
 process.on('SIGTERM', () => { void shutdown(); });

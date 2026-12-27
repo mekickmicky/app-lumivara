@@ -34,7 +34,7 @@ function makeVitalMeter(label, field) {
   return meter;
 }
 
-export function createAccountTabs(tabs, onSelect, onRemove, onToggleAuto) {
+export function createAccountTabs(tabs, onSelect, onToggleAuto) {
   const rows = new Map();
   let profiles = [];
 
@@ -104,6 +104,7 @@ export function createAccountTabs(tabs, onSelect, onRemove, onToggleAuto) {
     for (const item of rows.values()) delete item.dataset.drop;
   }
   function enableDrag(row, id, onReorder) {
+    if (matchMedia('(pointer: coarse)').matches) return; // a long press opens the row's menu there, which has move up / down
     row.draggable = true;
     row.dataset.draggable = 'true';
     row.addEventListener('dragstart', (event) => {
@@ -139,7 +140,7 @@ export function createAccountTabs(tabs, onSelect, onRemove, onToggleAuto) {
   }
 
   // options.mode 'party': the ปาร์ตี้ sync list — rows get a leader (👑) toggle and a "−" that
-  // only takes the account out of the list, instead of the delete-account button.
+  // only takes the account out of the list. Deleting an account is in the row's right-click menu (open-set.js).
   function render(nextProfiles, activeAccountId, stateFor, infos, _buffOverlays, options = {}) {
     const partyMode = options.mode === 'party';
     profiles = nextProfiles;
@@ -213,13 +214,6 @@ export function createAccountTabs(tabs, onSelect, onRemove, onToggleAuto) {
         onToggleAuto?.(profile.id);
       });
 
-      const removeButton = document.createElement('button');
-      removeButton.type = 'button';
-      removeButton.className = 'remove-account';
-      setIcon(removeButton, 'x');
-      removeButton.setAttribute('aria-label', `ลบบัญชี ${displayName}`);
-      removeButton.title = `ลบบัญชี ${displayName}`;
-      removeButton.addEventListener('click', () => onRemove(profile.id));
       if (partyMode) {
         const isLeader = options.leaderId === profile.id;
         row.dataset.synced = String(Boolean(options.activeIds?.has(profile.id)));
@@ -244,6 +238,15 @@ export function createAccountTabs(tabs, onSelect, onRemove, onToggleAuto) {
         actions.append(autoButton, leaderButton, minusButton);
         row.append(button, actions);
       } else {
+        row.dataset.accountId = profile.id;
+        if (options.isTicked?.(profile.id)) {
+          const tick = setIcon(document.createElement('span'), 'check');
+          tick.className = 'tab-tick';
+          tick.setAttribute('role', 'img');
+          tick.setAttribute('aria-label', 'อยู่ในชุดเริ่มฟาร์ม');
+          tick.title = 'อยู่ในชุดเริ่มฟาร์ม';
+          portrait.append(tick);
+        }
         const actions = document.createElement('div');
         actions.className = 'account-row-actions';
         // Game on/off (user 2026-12-22): off closes this account's web view; login and settings stay.
@@ -258,7 +261,7 @@ export function createAccountTabs(tabs, onSelect, onRemove, onToggleAuto) {
         gameSwitch.setAttribute('aria-busy', String(gameSwitch.disabled));
         gameSwitch.title = gameOpen ? 'Online · กดเพื่อปิดเกมของบัญชีนี้ (คืน RAM/CPU · login และการตั้งค่ายังอยู่)' : 'Offline · กดเพื่อเปิดเกมของบัญชีนี้';
         gameSwitch.addEventListener('click', (event) => { event.stopPropagation(); options.onToggleGame?.(profile.id, !gameOpen); });
-        actions.append(gameSwitch, autoButton, removeButton);
+        actions.append(gameSwitch, autoButton);
         row.append(button, actions);
         if (options.onReorder) enableDrag(row, profile.id, options.onReorder);
       }

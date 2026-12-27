@@ -53,6 +53,21 @@ function inlineBar(value, max, color = SERIES[0]) {
   box.append(s); return box;
 }
 
+// Splits a series into runs of points; a longer silence than `gap` starts a new run.
+export function lineRuns(times, values, gap) {
+  const runs = []; let prev = null;
+  values.forEach((v, i) => {
+    if (!Number.isFinite(v)) { prev = null; return; }
+    if (prev === null || times[i] - prev > gap) runs.push([]);
+    runs.at(-1).push([times[i], v]); prev = times[i];
+  });
+  return runs;
+}
+// At least 1.5 steps between points, so a day with only 1-3 hours is still joined.
+export function lineGap(times, from, to) {
+  const step = times.slice(1).reduce((min, t, i) => Math.min(min, t - times[i]), Infinity);
+  return Math.max((to - from) / Math.max(10, times.length) * 3, Number.isFinite(step) ? step * 1.5 : 0);
+}
 // Multi-series line chart with a crosshair tooltip and activity markers under the plot.
 function lineChart({ times, series, unit, markers = [], from, to, signed = false }) {
   const W = 900, H = 270, L = 60, R = 12, T = 24, B = 46;
@@ -82,14 +97,12 @@ function lineChart({ times, series, unit, markers = [], from, to, signed = false
   }
   if (niceMin < 0) chart.append(svg('line', { x1: L, x2: W - R, y1: y(0), y2: y(0), stroke: '#5b6878', 'stroke-width': 1.5 }));
   const unitLabel = svg('text', { x: 4, y: 12, fill: '#8a9bb0', 'font-size': 11 }); unitLabel.textContent = unit; chart.append(unitLabel);
-  const gap = (to - from) / Math.max(10, times.length) * 3;
+  const gap = lineGap(times, from, to);
   for (const s of series) {
-    let d = ''; let prevT = null;
-    s.values.forEach((v, i) => {
-      if (!Number.isFinite(v)) { prevT = null; return; }
-      const cmd = prevT === null || times[i] - prevT > gap ? 'M' : 'L';
-      d += `${cmd}${x(times[i]).toFixed(1)},${y(v).toFixed(1)}`; prevT = times[i];
-    });
+    const runs = lineRuns(times, s.values, gap);
+    const d = runs.map((run) => run.map(([t, v], i) => `${i ? 'L' : 'M'}${x(t).toFixed(1)},${y(v).toFixed(1)}`).join('')).join('');
+    // A single point has no line to draw, so show it as a dot.
+    for (const [[t, v]] of runs.filter((run) => run.length === 1)) chart.append(svg('circle', { cx: x(t), cy: y(v), r: 3.5, fill: s.color }));
     chart.append(svg('path', { d, fill: 'none', stroke: s.color, 'stroke-width': s.bold ? 2.5 : 2, 'stroke-linejoin': 'round', 'stroke-linecap': 'round', 'stroke-dasharray': s.dash || '' }));
   }
   // Activity markers: short ticks in a lane under the plot.
@@ -152,7 +165,7 @@ export function createStatsView({ api, root, setStatus }) {
     const lossNote = 'ตาย 1 ครั้ง = ค่าซ่อม ~4,600 · ถ้าโดน PK เสียให้คนฆ่าอีก ~4,600';
     const row = el('div', 'stats-tiles');
     row.append(
-      tile('Silver ที่ฟาร์มได้', fmt(data.totalSilver), 'จากตัววัดการฟาร์มในเกม'),
+      tile('มูลค่าของที่ฟาร์มได้', fmt(data.totalSilver), 'ของที่เก็บได้ × ราคาที่ตั้งไว้'),
       tile('เสียจากการตาย (ประมาณ)', data.totalLoss ? `−${fmt(data.totalLoss)}` : '0', lossNote),
       tile('สุทธิ', fmt(data.totalSilver - data.totalLoss)),
       tile('RAM ตอนนี้', ram.latest ? `${fmt(ram.latest.total)} MB` : '–', ram.peak ? `สูงสุดในช่วงนี้ ${fmt(ram.peak)} MB` : ''),
@@ -221,14 +234,16 @@ export function createStatsView({ api, root, setStatus }) {
   }
 
   function renderSilver() {
-    const node = section('Silver: อันดับบัญชีและจุดฟาร์ม', 'นับจาก "Silver รวม" ของตัววัดการฟาร์มในเกม (ต้องเปิดตัววัดไว้) · รีเซ็ตตัววัดได้ ไม่ทำให้สถิติหาย');
+    const node = section('อันดับการฟาร์ม: บัญชีและจุดฟาร์ม', 'มูลค่าของที่เก็บได้ คูณราคาที่ตั้งไว้ในหน้าขยะ · ไม่ใช่เงินในตัว และไม่นับของก้อนใหญ่ที่ย้ายเข้ามา');
+    if (data.unpriced?.length) node.append(el('p', 'stats-empty', `ยังไม่ได้ตั้งราคา ${data.unpriced.length} ชนิด จึงนับเป็น 0: ${data.unpriced.slice(0, 8).join(', ')}${data.unpriced.length > 8 ? ' …' : ''}`));
     const maxA = Math.max(0, ...data.accounts.map((a) => a.silver));
     node.append(el('h4', 'stats-subhead', 'ต่อบัญชี'));
-    node.append(table(['#', 'บัญชี', 'Silver', '', 'ต่อชั่วโมงฟาร์ม', 'ตาย (PK)', 'เสียจากการตาย', 'สุทธิ'],
+    node.append(table(['#', 'บัญชี', 'มูลค่าที่ฟาร์มได้', '', 'ต่อชั่วโมงที่เปิดเกม', 'ตาย (PK)', 'เสียจากการตาย', 'สุทธิ'],
       data.accounts.map((a, i) => [String(i + 1), a.name || a.accountId, fmt(a.silver), inlineBar(a.silver, maxA), fmt(a.silverPerHour), `${a.deaths} (${a.pkDeaths})`, (a.deathLoss ? `−${fmt(a.deathLoss)}` : '0'), fmt(a.net)]), 2));
     const maxS = Math.max(0, ...data.spots.map((s) => s.silver));
     node.append(el('h4', 'stats-subhead', 'ต่อจุดฟาร์ม (แมพ)'));
-    node.append(table(['#', 'จุดฟาร์ม', 'Silver', '', 'ต่อชั่วโมง', 'เวลาฟาร์ม', 'บัญชีที่ฟาร์ม'],
+    if (!data.spots.length) node.append(el('p', 'stats-empty', 'ยังไม่มีข้อมูล (เริ่มแยกแมพหลังอัปเดตนี้)'));
+    node.append(table(['#', 'จุดฟาร์ม', 'มูลค่าที่ฟาร์มได้', '', 'ต่อชั่วโมง', 'เวลาฟาร์ม', 'บัญชีที่ฟาร์ม'],
       data.spots.map((s, i) => [String(i + 1), s.spot, fmt(s.silver), inlineBar(s.silver, maxS, SERIES[2]), fmt(s.silverPerHour), hours(s.sec), s.accounts.join(', ')]), 2));
     return node;
   }
@@ -304,6 +319,7 @@ export function createStatsView({ api, root, setStatus }) {
       tile('ตายก่อนสลับ', fmt(pk.diedWithoutSwitch)),
     );
     node.append(row);
+    if (!pk.encounters && !pk.pkDeaths) node.append(el('p', 'stats-empty', `ยังไม่มี PK ${days === 1 ? 'วันนี้ (นับจากเที่ยงคืน) ลองดูช่วง 7 วัน' : 'ในช่วงนี้'} · การเจอ PK นับเฉพาะบัญชีที่เปิดระบบ PK และคนในรายชื่อเฝ้าดู`));
     node.append(el('h4', 'stats-subhead', 'ใครมาบ่อย'));
     node.append(table(['ผู้เล่น', 'ฆ่าเรา', 'เจอ'], pk.killers.map((k) => [k.name, fmt(k.kills), fmt(k.seen)])));
     node.append(el('h4', 'stats-subhead', 'ล่าสุด'));

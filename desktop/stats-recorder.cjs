@@ -1,8 +1,10 @@
 // Local-only statistics for the stats page: RAM per process, in-game-affecting app
 // activity, silver farmed per account/spot, farm time vs lost time, and PK.
-// Everything stays in userData/stats; nothing is sent anywhere.
+// Everything stays in userData/stats. With sync on, the daily totals go to the user's own store (main-sync.cjs) and
+// `others` gives the totals of the user's other computers; RAM and activity stay on this one.
 
 const path = require('node:path');
+const { joinTotals } = require('./sync-merge.cjs');
 
 const KEEP_DAYS = 30;
 const DEATH_REPAIR_COST = 4600; // repair after any death
@@ -55,7 +57,8 @@ function timeState({ online, data, phase }) {
   if (!online || !data) return 'offline';
   if (data.lifeState === 'dead') return 'dead';
   if (phase && WALKING_PHASES.has(phase)) return 'walking';
-  if (phase === 'AT_FARM' || data.farmMeter?.running) return 'farming';
+  // The game's own farm meter may be missing, so recent kills also mean farming.
+  if (phase === 'AT_FARM' || data.farmMeter?.running || data.killTimes?.length > 0) return 'farming';
   return 'idle';
 }
 
@@ -66,7 +69,7 @@ function emptyTotals() { return { accounts: {}, killers: {}, episodes: [], walle
 const MAX_SEGMENTS = 3000;
 const MAX_WALLET_STEP = 50_000_000; // ignore misreads bigger than this between two samples
 
-function createStatsRecorder({ dir, fs, now = Date.now }) {
+function createStatsRecorder({ dir, fs, now = Date.now, others = async () => [] }) {
   let totalsDay = null; let totals = emptyTotals(); let dirty = false; let ready = null;
   const live = new Map(); // accountId -> { silverBaseline, lifeState, screenSaver, phase, episode }
   let lastRam = new Map();
@@ -75,6 +78,12 @@ function createStatsRecorder({ dir, fs, now = Date.now }) {
   const file = (kind, day) => path.join(dir, `${kind}-${day}.${kind === 'totals' ? 'json' : 'jsonl'}`);
   async function readTotals(day) {
     try { const parsed = JSON.parse(await fs.readFile(file('totals', day), 'utf8')); return { ...emptyTotals(), ...parsed }; } catch { return emptyTotals(); }
+  }
+  async function allTotals(day) {
+    const own = day === totalsDay ? totals : await readTotals(day);
+    let rest = [];
+    try { rest = await others(day); } catch (error) { console.warn('[stats] other computers could not be read:', error.message); }
+    return joinTotals([own, ...rest]);
   }
   async function currentTotals() {
     const day = dayKey(now());
@@ -168,7 +177,9 @@ function createStatsRecorder({ dir, fs, now = Date.now }) {
     if (!Number.isFinite(amount) || amount < 0) return;
     const store = await currentTotals();
     const state = live.get(accountId) || {}; live.set(accountId, state);
-    const previous = state.wallet; state.wallet = amount;
+    // Another character on the same account has its own silver: start again instead of counting the difference.
+    const previous = (state.walletName || '') === (name || '') ? state.wallet : NaN;
+    state.wallet = amount; state.walletName = name || '';
     if (!Number.isFinite(previous) || previous === amount) return;
     const delta = amount - previous;
     if (Math.abs(delta) > MAX_WALLET_STEP) return;
@@ -254,7 +265,7 @@ function createStatsRecorder({ dir, fs, now = Date.now }) {
     const merged = emptyTotals();
     let ramRows = []; let activities = []; const walletRows = [];
     for (const day of dayList) {
-      const dayTotals = day === totalsDay ? totals : await readTotals(day);
+      const dayTotals = await allTotals(day);
       for (const [id, src] of Object.entries(dayTotals.accounts || {})) {
         const row = account(merged, id, src.name);
         row.silver += src.silver || 0; row.deaths += src.deaths || 0; row.pkDeaths += src.pkDeaths || 0;
@@ -274,7 +285,7 @@ function createStatsRecorder({ dir, fs, now = Date.now }) {
     const timelineDays = [dayKey(new Date(to).setHours(0, 0, 0, 0) - 86_400_000), dayKey(to)];
     const timeline = new Map();
     for (const day of timelineDays) {
-      const dayTotals = day === totalsDay ? totals : await readTotals(day);
+      const dayTotals = await allTotals(day);
       const ids = new Set([...Object.keys(dayTotals.timeline || {}), ...Object.keys(dayTotals.deathLog || {})]);
       for (const id of ids) {
         const entry = timeline.get(id) || { accountId: id, name: dayTotals.accounts?.[id]?.name || '', days: {} };

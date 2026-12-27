@@ -25,6 +25,8 @@ const MAX_ENTRY_ATTEMPTS = 50; // socket only, resent every ENTRY_RESEND_MS unti
 const ENTRY_RESEND_MS = 3000;
 const BOSS_HP_STALL_MS = 15_000;
 const REVIVE_SETTLE_MS = 3000;
+const QUALIFY_READ_GAP_MS = 15_000;
+const CLASS_RESTORE_WAIT_MS = 45_000; // game refuses changeClass while in combat (~30 s after the last hit, round 2026-12-24)
 const BOSS_GONE_EXIT_MS = 20_000; // user 2026-12-22: boss gone from the room this long = round over, even if the API still says active
 
 const BOSS_CENTRE_MAX_Y = 37; // user 2026-12-22: room centre is minimap Y ~35 (spawn ~56); W lowers Y; at most 37 counts as there
@@ -328,10 +330,21 @@ function createWorldBossController({ request, report = () => {}, log = () => {},
   const exitRoom = async (token) => {
     // Only put back what was actually changed inside the confirmed boss room.
     if (transaction && transaction.roomSettingsRestored !== true && (transaction.rangeChanged === true || transaction.roomConfigured === true)) {
+      // Round 2026-12-24 00:03: the game refuses a class change while the character is in combat (Auto still
+      // hitting), so the switch back failed 3 times and only worked ~30 s later outside. Turn Auto off first,
+      // then keep trying the class each tick for up to CLASS_RESTORE_WAIT_MS before leaving.
+      if (!transaction.exitAutoOffAt) {
+        transaction.exitAutoOffAt = now();
+        await call('worldBossAutoOff', {}, token).catch(() => null);
+        stepOnce('exit-auto-off', 'info', 'ปิด Auto ก่อนสลับอาชีพกลับ (เกมไม่ให้เปลี่ยนอาชีพระหว่างต่อสู้)');
+      }
+      if (transaction.classRestored !== true && now() - transaction.exitAutoOffAt < CLASS_RESTORE_WAIT_MS) {
+        try { await restoreInRoom(transaction); } catch (failure) { log(`restore in room failed: ${failure?.message || failure}`); }
+        if (transaction.classRestored !== true) return { success: true, exited: false, room: true, reason: 'waiting-out-of-combat-for-class-switch' };
+      }
       transaction.roomSettingsRestored = true;
       // User order (2026-12-19): job back first, then range, then leave the room.
-      log('restoring job then range inside the boss room before leaving');
-      try { await restoreInRoom(transaction); } catch (failure) { log(`restore in room failed: ${failure?.message || failure}`); }
+      log('restoring range inside the boss room before leaving');
       const range = await call('worldBossSetRange', { rangeEnabled: transaction.rangeEnabled === true, rangeRadius: normalizeRangeRadius(transaction.rangeRadius) }, token);
       if (!range?.success) log(`range restore in room failed: ${range?.reason || 'unknown'}`);
       stepOnce('range-restored', range?.success ? 'info' : 'error', range?.success
@@ -343,7 +356,10 @@ function createWorldBossController({ request, report = () => {}, log = () => {},
   };
   const advanceTransaction = async (state, token) => {
     const inRoom = state.room === true;
-    if (!state.success || state.localReadAvailable === false || state.sceneReady !== true || !state.statusAvailable || !state.quotaAvailable) {
+    // Round 2026-12-24 03:05: the game scene is never readable any more (and the status API often fails), and
+    // this reset the 10 s reward wait on every tick, so accounts never left after the reward. Only a failed
+    // state read starts the wait over; the reward mark itself is read from the screen.
+    if (!state.success) {
       qualifyingSince = 0;
       qualifyingLastReadAt = 0;
     }
@@ -551,7 +567,10 @@ function createWorldBossController({ request, report = () => {}, log = () => {},
       if (autoWanted() && state.autoOn !== true) {
         const auto = await call('worldBossEnsureAuto', {}, token).catch(() => null);
         if (!live(token)) return;
-        check('auto', auto?.success === true, `ข้อ 5: เปิด Auto ไม่ติด (${auto?.reason || state.autoOn})`, 'ข้อ 5: เปิด Auto แล้ว');
+        // While W is held the game drops Auto again (manual move), so an unconfirmed Auto then is expected, not a
+        // failure: it is turned on for good once the centre is reached.
+        if (auto?.success !== true && holdingW) log(`auto not confirmed while walking (${auto?.reason || state.autoOn})`);
+        else check('auto', auto?.success === true, `ข้อ 5: เปิด Auto ไม่ติด (${auto?.reason || state.autoOn})`, 'ข้อ 5: เปิด Auto แล้ว');
         bossHpSince = 0;
         publish('FIGHTING', auto?.success ? 'auto-enabled' : (auto?.reason || 'auto-unconfirmed'));
         return;
@@ -597,11 +616,14 @@ function createWorldBossController({ request, report = () => {}, log = () => {},
         return;
       }
       if (qualifies) {
-        if (qualifyingLastReadAt && now() - qualifyingLastReadAt > INTERVAL_MS * 3) qualifyingSince = 0;
+        // Round 2026-12-24 00:03: a tick in the room takes a few seconds with many accounts, so the old 3 s gap
+        // limit restarted the 10 s wait on every tick and the accounts fought until the boss died. Only a read
+        // that is not qualifying (else branch) or a really long gap starts it over.
+        if (qualifyingLastReadAt && now() - qualifyingLastReadAt > QUALIFY_READ_GAP_MS) qualifyingSince = 0;
         if (!qualifyingSince) qualifyingSince = now();
         qualifyingLastReadAt = now();
         publish('QUALIFYING');
-        stepOnce('qualifying', 'info', `ได้สิทธิ์รับรางวัลแล้ว${Number.isFinite(percent) ? ` (${percent}%)` : ''} · รอยืนยัน 10 วินาที`);
+        stepOnce('qualifying', 'info', 'ได้สิทธิ์รับรางวัลแล้ว · ตีต่อ 10 วินาทีแล้วออกจากห้อง');
         if (now() - qualifyingSince < QUALIFY_MS) return;
         stepOnce('qualified', 'info', 'ยืนยันสิทธิ์รับรางวัลครบ 10 วินาที');
       } else {
@@ -617,6 +639,14 @@ function createWorldBossController({ request, report = () => {}, log = () => {},
         publish('WAITING_FOR_EXIT', exited.reason || 'world-boss-exit-unconfirmed');
         return;
       }
+    } else if (transaction.stage === 'ENTRY' && transaction.enteredRoom !== true && state.statusAvailable
+      && (state.status?.on === false || Boolean(state.status?.current?.fell) || Boolean(state.status?.current?.outcome))) {
+      // Round 2026-12-24 03:06: the boss had died but the status still said on=true, so entry kept being sent
+      // (attempt 22, 23, ... world-boss-event-inactive). A fallen boss ends the entry: go back to the farm.
+      stepOnce('enter-event-ended', 'warning', 'บอสตายแล้วก่อนเข้าห้อง · เลิกเข้าและกลับจุดฟาร์ม');
+      transaction.stage = 'RETURNING';
+      await restoreTransaction(token);
+      return;
     } else if (transaction.stage === 'ENTRY' && enabled && state.statusAvailable && state.status?.on === true) {
       // Avoid spending quota on repeated clicks while the scene transition is pending.
       if (state.mapLoading === true) publish('WAITING_FOR_BREACH', 'world-boss-map-loading');

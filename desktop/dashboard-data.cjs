@@ -183,6 +183,7 @@ const DASHBOARD_POLL_SCRIPT = `(() => {
   const bagGains = inventoryState && inventoryState.gains ? inventoryState.gains.splice(0, 1000) : []; // increases since the last poll
   const bagTrace = inventoryState && inventoryState.trace ? inventoryState.trace.splice(0, 60) : []; // debug: inventory packets seen since the last poll
   // Own monster kills seen on the socket since the last poll (timestamps), kept by the page bridge.
+  const silverNow = window[Symbol.for('lumivara.controller.silver')]?.live ?? null;
   const killState = window[Symbol.for('lumivara.controller.kills')];
   const killTimes = killState && Array.isArray(killState.kills) ? killState.kills.splice(0, 2000) : [];
   return { storage: storageCurrent, bagItems, bagGains, bagTrace, killTimes,
@@ -205,7 +206,7 @@ const DASHBOARD_POLL_SCRIPT = `(() => {
     location: mapName && coords && [x, y].every((value) => Number.isFinite(value) && value >= 0 && value <= 100)
       ? { mapName, mapTip, mapKey: rawMapKey && rawMapKey !== '-' ? rawMapKey : mapName, x, y, channel, channelType } : null,
     playerDisplay: document.getElementById('player-display')?.value || '',
-    premiumTexts, farmMeter, statusDerived, sampledAt: new Date().toISOString() };
+    premiumTexts, farmMeter, silverNow, statusDerived, sampledAt: new Date().toISOString() };
 })()`;
 
 // Hours of Premium left from the chip texts; the most detailed text wins (chip "20 วัน" vs tooltip "20 วัน 5 ชั่วโมง").
@@ -284,7 +285,7 @@ function normalizeDashboardData(data, now = Date.now()) {
         channelType: data.location.channelType === 'pk' ? 'pk' : 'normal' } : null,
     channel: Number.isSafeInteger(data.channel) && data.channel > 0 ? data.channel : null,
     channelType: data.channelType === 'pk' ? 'pk' : 'normal', region: ['SEA','NE','EUR','NAM','OC'].includes(data.region) ? data.region : null,
-    farmMeter, statusDerived, sampledAt: new Date(sampledAt).toISOString(),
+    farmMeter, silverNow: numericOrNull(data.silverNow), statusDerived, sampledAt: new Date(sampledAt).toISOString(),
   };
 }
 

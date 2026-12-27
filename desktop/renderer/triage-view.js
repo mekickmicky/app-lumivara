@@ -1,9 +1,12 @@
 import { buildItems, iconFor, loadIcons, onlineSnapshots, statLabel, SET_GROUPS, SLOT_LABEL, SOURCE_LABEL } from './inventory-view.js';
 import { setIdOf } from './set-builder-core.mjs';
 import { CATEGORIES, isReady, isUnsure, presetUnknownFor, sortItems } from './triage-core.mjs';
+import { firstPicks, matchStored, picked, planNodes } from './triage-plan.mjs';
+import { createTriageFilter } from './triage-filter.mjs';
 
 // "จัดของ": every piece in bags and storage sorted into four categories, which the user can change.
-// Sorting never touches the game. Only "ยืนยันทำ" does, and only with the bag pieces listed in the confirm box.
+// Sorting never touches the game. Only "ยืนยันทำ" and the test button do, and only with the pieces listed in the confirm box.
+// "ที่เก็บ" decides where the work happens: storage is one account at a time and is read in the game first.
 const CATEGORY_LABEL = { keep: 'เก็บ', market: 'ขายตลาด', shop: 'ขาย Silver', salvage: 'ย่อย' };
 const SLOT_FILTERS = [['all', 'ทุกชนิด'], ['head', 'หัวบน'], ['face', 'หัวกลาง'], ['mouth', 'หัวล่าง'], ['armor', 'ลำตัว'], ['garment', 'ผ้าคลุม'], ['shoes', 'รองเท้า'], ['sword', 'อาวุธ'], ['shield', 'มือซ้าย'], ['accessory', 'แหวน'], ['ammo', 'กระสุน']];
 const NO_SET = 'none';
@@ -27,6 +30,11 @@ export function createTriageView({ api, root, getProfiles, setStatus }) {
   const chosenBox = root.querySelector('#triage-chosen');
   let rows = []; let category = 'keep'; let canSave = false; let loading = 0;
   const sets = new Set();
+  // One account at a time: '' = all of them, otherwise the character's name. It limits the list, the bag reading and what is confirmed.
+  let account = '';
+  const accountsEl = el('div', 'inv-chips'); accountsEl.setAttribute('role', 'group'); accountsEl.setAttribute('aria-label', 'เลือกตัวละคร'); accountsEl.style.flexBasis = '100%';
+  tabsEl.before(accountsEl);
+  const sameName = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
   const runEl = root.querySelector('#triage-run');
   const readButton = root.querySelector('#triage-read');
   let prices = {}; // market price typed by the user, by piece
@@ -35,34 +43,142 @@ export function createTriageView({ api, root, getProfiles, setStatus }) {
   try { recorded = JSON.parse(localStorage.getItem(PRICE_SAVED_KEY) || '{}') || {}; } catch (error) { console.warn('triage: recorded prices unreadable', error); }
   const priceOf = (row) => Number(prices[row.id]) || row.marketPrice;
   // The confirm box. bags: characters whose bag was just read in the game; off: characters the user unticked.
+  // place 'storage': stored = row id -> the piece in the game's storage. plans: what is ticked and how many, by account.
   let run = null; let busy = false;
+  const gone = new Map(); // storage rows sold or salvaged here -> when; hidden until that character is synced again
+  const filterEl = el('p', 'triage-filter'); summaryEl.after(filterEl);
+  // The detailed filters sit beside the list; the button in the tools row hides them.
+  const details = createTriageFilter({ sets, changed: (all) => { bulk = null; if (all) { renderSets(); details.draw(accountRows(), true); } render(); } });
+  const layout = el('div', 'triage-layout'); listEl.before(layout); layout.append(details.panel, listEl);
+  const HIDE_KEY = 'lumivara-triage-filter-hidden';
+  const toggle = el('button', 'icon-action text-action', 'ตัวกรองละเอียด'); toggle.type = 'button'; readButton.before(toggle);
+  const showDetails = (open) => { layout.classList.toggle('closed', !open); toggle.setAttribute('aria-pressed', String(open)); toggle.classList.toggle('active', open); };
+  showDetails(localStorage.getItem(HIDE_KEY) !== '1');
+  toggle.addEventListener('click', () => { const open = layout.classList.contains('closed'); localStorage.setItem(HIDE_KEY, open ? '0' : '1'); showDetails(open); });
+  // Changing everything the filters show at once. bulk = the category pressed, waiting for the second press; undo = how to take the last one back.
+  const bulkEl = el('div', 'triage-bulk'); filterEl.after(bulkEl);
+  let bulk = null; let undo = null;
+  const accountRows = () => rows.filter((row) => !account || sameName(row.item.character, account));
+  const inStorage = () => sourceSelect.value === 'storage';
+  const online = () => getProfiles().filter((profile) => profile.characterName && !profile.gameOff);
+  const readyRow = (row) => (run?.place === 'storage' ? row.item.source === 'storage' && row.category !== 'keep' && !isUnsure(row) && run.stored.has(row.id) : isReady(row));
 
   slotSelect.replaceChildren(...SLOT_FILTERS.map(([id, label]) => { const option = el('option', '', label); option.value = id; return option; }));
 
-  const inScope = (row) => (!sets.size || sets.has(setIdOf(row.item) || NO_SET))
+  const inScope = (row) => (!account || sameName(row.item.character, account)) && inFilters(row);
+  const inFilters = (row) => (!sets.size || sets.has(setIdOf(row.item) || NO_SET))
     && (slotSelect.value === 'all' || row.item.slot.replace(/\d$/, '') === slotSelect.value)
     && (sourceSelect.value === 'all' || row.item.source === sourceSelect.value)
-    && (!unsureBox.checked || isUnsure(row)) && (!chosenBox.checked || row.chosen);
+    && (!unsureBox.checked || isUnsure(row)) && (!chosenBox.checked || row.chosen) && details.matches(row);
+
+  // Every account with what would leave it under the filters below. The chosen one stays listed when it goes offline.
+  function renderAccounts() {
+    const names = [];
+    for (const name of [...getProfiles().filter((profile) => profile.characterName && !profile.gameOff).map((profile) => profile.characterName), ...rows.map((row) => row.item.character), account]) {
+      if (name && !names.some((known) => sameName(known, name))) names.push(name);
+    }
+    const leaving = rows.filter((row) => row.category !== 'keep' && inFilters(row));
+    const chip = (name, label, count) => {
+      const button = el('button', 'inv-chip', `${label} ${fmt(count)}`); button.type = 'button'; button.disabled = busy;
+      button.title = 'จำนวนคือของที่จะขายหรือย่อยตามตัวกรอง'; button.setAttribute('aria-pressed', String(name ? sameName(name, account) : !account));
+      button.addEventListener('click', () => { account = name; bulk = null; render(); });
+      return button;
+    };
+    accountsEl.replaceChildren(chip('', 'ทุกตัว', leaving.length), ...names.map((name) => chip(name, name, leaving.filter((row) => sameName(row.item.character, name)).length)));
+    readButton.textContent = inStorage() ? `อ่านคลังของ ${account || 'ตัวที่เลือก'} (500 Silver)` : account ? `จัดการกระเป๋าของ ${account}` : 'จัดการของในกระเป๋า';
+  }
+
+  // Which filters are on, so a short list is not taken for the whole storage.
+  function renderFilters() {
+    const names = [account, ...[...sets].map((id) => (id === NO_SET ? 'ไม่มีเซต' : SET_NAME[id])), slotSelect.value === 'all' ? '' : SLOT_FILTERS.find(([id]) => id === slotSelect.value)?.[1],
+      sourceSelect.value === 'all' ? '' : sourceSelect.value === 'bag' ? 'เฉพาะกระเป๋า' : 'เฉพาะคลัง', unsureBox.checked ? 'เฉพาะที่ไม่แน่ใจ' : '', chosenBox.checked ? 'เฉพาะที่ฉันเลือกเอง' : '', ...details.names()].filter(Boolean);
+    filterEl.hidden = !names.length;
+    if (!names.length) return;
+    const all = rows.filter((row) => !account || sameName(row.item.character, account)).length;
+    const clear = el('button', 'icon-action text-action', 'ล้างตัวกรอง'); clear.type = 'button'; clear.disabled = busy;
+    clear.addEventListener('click', () => {
+      sets.clear(); account = ''; slotSelect.value = 'all'; sourceSelect.value = 'all'; unsureBox.checked = false; chosenBox.checked = false;
+      if (run?.place === 'storage' && !run.lines) run = null;
+      details.clear(); bulk = null; renderSets(); details.draw(accountRows(), true); render();
+    });
+    filterEl.replaceChildren(el('span', '', `กำลังกรอง: ${names.join(', ')} · แสดง ${fmt(rows.filter(inScope).length)} จาก ${fmt(all)} ชิ้น (รวมทุกหมวด)`), clear);
+  }
 
   function renderCounts() {
+    renderAccounts(); renderFilters();
     const scoped = rows.filter(inScope);
     tabsEl.replaceChildren(...CATEGORIES.map((id) => {
       const button = el('button', `icon-action text-action${id === category ? ' active' : ''}`, `${CATEGORY_LABEL[id]} ${fmt(scoped.filter((row) => row.category === id).length)}`);
       button.type = 'button'; button.setAttribute('aria-pressed', String(id === category));
-      button.addEventListener('click', () => { category = id; render(); });
+      button.addEventListener('click', () => { category = id; bulk = null; render(); });
       return button;
     }));
     const mine = scoped.filter((row) => row.category === category);
     const total = (value) => fmt(mine.reduce((sum, row) => sum + value(row), 0));
     const money = category === 'shop' ? ` · ได้ประมาณ ${total((row) => row.shopPrice)} Silver` : category === 'market' ? ` · ราคาตั้งขายรวม ${total(priceOf)} Silver` : '';
     summaryEl.textContent = `${CATEGORY_LABEL[category]} ${fmt(mine.length)} ชิ้น · ไม่แน่ใจ ${fmt(mine.filter(isUnsure).length)} ชิ้น · คุณเลือกเองไว้ทั้งหมด ${fmt(rows.filter((row) => row.chosen).length)} ชิ้น${money}`;
-    renderRun();
+    renderBulk(); renderRun();
+  }
+
+  const changeOf = (row, to) => ({
+    id: row.id, choiceId: row.choiceId, character: row.item.character, signature: row.signature, from: row.category, to, auto: row.auto.category, reason: row.auto.reason, unsure: row.auto.unsure,
+    price: priceOf(row), suggested: row.marketPrice, item: factsOf(row),
+  });
+  // Refined and carded pieces only leave "เก็บ" one at a time.
+  const bulkRows = (to) => {
+    const mine = rows.filter((row) => row.category === category && inScope(row) && (row.category !== to || isUnsure(row)));
+    return to === 'keep' ? mine : mine.filter((row) => !(row.item.refine > 0) && !row.item.cards.length);
+  };
+
+  // Every piece shown in the open category gets another category (or, for unsure ones, is confirmed in this one) with two presses.
+  function renderBulk() {
+    const mine = rows.filter((row) => row.category === category && inScope(row));
+    bulkEl.hidden = !canSave || (!mine.length && !undo);
+    const nodes = []; const button = (label, press, primary) => { const node = el('button', `icon-action text-action${primary ? ' primary' : ''}`, label); node.type = 'button'; node.disabled = busy; node.addEventListener('click', press); return node; };
+    if (bulk) {
+      const list = bulkRows(bulk); const unsure = list.filter(isUnsure).length; const left = mine.length - list.length;
+      const people = new Set(list.map((row) => row.item.character)).size;
+      nodes.push(el('strong', '', bulk === category ? `ยืนยันของที่ไม่แน่ใจ ${fmt(list.length)} ชิ้นว่าเป็น "${CATEGORY_LABEL[bulk]}"` : `เปลี่ยน ${fmt(list.length)} ชิ้นจาก "${CATEGORY_LABEL[category]}" เป็น "${CATEGORY_LABEL[bulk]}"`),
+        el('span', '', [`${account || `${people} ตัวละคร`}`, unsure && bulk !== 'keep' ? `มีของที่ไม่แน่ใจ ${fmt(unsure)} ชิ้น จะถือว่าคุณยืนยันแล้ว` : '', left && bulk !== category && bulk !== 'keep' ? `ไม่รวมของตีบวกหรือใส่การ์ด ${fmt(left)} ชิ้น` : ''].filter(Boolean).join(' · ')),
+        button('ยืนยันเปลี่ยน', () => { void changeAll(list, bulk); }, true), button('ยกเลิก', () => { bulk = null; renderBulk(); }));
+      nodes.at(-2).disabled = busy || !list.length;
+    } else {
+      if (mine.length) nodes.push(el('span', '', `ทั้ง ${fmt(mine.length)} ชิ้นที่แสดงในหมวดนี้:`));
+      for (const to of CATEGORIES) {
+        if (!bulkRows(to).length) continue;
+        nodes.push(button(to === category ? `ยืนยันที่ไม่แน่ใจ ${fmt(bulkRows(to).length)} ชิ้น` : `${CATEGORY_LABEL[to]}ทั้งหมด`, () => { bulk = to; renderBulk(); }));
+      }
+      if (undo) nodes.push(el('span', '', undo.text), button('ย้อนกลับ', () => { void undoAll(); }));
+    }
+    bulkEl.replaceChildren(...nodes);
+  }
+
+  async function changeAll(list, to) {
+    if (busy || !list.length) return;
+    busy = true; undo = null; renderCounts();
+    try {
+      const result = await api.saveTriageChoice({ many: list.map((row) => changeOf(row, to)) }).catch(() => null);
+      if (!result?.success || !result.before) { setStatus('เปลี่ยนทั้งกลุ่มไม่สำเร็จ ของทุกชิ้นยังอยู่หมวดเดิม'); return; }
+      const ids = new Set(list.map((row) => row.id));
+      for (const row of new Set([...list, ...rows])) if (ids.has(row.id)) Object.assign(row, { category: to, chosen: true, stale: false, choiceId: row.id });
+      undo = { before: result.before, text: `เปลี่ยนเป็น "${CATEGORY_LABEL[to]}" แล้ว ${fmt(list.length)} ชิ้น` };
+    } finally { busy = false; bulk = null; render(); }
+  }
+
+  async function undoAll() {
+    if (busy || !undo) return;
+    busy = true; renderCounts();
+    try {
+      const result = await api.saveTriageChoice({ restore: undo.before }).catch(() => null);
+      if (!result?.success) { setStatus('ย้อนกลับไม่สำเร็จ หมวดยังเป็นแบบที่เปลี่ยนล่าสุด'); return; }
+      undo = null; await refresh();
+    } finally { busy = false; render(); }
   }
 
   function renderSets() {
     const chip = (id, label, rarity) => {
       const button = el('button', rarity ? `inv-chip set-chip set-${rarity}` : 'inv-chip', label); button.type = 'button'; button.setAttribute('aria-pressed', String(sets.has(id)));
-      button.addEventListener('click', () => { if (!sets.delete(id)) sets.add(id); button.setAttribute('aria-pressed', String(sets.has(id))); render(); });
+      button.addEventListener('click', () => { if (!sets.delete(id)) sets.add(id); button.setAttribute('aria-pressed', String(sets.has(id))); bulk = null; render(); });
       return button;
     };
     setsEl.replaceChildren(...SET_GROUPS.flatMap(([rarity, , list]) => list.map(([id, label]) => chip(id, label, rarity))), chip(NO_SET, 'ไม่มีเซต'));
@@ -91,10 +207,8 @@ export function createTriageView({ api, root, getProfiles, setStatus }) {
     if (busy || row.saving) { setStatus(`ยังไม่ได้เปลี่ยนหมวดของ ${row.item.name} เพราะแอปกำลังทำงานอยู่ รอสักครู่แล้วกดใหม่`); return; }
     row.saving = true;
     const { item } = row;
-    const result = await api.saveTriageChoice({
-      id: row.id, choiceId: row.choiceId, character: item.character, signature: row.signature, from: row.category, to, auto: row.auto.category, reason: row.auto.reason, unsure: row.auto.unsure,
-      price: priceOf(row), suggested: row.marketPrice, item: factsOf(row),
-    }).catch(() => null);
+    undo = null; // taking the group back would also take back this newer change
+    const result = await api.saveTriageChoice(changeOf(row, to)).catch(() => null);
     row.saving = false;
     if (!result?.success) { setStatus(`บันทึกหมวดของ ${item.name} ไม่สำเร็จ ยังอยู่หมวดเดิม`); return; }
     const saved = { category: to, chosen: true, stale: false, choiceId: row.id };
@@ -151,7 +265,7 @@ export function createTriageView({ api, root, getProfiles, setStatus }) {
 
   // There are thousands of pieces, so they are drawn a page at a time.
   function render() {
-    renderCounts();
+    details.draw(accountRows()); renderCounts();
     const mine = rows.filter((row) => row.category === category && inScope(row)); let shown = 0;
     listEl.replaceChildren(); listEl.scrollTop = 0;
     if (!mine.length) { listEl.appendChild(el('p', 'settings-status', rows.length ? 'ไม่มีของในหมวดนี้ตามตัวกรอง' : 'ยังไม่มีข้อมูลอุปกรณ์ ไปกดซิงก์ที่หน้าคลังอุปกรณ์ก่อน')); return; }
@@ -176,7 +290,8 @@ export function createTriageView({ api, root, getProfiles, setStatus }) {
       const saved = await api.getTriageChoices();
       if (turn !== loading) return false;
       const sorted = sortItems(items, { choices: saved.choices, presetUnknown });
-      rows = sorted; canSave = saved.success === true;
+      const syncedAt = new Map(snapshots.map((snapshot) => [snapshot.characterName.toLowerCase(), snapshot.syncedAt || 0]));
+      rows = sorted.filter((row) => !(row.item.source === 'storage' && gone.get(row.id) > (syncedAt.get(row.item.character.toLowerCase()) || 0))); canSave = saved.success === true;
       const notes = [`${fmt(rows.length)} ชิ้นจาก ${snapshots.length} ตัวละคร ไม่รวม Preset และของที่สวม · ของในเกมจะขยับเมื่อกดยืนยันเท่านั้น`];
       if (presetUnknown.length) notes.push(`⚠ ยังแยก Preset ไม่ได้: ${presetUnknown.join(', ')} (เปิดเกมแล้วซิงก์ใหม่)`);
       if (!canSave) notes.push('⚠ อ่านหมวดที่เคยเปลี่ยนไว้ไม่ได้ จึงปิดปุ่มเปลี่ยนหมวดไว้ก่อน');
@@ -189,7 +304,6 @@ export function createTriageView({ api, root, getProfiles, setStatus }) {
     }
   }
 
-  const sameName = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
   const COUNTED = [['shop', 'ขายร้าน'], ['salvage', 'ย่อย'], ['market', 'ลงตลาด']];
 
   // What pressing confirm would do, character by character. It follows the filters above, so it can be tried on a few pieces first.
@@ -200,12 +314,25 @@ export function createTriageView({ api, root, getProfiles, setStatus }) {
       const close = el('button', 'icon-action text-action', 'ปิด'); close.type = 'button'; close.addEventListener('click', () => { run = null; renderRun(); });
       const stop = el('button', 'icon-action text-action', run.stopping ? 'จะหยุดหลังตัวนี้' : 'หยุดหลังตัวนี้'); stop.type = 'button'; stop.disabled = run.stopping;
       stop.addEventListener('click', () => { run.stopping = true; renderRun(); });
-      const actions = el('div', 'triage-run-actions'); actions.appendChild(busy ? stop : close);
+      const actions = el('div', 'triage-run-actions'); if (!busy) actions.appendChild(close); else if (!run.storage) actions.appendChild(stop);
+      if (!busy && run.rest?.length) {
+        const next = el('button', 'icon-action text-action primary', `ทำตัวอื่นต่อ (${run.rest.length})`); next.type = 'button';
+        const { rest, off } = run; next.addEventListener('click', () => { run = { bags: rest, off }; account = ''; render(); });
+        actions.appendChild(next);
+      }
+      if (!busy && run.again) {
+        const next = el('button', 'icon-action text-action primary', 'ทำต่อ'); next.type = 'button';
+        const { again } = run; next.addEventListener('click', () => { run = again; render(); });
+        actions.appendChild(next);
+      }
       runEl.replaceChildren(el('strong', '', run.title), ...run.lines.map((line) => el('p', '', line)), actions);
       return;
     }
+    if (run.place === 'storage' || account || run.bags.length === 1) { renderPlan(); return; }
     const nodes = [el('strong', '', 'ตรวจก่อนยืนยัน: ของในกระเป๋าตามตัวกรองด้านบน')]; let total = 0;
-    for (const bag of run.bags) {
+    const shown = run.bags.filter((bag) => !account || sameName(bag.name, account));
+    if (!shown.length) nodes.push(el('p', '', `ยังไม่ได้อ่านกระเป๋าของ ${account} กด "จัดการกระเป๋าของ ${account}" ก่อน`));
+    for (const bag of shown) {
       const mine = rows.filter((row) => row.item.source === 'bag' && sameName(row.item.character, bag.name) && inScope(row));
       if (bag.error) { nodes.push(el('p', '', `⚠ ${bag.name}: ${bag.error}`)); continue; }
       const ready = mine.filter(isReady); const unsure = mine.filter((row) => row.category !== 'keep' && isUnsure(row)).length;
@@ -216,20 +343,105 @@ export function createTriageView({ api, root, getProfiles, setStatus }) {
       const parts = COUNTED.map(([id, text]) => [text, ready.filter((row) => row.category === id).length]).filter(([, count]) => count).map(([text, count]) => `${text} ${count}`);
       if (unsure) parts.push(`ไม่แน่ใจ ${unsure} (ไม่แตะ)`);
       if (unmatched) parts.push(`จับคู่กับของในเกมไม่ได้ ${unmatched} (ไม่แตะ)`);
-      label.append(box, ` ${bag.name}: ${parts.join(' · ') || 'ไม่มีอะไรต้องทำ'}`); nodes.push(label);
+      label.append(box, ` ${bag.name}: ${parts.join(' · ') || 'ไม่มีอะไรต้องทำ'}`);
+      const line = el('div', 'triage-run-actions'); line.appendChild(label);
+      if (ready.length && shown.length > 1) {
+        const only = el('button', 'icon-action text-action', `ทำเฉพาะตัวนี้ ${fmt(ready.length)} ชิ้น`); only.type = 'button'; only.addEventListener('click', () => { void execute(bag); });
+        line.appendChild(only);
+      }
+      nodes.push(line);
     }
     nodes.push(el('small', '', 'ขายร้านและย่อยแล้วเอาคืนไม่ได้ · ลงตลาดเสียค่าธรรมเนียม 2.5% ทันที · ของที่ไม่แน่ใจจะไม่ถูกแตะจนกว่าจะกดหมวดของชิ้นนั้น'));
-    const go = el('button', 'icon-action text-action primary', `ยืนยันทำ ${fmt(total)} ชิ้น`); go.type = 'button'; go.disabled = !total; go.addEventListener('click', () => { void execute(); });
+    const go = el('button', 'icon-action text-action primary', `ยืนยันทำ${account ? ` ${account}` : 'ทุกตัวที่ติ๊ก'} ${fmt(total)} ชิ้น`); go.type = 'button'; go.disabled = !total; go.addEventListener('click', () => { void execute(); });
     const cancel = el('button', 'icon-action text-action', 'ยกเลิก'); cancel.type = 'button'; cancel.addEventListener('click', () => { run = null; renderRun(); });
     const actions = el('div', 'triage-run-actions'); actions.append(go, cancel); nodes.push(actions);
     runEl.replaceChildren(...nodes);
   }
 
-  async function readBags() {
+  const statText = (row) => Object.entries(row.item.stats).map(([key, value]) => `${statLabel(key, false)} ${value}${key.endsWith('%') ? '%' : ''}`).join(' ');
+
+  // The confirm box for one account: every kind of work with a tick, a number and the exact pieces.
+  function renderPlan() {
+    const storage = run.place === 'storage'; const where = storage ? 'คลัง' : 'กระเป๋า';
+    const bag = run.bags.find((entry) => (account ? sameName(entry.name, account) : true));
+    const cancel = el('button', 'icon-action text-action', 'ยกเลิก'); cancel.type = 'button'; cancel.addEventListener('click', () => { run = null; renderRun(); });
+    const actions = el('div', 'triage-run-actions');
+    if (!bag || bag.error) {
+      actions.append(cancel);
+      runEl.replaceChildren(el('p', '', bag ? `⚠ ${bag.name}: ${bag.error}` : `ยังไม่ได้อ่าน${where}ของ ${account} กดปุ่มอ่านของตัวนี้ก่อน`), actions); return;
+    }
+    const mine = rows.filter((row) => row.item.source === (storage ? 'storage' : 'bag') && sameName(row.item.character, bag.name) && inScope(row));
+    const ready = mine.filter(readyRow); const leaving = mine.filter((row) => row.category !== 'keep');
+    const unsure = leaving.filter(isUnsure).length; const unmatched = leaving.length - unsure - ready.length;
+    run.plans ||= {}; const picks = run.plans[bag.name] ||= firstPicks(ready, storage ? 'storage' : 'bag');
+    const nodes = [el('strong', '', `ตรวจก่อนยืนยัน: ${where}ของ ${bag.name} ตามตัวกรองด้านบน`), ...planNodes(ready, picks, { statText, priceOf, changed: renderRun })];
+    if (!ready.length) nodes.push(el('p', '', `ไม่มีของใน${where}ที่ต้องทำตามตัวกรองนี้`));
+    if (unsure) nodes.push(el('p', '', `ไม่แน่ใจ ${fmt(unsure)} ชิ้น (ไม่แตะ จนกว่าจะกดหมวดของชิ้นนั้น)`));
+    if (unmatched) nodes.push(el('p', '', `จับคู่กับของในเกมไม่ได้ ${fmt(unmatched)} ชิ้น (ไม่แตะ)`));
+    if (storage && run.note) nodes.push(el('p', '', run.note));
+    nodes.push(el('small', '', `ขายร้านและย่อยแล้วเอาคืนไม่ได้ · ลงตลาดเสียค่าธรรมเนียม 2.5% ทันที${storage ? ' · เปิดคลังแต่ละครั้งเสีย 500 Silver · ชิ้นที่ขายหรือลงตลาดไม่สำเร็จจะฝากกลับคลัง' : ''}`));
+    const list = picked(ready, picks);
+    const go = el('button', 'icon-action text-action primary', `ยืนยันทำ ${fmt(list.length)} ชิ้น`); go.type = 'button'; go.disabled = !list.length;
+    go.addEventListener('click', () => { void (storage ? executeStorage(bag, list, 'run') : execute(bag, list)); });
+    actions.append(go);
+    if (storage) {
+      const test = el('button', 'icon-action text-action', 'ทดสอบถอน 1 ชิ้นแล้วฝากกลับ'); test.type = 'button'; test.disabled = !list.length; test.title = 'ถอนชิ้นแรกในรายการออกมาแล้วฝากกลับทันที ไม่ขายอะไร';
+      test.addEventListener('click', () => { void executeStorage(bag, list.slice(0, 1), 'test'); });
+      actions.append(test);
+    }
+    actions.append(cancel); nodes.push(actions); runEl.replaceChildren(...nodes);
+  }
+
+  // Reads one character's storage in the game and finds the listed pieces in it.
+  async function readStorage() {
     if (busy) return;
-    const targets = getProfiles().filter((profile) => profile.characterName && !profile.gameOff);
-    if (!targets.length) { setStatus('ยังไม่มีตัวละครที่เปิดเกมอยู่'); return; }
-    busy = true; readButton.disabled = true; run = null; renderRun();
+    if (!account && online().length === 1) account = online()[0].characterName;
+    if (!account) { setStatus('คลังทำได้ทีละตัว เลือกตัวละครด้านบนก่อน'); return; }
+    const profile = online().find((entry) => sameName(entry.characterName, account));
+    if (!profile) { setStatus(`${account} ไม่ได้ออนไลน์ เปิดเกมตัวนี้ก่อน`); return; }
+    busy = true; readButton.disabled = true; run = null; render();
+    try {
+      setStatus(`กำลังอ่านคลังของ ${account} ในเกม`);
+      const result = await api.runTriage(profile.id, { storage: 'read' }).catch((error) => ({ message: error.message || String(error) }));
+      const listed = await refresh();
+      if (!result?.success) { setStatus(`อ่านคลังของ ${account} ไม่ได้: ${result?.message || 'ไม่ทราบสาเหตุ'}`); return; }
+      if (!listed) return;
+      const stored = matchStored(rows.filter((row) => row.item.source === 'storage' && sameName(row.item.character, account)), result.pieces, buildItems);
+      const note = [`อ่านในเกมได้ ${fmt(result.pieces.length)} ชิ้น จับคู่กับรายการได้ ${fmt(stored.size)} ชิ้น`, result.complete ? '' : 'อาจอ่านคลังไม่ครบทุกแถว', ...(result.notes || [])].filter(Boolean).join(' · ');
+      run = { place: 'storage', stored, note, bags: [{ id: profile.id, name: account, error: '' }], off: new Set() };
+      if (category === 'keep') category = 'shop';
+    } finally { busy = false; readButton.disabled = false; render(); }
+  }
+
+  // mode 'run' does the confirmed pieces; 'test' takes the one piece out and puts it back.
+  async function executeStorage(bag, list, mode) {
+    if (busy || !run?.stored || !list.length) return;
+    const { stored, note, plans } = run;
+    const jobs = { storage: mode };
+    for (const [id] of COUNTED) jobs[id] = list.filter((row) => row.category === id).map((row) => ({ id: stored.get(row.id).id, label: stored.get(row.id).label, auto: row.auto.category, item: factsOf(row), ...(id === 'market' ? { price: priceOf(row) } : {}) }));
+    busy = true; readButton.disabled = true;
+    const current = { title: mode === 'test' ? 'กำลังทดสอบถอนแล้วฝากกลับ…' : 'กำลังจัดการของในคลัง…', lines: [`${bag.name}: ${list.length} ชิ้น ระหว่างนี้อย่าเพิ่งกดอะไรในเกมของตัวนี้`], storage: true }; run = current; render();
+    try {
+      const result = await api.runTriage(bag.id, jobs).catch((error) => ({ message: error.message || String(error) }));
+      const finished = new Set((result?.done || []).map((entry) => entry.id)); const reasons = new Map((result?.skipped || []).map((entry) => [entry.id, entry.reason]));
+      for (const row of list) if (finished.has(stored.get(row.id).id)) { gone.set(row.id, Date.now()); stored.delete(row.id); }
+      const lines = mode === 'test' ? [result?.success ? `${bag.name}: ถอน ${list[0].item.name} ออกมาแล้วฝากกลับคลังได้ ใช้งานได้จริง` : `⚠ ${bag.name}: ${result?.message || 'ไม่สำเร็จ'}`] : [
+        `${bag.name}: ${COUNTED.map(([id, text]) => `${text} ${(result?.done || []).filter((entry) => entry.action === id).length}`).join(' · ')}`, ...(result?.success ? [] : [`⚠ ${result?.message || 'ไม่สำเร็จ'}`])];
+      if (mode !== 'test' && result?.failed) lines.push(`⚠ ยังอยู่ในกระเป๋า ${result.failed} ชิ้น ฝากกลับไม่สำเร็จ`);
+      if (reasons.size) lines.push(`ข้าม ${reasons.size} ชิ้น (${[...new Set(reasons.values())].join(', ')})`);
+      if (result?.notes?.length) lines.push(result.notes.join(' · '));
+      current.lines = lines; current.title = mode === 'test' ? 'ทดสอบเสร็จแล้ว' : 'จัดการของในคลังเสร็จแล้ว';
+      // What was read still holds for the other pieces, as long as everything went as planned.
+      if (result?.success) current.again = { place: 'storage', stored, note, bags: [bag], off: new Set(), plans };
+    } finally { busy = false; readButton.disabled = false; await refresh(); render(); }
+  }
+
+  async function readBags() {
+    if (inStorage()) { await readStorage(); return; }
+    if (busy) return;
+    const targets = getProfiles().filter((profile) => profile.characterName && !profile.gameOff && (!account || sameName(profile.characterName, account)));
+    if (!targets.length) { setStatus(account ? `${account} ไม่ได้ออนไลน์ เปิดเกมตัวนี้ก่อน` : 'ยังไม่มีตัวละครที่เปิดเกมอยู่'); return; }
+    busy = true; readButton.disabled = true; run = null; renderAccounts(); renderRun();
     const bags = [];
     try {
       for (const [index, profile] of targets.entries()) {
@@ -238,25 +450,28 @@ export function createTriageView({ api, root, getProfiles, setStatus }) {
         const read = Number.isFinite(result?.bagGear) && result.bagComplete === true;
         bags.push({ id: profile.id, name: result?.characterName || profile.characterName, error: read ? '' : result?.message || result?.warnings?.at(-1) || 'อ่านกระเป๋าไม่ครบ' });
       }
-      sourceSelect.value = 'bag';
       if (category === 'keep') category = 'shop';
       if (await refresh()) run = { bags, off: new Set() };
-    } finally { busy = false; readButton.disabled = false; renderRun(); }
+    } finally { busy = false; readButton.disabled = false; renderAccounts(); renderRun(); }
   }
 
-  async function execute() {
+  // only: the one account to do now; without it, every ticked account that is shown.
+  // list: exactly these pieces of that account, from the confirm box; without it, all that is ready.
+  async function execute(only = null, list = null) {
     if (busy || !run?.bags) return;
-    const work = run.bags.filter((bag) => !bag.error && !run.off.has(bag.name)).map((bag) => {
-      const ready = rows.filter((row) => isReady(row) && inScope(row) && sameName(row.item.character, bag.name));
+    const { bags, off } = run;
+    const work = bags.filter((bag) => !bag.error && (only ? bag === only : !off.has(bag.name))).map((bag) => {
+      const ready = list || rows.filter((row) => isReady(row) && inScope(row) && sameName(row.item.character, bag.name));
       const entries = (id) => ready.filter((row) => row.category === id).map((row) => ({ id: row.item.gameId, name: row.item.gameName, auto: row.auto.category, item: factsOf(row), ...(id === 'market' ? { price: priceOf(row) } : {}) }));
       return { ...bag, count: ready.length, jobs: Object.fromEntries(COUNTED.map(([id]) => [id, entries(id)])) };
     }).filter((bag) => bag.count);
     if (!work.length) return;
     busy = true; readButton.disabled = true;
-    const current = { title: 'กำลังจัดการของในกระเป๋า…', lines: [], stopping: false }; run = current;
+    const current = { title: 'กำลังจัดการของในกระเป๋า…', lines: [], stopping: false, off, rest: bags.filter((bag) => !bag.error && !work.some((entry) => entry.id === bag.id)) }; run = current;
+    renderAccounts();
     try {
       for (const [index, bag] of work.entries()) {
-        if (current.stopping) { current.lines.push(`${bag.name}: ยังไม่ได้ทำ`); continue; }
+        if (current.stopping) { current.lines.push(`${bag.name}: ยังไม่ได้ทำ`); current.rest.push(bags.find((entry) => entry.id === bag.id)); continue; }
         current.lines.push(`${bag.name}: กำลังทำ ${bag.count} ชิ้น (${index + 1}/${work.length})`); renderRun();
         const result = await api.runTriage(bag.id, bag.jobs).catch((error) => ({ message: error.message || String(error) }));
         const parts = COUNTED.map(([id, text]) => [text, (result?.done || []).filter((entry) => entry.action === id).length]).filter(([, count]) => count).map(([text, count]) => `${text} ${count}`);
@@ -268,12 +483,13 @@ export function createTriageView({ api, root, getProfiles, setStatus }) {
       }
     } finally {
       current.title = 'จัดการของในกระเป๋าเสร็จแล้ว'; busy = false; readButton.disabled = false;
-      await refresh(); renderRun();
+      await refresh(); renderAccounts(); renderRun();
     }
   }
 
   readButton.addEventListener('click', () => { void readBags(); });
-  for (const input of [slotSelect, sourceSelect, unsureBox, chosenBox]) input.addEventListener('change', render);
+  sourceSelect.addEventListener('change', () => { if (!busy && run && !run.lines && (run.place === 'storage') !== inStorage()) run = null; });
+  for (const input of [slotSelect, sourceSelect, unsureBox, chosenBox]) input.addEventListener('change', () => { bulk = null; render(); });
   renderSets();
   return { refresh };
 }

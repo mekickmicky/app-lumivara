@@ -21,7 +21,7 @@ test('offers only newer stable releases that include a Windows zip', () => {
 
 test('main process uses electron-updater only for NSIS installs', () => {
   const fs = require('node:fs');
-  const main = fs.readFileSync(require('node:path').join(__dirname, '..', 'desktop', 'main.cjs'), 'utf8');
+  const main = fs.readFileSync(require('node:path').join(__dirname, '..', 'desktop', 'main-update.cjs'), 'utf8');
   assert.match(main, /app-update\.yml/);
   assert.match(main, /require\('electron-updater'\)/);
   assert.match(main, /quitAndInstall\(true, true\)/);
