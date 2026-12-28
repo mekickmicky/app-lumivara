@@ -120,7 +120,7 @@ function scoreOf(item, roll) {
 
 // Same piece, same text. A choice made earlier only holds while this stays the same (refining or a new card changes it).
 function signatureOf(item) {
-  const stats = Object.entries(item.stats || {}).sort(([a], [b]) => a.localeCompare(b)).map(([key, value]) => `${key}=${value}`).join(',');
+  const stats = Object.entries(item.stats || {}).map(([key, value]) => `${key}=${value}`).sort().join(',');
   return [item.slot.replace(/\d$/, ''), item.tier, item.refine, item.cards.length, item.base.split(' ').pop().toLowerCase(), stats].join('|');
 }
 
@@ -150,6 +150,12 @@ export function presetUnknownFor(snapshots) {
 }
 
 // Every piece in bags and storage with its category; worn and Preset pieces are left out.
+// Saved signatures may have their stats in another order: it used to follow the language of the computer that saved them.
+function inOrder(signature) {
+  const text = String(signature || ''); const cut = text.lastIndexOf('|') + 1;
+  return text.slice(0, cut) + text.slice(cut).split(',').sort().join(',');
+}
+
 // choices: { [id]: { category, character, signature } } saved from earlier changes by the user.
 export function sortItems(items, { choices = {}, presetUnknown = [] } = {}) {
   const unknown = new Set(presetUnknown); const seen = new Map();
@@ -161,16 +167,16 @@ export function sortItems(items, { choices = {}, presetUnknown = [] } = {}) {
   });
   const ids = new Set(rows.map((row) => row.id));
   // A piece that moved between storage and a hidden bag gets another id; the unused choice for an identical piece follows it.
-  const loose = Object.entries(choices).filter(([id]) => !ids.has(id));
+  const loose = Object.entries(choices).filter(([id]) => !ids.has(id)).map(([id, choice]) => [id, choice, inOrder(choice?.signature)]);
   for (const row of rows) {
     let choice = Object.hasOwn(choices, row.id) ? choices[row.id] : null; let choiceId = row.id;
     if (!choice) {
-      const at = loose.findIndex(([, value]) => value.character === row.item.character && value.signature === row.signature);
+      const at = loose.findIndex(([, value, signature]) => signature === row.signature && value.character === row.item.character);
       if (at >= 0) [[choiceId, choice]] = loose.splice(at, 1);
     }
     if (!choice) continue;
     row.choiceId = choiceId;
-    if (choice.signature === row.signature && CATEGORIES.includes(choice.category)) Object.assign(row, { category: choice.category, chosen: true });
+    if (inOrder(choice.signature) === row.signature && CATEGORIES.includes(choice.category)) Object.assign(row, { category: choice.category, chosen: true });
     else row.stale = true;
   }
   return rows.sort((a, b) => b.score - a.score || a.id.localeCompare(b.id));

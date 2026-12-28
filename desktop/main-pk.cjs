@@ -145,10 +145,18 @@ const pkClassReadback = (state, classId) => {
 const PK_UNVERIFIED_RESEND_MS = 15_000;
 const pkClassLabel = (state) => state?.classReliable === false ? `ไม่ทราบ (Save Mode · HUD แสดง ${state?.className || '?'} · การ์ด Save Mode: ${state?.saverText || '-'})`
   : state?.saverClassId ? `${state.saverClassId} (จากหน้า Save Mode)` : state?.className || '?';
-async function requestPkClassPacket(accountId, classId) {
+async function requestPkClassPacket(accountId, classId, options = {}) {
   const view = appState.gameViews.get(accountId);
   if (!view || view.webContents.isDestroyed() || !view.webContents.debugger.isAttached()) return { success: false, reason: 'game-page-unavailable' };
-  return core.evaluateBridgeRequest(view.webContents.debugger, { requestId: randomUUID(), action: 'pkSelectClass', classId }, 5000);
+  return core.evaluateBridgeRequest(view.webContents.debugger, { requestId: randomUUID(), action: 'pkSelectClass', classId, ...options }, 5000);
+}
+// Switching class in the middle of the game's own walk back to the farm spot: keep that walk going. With farm mode on
+// the app starts a lost walk again by itself, so the page only restarts it when farm mode is off.
+function pkReturnOptions(profile) {
+  return { keepReturn: true, restartReturn: appState.autoFarmControllers.get(profile.id)?.snapshot()?.enabled !== true };
+}
+function logPkReturnKept(profile, sent) {
+  if (sent?.returnKept === true) core.recordEvent(profile, 'info', 'PK: สลับอาชีพระหว่างเดินกลับจุดฟาร์ม · พาเดินต่อจนถึงจุดฟาร์ม');
 }
 async function beginPkSafeReturn(profile, runtime, screenSaverBefore) {
   if (runtime.safeReturnTxn) return { success: true, transaction: runtime.safeReturnTxn };
@@ -275,7 +283,8 @@ async function runPkSafeReturnLoop(profile, runtime, txn, generation) {
       screenSaverAfter: null, status: 'safe-epoch-command' };
     let sent;
     try {
-      sent = await core.requestPkClassPacket(accountId, txn.safeKey);
+      sent = await core.requestPkClassPacket(accountId, txn.safeKey, pkReturnOptions(profile));
+      logPkReturnKept(profile, sent);
     } catch (error) {
       runtime.blockedReason = error.message || 'safe-class-command-failed'; runtime.error = runtime.blockedReason;
       await delay(); continue;
@@ -554,7 +563,11 @@ async function processPkWatch(profile, data) {
     if (!classTarget.confirmed) {
       const farm = appState.autoFarmControllers.get(profile.id)?.snapshot();
       const farmOn = farm?.enabled === true;
-      const walkingBack = farmOn && farm.phase !== 'AT_FARM' && appState.farmTravelAutoSuppressed.has(profile.id);
+      // The app's walk holds Auto off between maps (suppressed) and only holds it from coming back on the farm map (held);
+      // the game's own walk back does neither and also runs with farm mode off.
+      const appWalking = farmOn && farm.phase !== 'AT_FARM' && (appState.farmTravelAutoSuppressed.has(profile.id)
+        || appState.autoControlControllers.get(profile.id)?.snapshot()?.held === true);
+      const walkingBack = appWalking || read.state.gameReturning === true;
       const guarded = read.state.pkGuardActive === true;
       if (walkingBack && guarded) {
         if (runtime.blockedReason !== 'pk-switch-deferred-walking-with-guard') {
@@ -663,7 +676,8 @@ async function processPkWatch(profile, data) {
       screenSaverBefore: read.state.screenSaver, actualClassBefore: read.state.className || '', sent: false, sentReason: '', actualClass: '', verifiedAt: null, screenSaverAfter: null };
     runtime.lastAttempt.status = runtime.safeReturnTxn ? 'safe-return-requested' : 'class-switch-requested';
     runtime.retryCount += 1;
-    const sent = await core.requestPkClassPacket(profile.id, runtime.target);
+    const sent = await core.requestPkClassPacket(profile.id, runtime.target, pkReturnOptions(profile));
+    logPkReturnKept(profile, sent);
     core.recordEvent(profile, 'info', `PK: ส่งคำสั่งเปลี่ยนอาชีพ ${runtime.target} (ครั้งที่ ${runtime.retryCount}) · ${sent.success ? 'ส่งแล้ว' : sent.reason || 'ส่งไม่ได้'} · อาชีพตอนนี้ ${core.pkClassLabel(read.state)}`+` · Save Mode ${read.state.screenSaver === true ? 'เปิด' : read.state.screenSaver === false ? 'ปิด' : '?'} · socket ${read.state.socketState || '?'}${read.state.packetSender ? ' (sender)' : ''}`);
     if (sent.success && classTarget.unreliable) {
       // Cannot read the class back in Save Mode: count this as done and only resend periodically.

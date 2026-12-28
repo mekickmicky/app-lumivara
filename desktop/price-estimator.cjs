@@ -72,4 +72,24 @@ function estimatePrice(item, sales, { k = 7 } = {}) {
   };
 }
 
-module.exports = { estimatePrice, quality, roundPrice, SLOT_GROUP };
+// The rows of the "ขายของ" page, used by the app and by the web page. allowed: Set of 'bag' | 'storage'.
+function sellList(snapshots, sales, allowed) {
+  // Only sales of the same tier and kind of slot are compared when there are at least three, so the others need not be looked at again for every piece.
+  const sameTier = sales.filter((sale) => sale.tier === 6); const byGroup = new Map();
+  for (const sale of sameTier) { const group = SLOT_GROUP(sale.slot); if (!byGroup.has(group)) byGroup.set(group, []); byGroup.get(group).push(sale); }
+  const salesFor = (gear) => { const list = byGroup.get(SLOT_GROUP(gear.slot)); return list?.length >= 3 ? list : sameTier; };
+  const items = [];
+  for (const snapshot of snapshots) {
+    for (const gear of snapshot.gear || []) {
+      if (!allowed.has(gear.source) || gear.tier !== 6) continue; // only Tier VI is sold
+      items.push({
+        key: `${snapshot.characterName}:${gear.serial || gear.name}`, character: snapshot.characterName, serial: gear.serial, name: gear.name, slot: gear.slot,
+        tier: gear.tier, refine: gear.refine, set: gear.set, source: gear.source, bonuses: gear.bonuses, cards: gear.cards, top: gear.top,
+        estimate: estimatePrice(gear, salesFor(gear)),
+      });
+    }
+  }
+  return items;
+}
+
+module.exports = { sellList, estimatePrice, quality, roundPrice, SLOT_GROUP };

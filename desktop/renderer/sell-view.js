@@ -82,6 +82,7 @@ export function createSellView({ api, root, getProfiles, setStatus }) {
     input.setAttribute('aria-label', `ราคาที่ต้องการของ ${item.name}`);
     const commit = (value) => {
       const number = Math.max(0, Math.round(Number(value) || 0));
+      overrides = loadPrices(); // another computer or the web page may have changed other pieces meanwhile
       if (number) overrides[item.key] = number; else delete overrides[item.key];
       saveOverrides(); input.value = number || ''; renderSummary(visibleItems());
     };
@@ -109,6 +110,7 @@ export function createSellView({ api, root, getProfiles, setStatus }) {
   }
 
   async function reload() {
+    overrides = loadPrices();
     const result = await api.getSellList({ sources: sourceSelect.value === 'both' ? ['bag', 'storage'] : ['bag'] });
     items = onlineSnapshots(result.items || [], getProfiles()); meta = result;
     try { await loadIcons(items); } catch { /* icons are optional */ }

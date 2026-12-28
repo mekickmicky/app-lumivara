@@ -4,7 +4,8 @@
 //   kindOf(key), mergeField(key)
 //   guarded(key)              true: most of it missing at once is a damaged file, not a person deleting
 //   busy(key)                 true: the document cannot be put in right now, it stays waiting
-//   apply(key, value, base)   puts a merged document in; must be readable through collect afterwards
+//   apply(key, value, whole)  puts a merged document in; must be readable through collect afterwards. whole: nothing of what is here stays
+//   emptied(key)              true: a list the store does not have is emptied here when this computer takes over everything
 //   store(key, value)         keeps a document that belongs to another computer (its statistics); null removes it
 // Kinds: merge = joined entry by entry; newest = the one with the later value.stamp; own = written by one computer only.
 const zlib = require('node:zlib');
@@ -72,15 +73,35 @@ function createSyncEngine({ url, key, state, saveState, docs, fetchImpl = fetch,
         if (docs.kindOf(row.key) === 'own') {
           if (ownerOf(row.key) === state.device) state.base[row.key] = { rev: row.rev, hash: value ? hashOf(value) : '' };
           else await docs.store(row.key, value);
-        } else state.inbox[row.key] = { rev: row.rev, mtime: row.mtime, value };
+        } else state.inbox[row.key] = { rev: row.rev, mtime: row.mtime, value, ...(state.inbox[row.key]?.whole ? { whole: true } : {}) };
       }
       state.cursor = answer.cursor;
       await saveState(); // what arrived is on disk before the store is told (by the cursor) not to send it again
       if (!answer.more) break;
     }
-    if (!all) return;
+    if (!all) return seen;
     for (const [docKey, base] of Object.entries(state.base)) if (!seen.has(docKey)) Object.assign(base, { rev: 0, hash: '?' }); // gone from the store: send it again
     await saveState();
+    return seen;
+  }
+  // This computer takes everything as the store has it, instead of joining it with what is here. Only reads from the store.
+  // Documents that cannot be put in yet (a farming account) keep `whole` while they wait. Fails as a whole: then nothing changed.
+  async function takeAll() {
+    const before = structuredClone(state);
+    try {
+      state.sending = null; // not sent yet: it is replaced now. Already sent: the store has it.
+      const seen = await pull(true);
+      if (![...seen].some((docKey) => docs.kindOf(docKey) === 'merge')) throw syncError('empty');
+      for (const [docKey, item] of await docs.collect()) if (item.kind === 'merge' && !seen.has(docKey) && docs.emptied(docKey)) state.inbox[docKey] = { rev: 0, mtime: 0, value: {} };
+      for (const [docKey, row] of Object.entries(state.inbox)) if (docs.kindOf(docKey) === 'merge' && row.value) row.whole = true;
+      delete state.takeAll;
+      await saveState();
+    } catch (error) {
+      Object.assign(state, before);
+      if (error.code === 'empty') delete state.takeAll;
+      await saveState();
+      throw error;
+    }
   }
 
   async function takeInbox() {
@@ -101,8 +122,8 @@ function createSyncEngine({ url, key, state, saveState, docs, fetchImpl = fetch,
           state.base[docKey] = { rev: row.rev, hash: hashOf(remote) };
         } else {
           const local = mine?.value;
-          const merged = local ? mergeMaps({ base: base?.value, local, remote, localIsLater: Boolean(base) && (state.dirtyAt[docKey] || 0) > row.mtime, mergeField: docs.mergeField(docKey), guard: docs.guarded(docKey) }) : remote;
-          if (!local || hashOf(merged) !== hashOf(local)) await docs.apply(docKey, merged, base?.value);
+          const merged = local && !row.whole ? mergeMaps({ base: base?.value, local, remote, localIsLater: Boolean(base) && (state.dirtyAt[docKey] || 0) > row.mtime, mergeField: docs.mergeField(docKey), guard: docs.guarded(docKey) }) : remote;
+          if (!local || hashOf(merged) !== hashOf(local)) await docs.apply(docKey, merged, row.whole === true);
           state.base[docKey] = { rev: row.rev, hash: hashOf(remote), value: remote };
           delete state.dirtyAt[docKey];
         }
@@ -157,7 +178,7 @@ function createSyncEngine({ url, key, state, saveState, docs, fetchImpl = fetch,
       if (item.kind === 'merge' && base?.value && docs.guarded(docKey) && lostTooMuch(base.value, value)) {
         value = mergeMaps({ base: base.value, local: value, remote: base.value, guard: true });
         warn(`[sync] most of ${docKey} was missing on this computer; it was put back`);
-        await docs.apply(docKey, value, base.value);
+        await docs.apply(docKey, value, false);
       }
       const hash = value === null ? '' : hashOf(value);
       if (base?.hash === hash) { if (state.dirtyAt[docKey]) { delete state.dirtyAt[docKey]; changed = true; } continue; }
@@ -176,12 +197,14 @@ function createSyncEngine({ url, key, state, saveState, docs, fetchImpl = fetch,
   }
 
   // One round at a time; a call during a round waits for it and then runs its own.
-  function run({ pullFirst = true, own = false, force = false } = {}) {
+  function run({ pullFirst = true, own = false, force = false, takeAll: whole = false } = {}) {
     const previous = running || Promise.resolve();
     const round = previous.catch(() => {}).then(async () => {
       if (closed) return;
-      if (state.sending) await deliver();
-      let wantPull = pullFirst || state.cursor === 0;
+      const replace = whole || state.takeAll === true; // state.takeAll: chosen for the first sync, stays until it is done
+      if (replace) await takeAll();
+      else if (state.sending) await deliver();
+      let wantPull = !replace && (pullFirst || state.cursor === 0);
       for (let attempt = 0; attempt < 4; attempt += 1) {
         if (wantPull) await pull(attempt >= 2);
         await takeInbox();
@@ -193,7 +216,7 @@ function createSyncEngine({ url, key, state, saveState, docs, fetchImpl = fetch,
     running = round;
     return round;
   }
-  return { run, hello, leave, post, close: () => { closed = true; } };
+  return { run, canTakeAll: true, hello, leave, post, close: () => { closed = true; } };
 }
 
 module.exports = { createSyncEngine, newState, encode, decode };

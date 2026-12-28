@@ -19,7 +19,8 @@ const PAGE = 100;
 const el = (tag, className, text) => { const node = document.createElement(tag); if (className) node.className = className; if (text !== undefined) node.textContent = text; return node; };
 const fmt = (value) => Number(value).toLocaleString('en-US');
 
-export function createTriageView({ api, root, getProfiles, setStatus }) {
+// remote: the web page. It changes categories and prices only; nothing is read or done in the game from there.
+export function createTriageView({ api, root, getProfiles, setStatus, remote = false }) {
   const listEl = root.querySelector('#triage-list');
   const summaryEl = root.querySelector('#triage-summary');
   const tabsEl = root.querySelector('#triage-tabs');
@@ -36,9 +37,10 @@ export function createTriageView({ api, root, getProfiles, setStatus }) {
   tabsEl.before(accountsEl);
   const sameName = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
   const runEl = root.querySelector('#triage-run');
-  const readButton = root.querySelector('#triage-read');
+  const readButton = root.querySelector('#triage-read'); readButton.hidden = remote;
   let prices = {}; // market price typed by the user, by piece
-  try { prices = JSON.parse(localStorage.getItem(PRICE_KEY) || '{}') || {}; } catch (error) { console.warn('triage: saved prices unreadable', error); }
+  const readPrices = () => { try { prices = JSON.parse(localStorage.getItem(PRICE_KEY) || '{}') || {}; } catch (error) { console.warn('triage: saved prices unreadable', error); } };
+  readPrices();
   let recorded = {}; // prices already written to the history file
   try { recorded = JSON.parse(localStorage.getItem(PRICE_SAVED_KEY) || '{}') || {}; } catch (error) { console.warn('triage: recorded prices unreadable', error); }
   const priceOf = (row) => Number(prices[row.id]) || row.marketPrice;
@@ -245,6 +247,7 @@ export function createTriageView({ api, root, getProfiles, setStatus }) {
       const input = el('input', 'triage-price'); input.type = 'number'; input.min = '1'; input.step = '500'; input.value = String(priceOf(row)); input.setAttribute('aria-label', `ราคาตั้งขายของ ${item.name}`);
       input.addEventListener('change', () => {
         const value = Math.round(Number(input.value) || 0);
+        readPrices(); // another computer or the web page may have changed other pieces meanwhile
         if (value > 0 && value !== row.marketPrice) prices[row.id] = value; else delete prices[row.id];
         try { localStorage.setItem(PRICE_KEY, JSON.stringify(prices)); } catch (error) { console.warn('triage: could not save prices', error); }
         input.value = String(priceOf(row)); renderCounts(); keepPrices();
@@ -280,7 +283,7 @@ export function createTriageView({ api, root, getProfiles, setStatus }) {
   // False when the list or the user's own choices could not be read; nothing may be sold on such a list.
   async function refresh() {
     const turn = ++loading;
-    setStatus('กำลังคัดของ…');
+    setStatus('กำลังคัดของ…'); readPrices();
     try {
       const snapshots = onlineSnapshots(await api.listInventory(), getProfiles());
       const presetUnknown = presetUnknownFor(snapshots);
@@ -292,7 +295,7 @@ export function createTriageView({ api, root, getProfiles, setStatus }) {
       const sorted = sortItems(items, { choices: saved.choices, presetUnknown });
       const syncedAt = new Map(snapshots.map((snapshot) => [snapshot.characterName.toLowerCase(), snapshot.syncedAt || 0]));
       rows = sorted.filter((row) => !(row.item.source === 'storage' && gone.get(row.id) > (syncedAt.get(row.item.character.toLowerCase()) || 0))); canSave = saved.success === true;
-      const notes = [`${fmt(rows.length)} ชิ้นจาก ${snapshots.length} ตัวละคร ไม่รวม Preset และของที่สวม · ของในเกมจะขยับเมื่อกดยืนยันเท่านั้น`];
+      const notes = [`${fmt(rows.length)} ชิ้นจาก ${snapshots.length} ตัวละคร ไม่รวม Preset และของที่สวม · ${remote ? 'เปลี่ยนหมวดกับราคาได้ แล้วแอปรับไปใช้เอง' : 'ของในเกมจะขยับเมื่อกดยืนยันเท่านั้น'}`];
       if (presetUnknown.length) notes.push(`⚠ ยังแยก Preset ไม่ได้: ${presetUnknown.join(', ')} (เปิดเกมแล้วซิงก์ใหม่)`);
       if (!canSave) notes.push('⚠ อ่านหมวดที่เคยเปลี่ยนไว้ไม่ได้ จึงปิดปุ่มเปลี่ยนหมวดไว้ก่อน');
       setStatus(notes.join(' · ')); render(); keepPrices();

@@ -699,6 +699,56 @@ function pageBridgeSource() {
         .replace(/\\s+/g, ' ').trim().toLocaleLowerCase()).filter((value) => classes.has(value)).map((value) => classes.get(value)))];
       return { classId: ids.length === 1 ? ids[0] : null, classIdAmbiguous: ids.length > 1 };
     };
+    // The game's own walk back to the farm spot (after a revive or a town trip): townTrip in its 'back' phase, or a
+    // walkBack note the game has not acted on yet. setAuto(false) in the game throws both away.
+    const activeGameScene = () => window[Symbol.for('lumivara.controller.visualLabGame')]?.()?.scene?.getScenes?.(true)?.find((row) => row.player) || null;
+    const gameReturnFarm = (scene) => {
+      const trip = scene?.townTrip;
+      if (trip?.running === true && trip.phase === 'back' && trip.inPlace !== true && trip.farm?.area) return trip.farm;
+      const note = scene?.walkBack;
+      return note?.farm?.area && (note.left === true || scene.area !== note.farm.area) ? note.farm : null;
+    };
+    // A class switch makes the server drop the walk, but the game sends each move only once, so the character stands
+    // still until the trip times out and Auto then starts on that spot. Send the move again when it stands still, and
+    // start the trip again when it was lost right after the switch.
+    let returnKeeper = null;
+    const stopReturnKeeper = () => { if (returnKeeper) clearTimeout(returnKeeper.timer); returnKeeper = null; };
+    const keepGameReturn = (farm, restart) => {
+      if (!farm) return false;
+      stopReturnKeeper();
+      const keeper = { farm: { ...farm }, startedAt: Date.now(), last: null, movedAt: Date.now(), restarts: 0, timer: null };
+      returnKeeper = keeper;
+      const check = () => {
+        const scene = activeGameScene();
+        const now = Date.now();
+        if (now - keeper.startedAt > 10 * 60 * 1000) return false;
+        if (!scene) return true; // changing maps
+        if (scene.deadUntil) return false; // the game starts a new return after the next revive
+        const here = { area: scene.area, x: scene.player.x, y: scene.player.y };
+        if (!keeper.last || keeper.last.area !== here.area || Math.hypot(here.x - keeper.last.x, here.y - keeper.last.y) >= 4) { keeper.last = here; keeper.movedAt = now; }
+        if (gameReturnFarm(scene)) {
+          if (scene.destination && now - keeper.movedAt >= 1500) { scene.networkCommand = ''; keeper.movedAt = now; }
+          return true;
+        }
+        if (here.area === keeper.farm.area && Math.hypot(here.x - keeper.farm.x, here.y - keeper.farm.y) <= 48) return false; // arrived
+        // Lost for another reason (long after the switch, Auto switched off by the player, farm mode walking): leave it alone.
+        if (!restart || now - keeper.startedAt > 15000 || keeper.restarts >= 3 || !autoPolicyEnabled) return false;
+        if (scene.autoPlay !== true) return true; // Auto comes back first, as in the game's own order
+        const trip = scene.townTrip;
+        if (trip?.running === true) return false;
+        if (typeof trip?.comeBack !== 'function' || typeof scene.tripHost !== 'function' || !Number.isFinite(scene.time?.now)) return false;
+        keeper.restarts += 1;
+        return trip.comeBack(scene.tripHost(), { ...keeper.farm }, scene.time.now, 'revive') === true;
+      };
+      const loop = () => {
+        if (returnKeeper !== keeper) return;
+        let again = false;
+        try { again = check(); } catch {}
+        if (again) keeper.timer = setTimeout(loop, 500); else returnKeeper = null;
+      };
+      keeper.timer = setTimeout(loop, 500);
+      return true;
+    };
     const pkState = () => {
       const pkPacketClasses = new Set(['swordman', 'mage', 'archer', 'acolyte', 'merchant', 'thief', 'mamushi', 'nekobaku', 'kensei', 'ironfist', 'king', 'sinister', 'harvestknight']);
       const jobs = [...document.querySelectorAll('#job-menu .job-opt[role="option"][data-id]')].map((row) => ({
@@ -766,7 +816,7 @@ function pageBridgeSource() {
         : selectorVisible ? 'character-selector-visible'
           : !characterName && !currentClassName && !jobs.length ? 'game-context-unavailable' : '';
       return { foes, targetFrame: readTargetFrame(), slots, rawSlots, jobs, jobMenuPresent: Boolean(document.querySelector('#job-menu')), characterName, classId: document.querySelector('#job-menu .job-opt.is-current[data-id]')?.getAttribute('data-id') || '', className: currentClassName,
-        ready: !readyReason, readyReason, lifeState: life.lifeState, lifeStateReason: life.lifeStateReason,
+        ready: !readyReason, readyReason, lifeState: life.lifeState, lifeStateReason: life.lifeStateReason, gameReturning: Boolean(gameReturnFarm(activeGameScene())),
         selectorVisible, screenSaver: saverActive, saverText, saverClassId,
         classReliable: !saverActive || Boolean(saverClassId),
         socketState: (() => { const socket = window[socketKey]; return !socket ? 'none' : ['connecting', 'open', 'closing', 'closed'][socket.readyState] || String(socket.readyState); })(),
@@ -2019,9 +2069,11 @@ function pageBridgeSource() {
           const state = pkState();
           if (!state.ready) return { success: false, requestId: request.requestId, action: request.action, phase: 'pk-class-select', reason: state.readyReason || 'class-switch-not-ready', timestamp: new Date().toISOString() };
           if (!new Set(['swordman', 'mage', 'archer', 'acolyte', 'merchant', 'thief', 'mamushi', 'nekobaku', 'kensei', 'ironfist', 'king', 'sinister', 'harvestknight']).has(request.classId)) return { success: false, requestId: request.requestId, action: request.action, phase: 'pk-class-select', reason: 'class-id-unsupported', method: 'packet', classId: request.classId, timestamp: new Date().toISOString() };
+          const returnFarm = request.keepReturn === true ? gameReturnFarm(activeGameScene()) : null; // read before the switch can end it
           const sent = sendAllowedPacket({ type: 'changeClass', classId: request.classId });
           if (!sent) return { success: false, requestId: request.requestId, action: request.action, phase: 'pk-class-select', reason: 'class-packet-unavailable', method: 'packet', classId: request.classId, timestamp: new Date().toISOString() };
-          return { success: true, requestId: request.requestId, action: request.action, phase: 'pk-class-select', reason: 'class-packet-sent', method: 'packet', classId: request.classId, timestamp: new Date().toISOString() };
+          const returnKept = keepGameReturn(returnFarm, request.restartReturn === true);
+          return { success: true, returnKept, requestId: request.requestId, action: request.action, phase: 'pk-class-select', reason: 'class-packet-sent', method: 'packet', classId: request.classId, timestamp: new Date().toISOString() };
         }
         if (request.action === 'farmState') return { success: true, requestId: request.requestId, action: request.action, phase: 'read-farm-state', state: farmState(), timestamp: new Date().toISOString() };
         if (request.action === 'worldBossState') return worldBossState().then((state) => ({ ...state, requestId: request.requestId, action: request.action, phase: 'world-boss-read-state', timestamp: new Date().toISOString() }));
@@ -2277,6 +2329,7 @@ function pageBridgeSource() {
           return { success: result.success, requestId: request.requestId, action: request.action, phase: 'farm-control', reason: result.reason, timestamp: new Date().toISOString() };
         }
         if (request.action === 'farmStop') return (async () => {
+          stopReturnKeeper();
           buffActionEpoch += 1; releaseWalkKeys(); releaseFarmWalkKeys(); pendingMapKey = ''; walkProgressPosition = null; walkProgressCheckedAt = 0; farmDestinationKey = ''; farmDestinationSentAt = 0; farmCanvasDestinationKey = ''; farmCanvasProgressAt = 0; farmCanvasStartPosition = null;
           const game = window[Symbol.for('lumivara.controller.visualLabGame')]?.();
           const scene = game?.scene?.getScenes?.(true)?.find((row) => row.player) || null;

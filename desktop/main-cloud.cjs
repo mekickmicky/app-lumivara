@@ -197,11 +197,12 @@ handle('cloud:cancel', forMainPage(() => {
   setCloud({ ...newCloud(), run: (appState.cloud?.run || 0) + 1 });
   return null;
 }));
-handle('cloud:start', forMainPage(async () => {
+// takeAll: use what is on Cloudflare in place of the settings of this computer.
+handle('cloud:start', forMainPage(async (takeAll) => {
   if (appState.cloud?.phase !== 'ready') return refuse('ยังติดตั้งไม่เสร็จ');
   const settings = await core.readSyncSettings();
   if (!settings?.key) return refuse('ไม่พบกุญแจของเครื่องนี้ กดเชื่อมต่อใหม่');
-  const result = await core.connectSync(settings);
+  const result = await core.connectSync(settings, { takeAll: takeAll === true });
   // Connected, even when the first round has to be tried again: from here the sync itself keeps trying.
   if (appState.syncEngine && appState.syncUrl === settings.url) setCloud(newCloud());
   return result;

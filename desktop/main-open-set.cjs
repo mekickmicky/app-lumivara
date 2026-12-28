@@ -11,6 +11,7 @@ const { core, appState, handle, on, define } = require('./main-core.cjs');
 // Below this much free memory the next game waits (Windows). macOS says itself when it is short of memory: only its last
 // level counts, as with 7 games open it already warns while the machine still runs well.
 const WINDOWS_FREE_MB = 1500;
+const LOADING_GAME_MB = 600;
 const storePath = () => path.join(app.getPath('userData'), 'open-set.json');
 const idSet = (value) => new Set(Array.isArray(value) ? value.filter((id) => typeof id === 'string') : []);
 
@@ -44,7 +45,8 @@ async function saveOpenSet() {
 }
 // true: wait before opening another game. null: this system does not say (Android asks by itself when memory is low).
 async function memoryIsTight() {
-  if (process.platform === 'win32') return require('node:os').freemem() / 1048576 < WINDOWS_FREE_MB;
+  // Games that are still loading have not taken their memory yet.
+  if (process.platform === 'win32') return require('node:os').freemem() / 1048576 < WINDOWS_FREE_MB + LOADING_GAME_MB * appState.openSetWalks.size;
   if (process.platform !== 'darwin') return null;
   return new Promise((resolve) => {
     require('node:child_process').execFile('/usr/sbin/sysctl', ['-n', 'kern.memorystatus_vm_pressure_level'], { timeout: 5000 }, (error, stdout) => {
@@ -85,6 +87,8 @@ async function walkToFarmAfterEntry(profile) {
       const view = appState.gameViews.get(id);
       if (!view || view.webContents.isDestroyed() || view.webContents.isLoadingMainFrame() || !appState.pageBridgeLifecycles.has(id)
         || !view.webContents.debugger.isAttached() || core.farmWaitsForLoginStorage(profile) || appState.dashboardFarmCommandInFlight.has(id)) continue;
+      appState.resetEntryAccounts.delete(id); // the entry itself ended when the next account was opened
+      if (!profile.automation?.farmPoint) { reason = 'no-farm-point'; break; }
       const controller = core.ensureAutoFarmController(profile);
       const live = controller.snapshot();
       if (live.stopping) continue;
@@ -105,21 +109,24 @@ async function walkToFarmAfterEntry(profile) {
 // farm point chosen on the Dashboard, else to its own. Without a farm point it only enters the game.
 handle('accounts:open-set:prepare', async (event, accountId) => {
   const profile = fromMainPage(event) ? appState.profiles.find((item) => item.id === accountId) : null;
-  if (!profile) return { farmPoint: false };
+  if (!profile) return { farmPoint: false, firstTime: false };
   if (!appState.gameViews.has(accountId)) appState.resetEntryAccounts.add(accountId);
   core.autoDebugLog(profile, 'open-set', `opening at ${new Date().toISOString()}`);
   const entry = appState.accountEntryStatuses.get(accountId);
   if (entry?.phase === 'error') core.autoDebugLog(profile, 'open-set', `entry error=${entry.reason} at ${entry.updatedAt}`);
   const presetId = profile.dashboardFarmPresetId;
   if (appState.sharedFarmPresets.some((preset) => preset.id === presetId)) profile.automation = applyFarmPreset(profile.automation, appState.sharedFarmPresets, presetId);
-  if (!profile.automation?.farmPoint) return { farmPoint: false };
-  setGameAutoDesired(profile, true);
-  appState.autoControlControllers.get(accountId)?.setDesired(core.effectiveGameAuto(profile));
+  const farmPoint = Boolean(profile.automation?.farmPoint);
+  if (farmPoint) {
+    setGameAutoDesired(profile, true);
+    appState.autoControlControllers.get(accountId)?.setDesired(core.effectiveGameAuto(profile));
+  }
   appState.resetFarmAccounts.delete(accountId); // farm mode from before does not come back
   const walked = appState.gameViews.has(accountId) && appState.openSetWalkedPages.get(accountId) === (appState.pageGenerations.get(accountId) || 0);
   if (!walked) void core.walkToFarmAfterEntry(profile);
-  await core.saveProfiles().catch((error) => console.warn('[App Lumivara] Farm point could not be saved:', error.message));
-  return { farmPoint: true };
+  if (farmPoint) await core.saveProfiles().catch((error) => console.warn('[App Lumivara] Farm point could not be saved:', error.message));
+  // The light game settings of a new account are set once, just after entering, while it is on screen (main-game-settings.cjs).
+  return { farmPoint, firstTime: !profile.gameSettingsAutoAppliedAt };
 });
 on('accounts:open-set:opening', (event, opening) => { if (fromMainPage(event)) appState.openSetOpeningAt = opening === true ? Date.now() : 0; });
 // 'busy': another page is being closed or opened right now. 'tight': short of memory. '': go ahead.

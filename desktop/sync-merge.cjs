@@ -62,6 +62,12 @@ function mergePkEntry(base, local, remote, localIsLater) {
 function mergeDeaths(base, local, remote) {
   return { count: addCounts(base?.count, local.count, remote.count), log: [...new Set([...(local.log || []), ...(remote.log || [])])].sort().reverse().slice(0, 50) };
 }
+// The category of one piece: the later choice counts, whichever computer (or the web page) it was made on. The same choice
+// once with and once without the line the web page left in it (triage-choices.cjs): without, that line has been taken.
+function mergeChoice(_base, local, remote) {
+  const l = count(local.at); const r = count(remote.at);
+  return l !== r ? (l > r ? local : remote) : local.web ? remote : local;
+}
 // Fields of one account; `names` only ever grows.
 function mergeAccountField(_base, local, remote, localIsLater, key) {
   if (key === 'names') return [...new Set([...local, ...remote])].sort();
@@ -111,4 +117,4 @@ function joinTotals(list) {
   return out;
 }
 
-module.exports = { isMap, canonical, same, hashOf, lostTooMuch, mergeMaps, mergePkEntry, mergeDeaths, mergeAccountField, joinTimeline, joinTotals };
+module.exports = { isMap, canonical, same, hashOf, lostTooMuch, mergeMaps, mergePkEntry, mergeDeaths, mergeChoice, mergeAccountField, joinTimeline, joinTotals };

@@ -331,7 +331,12 @@ async function runAccountEntryForProfile(profile, generation, { background = nul
       if (!isShown() || !view || view.webContents.isDestroyed()) return { success: false, reason: 'cancelled' };
       core.publishAccountEntryStatus(profile, 'selecting-character', '', `กำลังเข้าเกมด้วยช่องตัวละคร ${index + 1}`);
       return dispatchLoginAndConfirm({
-        dispatch: () => core.evaluateBridgeRequest(view.webContents.debugger, { requestId: randomUUID(), action: 'accountSelectCharacter', index }, 5000),
+        dispatch: async () => {
+          const picked = await core.evaluateBridgeRequest(view.webContents.debugger, { requestId: randomUUID(), action: 'accountSelectCharacter', index }, 5000);
+          // The game loads by itself from here, on screen or not: "เริ่มฟาร์ม" opens the next account now (renderer/open-set.js).
+          if (picked?.success && isCurrent()) core.publishAccountEntryStatus(profile, 'character-picked', '', 'เลือกตัวละครแล้ว กำลังโหลดเข้าเกม');
+          return picked;
+        },
         readState: async () => { const response = await readState(); return response?.success ? response.state : null; },
         isCurrent,
         timeoutMs,

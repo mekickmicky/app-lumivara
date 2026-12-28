@@ -2,8 +2,9 @@
 // One row per computer is written over again, so a day at this pace is 5,760 written rows of the 100,000 free ones.
 // Never sent: logins, tokens, chat. The page can only look.
 // Reloaded while the app runs (see main-core.cjs): keep state in appState, call other functions through core.
-const { app, shell } = require('electron');
-const { createHash, randomBytes } = require('node:crypto');
+const { app, shell, clipboard } = require('electron');
+const { createHash, pbkdf2, randomBytes } = require('node:crypto');
+const { promisify } = require('node:util');
 const { gameAutoDesired } = require('./game-auto-preferences.cjs');
 const { refreshRealMemory } = require('./real-memory.cjs');
 const { readMemoryUsage } = require('./memory-trimmer.cjs');
@@ -103,7 +104,8 @@ async function liveCards() {
 
 const webReady = () => Boolean(appState.syncEngine) && appState.syncStoreVersion >= NEEDS_VERSION;
 async function sendLive(changes = {}) {
-  await appState.syncEngine.post('/v1/live', { value: JSON.stringify({ ...(await core.liveCards()), ...changes }) });
+  const answer = await appState.syncEngine.post('/v1/live', { value: JSON.stringify({ ...(await core.liveCards()), ...changes }) });
+  if (changes.open !== false) core.picturesWanted(answer.wanted);
 }
 async function liveTick() {
   if (!core.webReady() || appState.liveSending || appState.resetInProgress || Date.now() < appState.liveRetryAt) return;
@@ -136,6 +138,25 @@ async function newLink() {
 }
 handle('web:link', forMainPage(async () => ({ link: await newLink() })));
 handle('web:open', forMainPage(async () => { await shell.openExternal(await newLink()); return {}; }));
+// The PIN for the page. It is not kept anywhere: Cloudflare gets a hash of the stretched one (see setPin in worker.js).
+const PIN_VERSION = 4; const ROUNDS = 600_000;
+const proofOf = async (pin, salt) => (await promisify(pbkdf2)(pin, Buffer.from(salt, 'hex'), ROUNDS, 32, 'sha256')).toString('hex');
+// 111111, 123456 and 654321 are what anybody tries first.
+const easy = (pin) => { const steps = new Set([...pin].slice(1).map((digit, index) => digit - pin[index])); return steps.size === 1 && Math.abs([...steps][0]) <= 1; };
+handle('web:pin', forMainPage(async (text) => {
+  if (appState.syncStoreVersion < PIN_VERSION) throw new Error('ต้องกด "อัปเดต" ตัวกลางบน Cloudflare ก่อน');
+  if (text === null) await appState.syncEngine.post('/v1/pin', { off: true });
+  else {
+    const pin = String(text || '').trim();
+    if (!/^[0-9]{6}$/.test(pin)) return { success: false, message: 'PIN ต้องเป็นตัวเลข 6 ตัว' };
+    if (easy(pin)) return { success: false, message: 'PIN นี้เดาง่ายเกินไป ลองเลขอื่น' };
+    const salt = randomBytes(16).toString('hex');
+    await appState.syncEngine.post('/v1/pin', { salt, rounds: ROUNDS, hash: createHash('sha256').update(await proofOf(pin, salt)).digest('hex') });
+  }
+  appState.webViewers = 0; appState.webPin = text !== null; core.publishSync();
+  return { message: text === null ? 'เลิกใช้ PIN แล้ว' : 'ตั้ง PIN แล้ว เปิด url นี้แล้วใส่ PIN ได้จากทุกเบราว์เซอร์' };
+}));
+handle('web:copy', forMainPage(async () => { await clipboard.writeText(`${appState.syncUrl}/`); return { message: 'คัดลอก url แล้ว' }; }));
 handle('web:close', forMainPage(async () => { await appState.syncEngine.post('/v1/unlink', {}); appState.webViewers = 0; core.publishSync(); return {}; }));
 
 define({ liveCards, webReady, sendLive, liveTick, startLive, stopLive });

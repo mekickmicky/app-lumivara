@@ -18,6 +18,13 @@ function sendLists(force) {
 try {
   for (const [key, text] of Object.entries(ipcRenderer.sendSync('sync:local-take') || {})) if (SYNCED_LISTS.includes(key)) localStorage.setItem(key, text);
 } catch (error) { console.warn('sync: lists could not be put in', error); }
+// Prices and saved filters changed on the web page or the other computer while this page runs. What was typed here is told first.
+ipcRenderer.on('sync:local-arrived', () => {
+  sendLists(true);
+  try {
+    for (const [key, text] of Object.entries(ipcRenderer.sendSync('sync:local-take', true) || {})) if (SYNCED_LISTS.includes(key)) localStorage.setItem(key, text);
+  } catch (error) { console.warn('sync: lists could not be put in', error); }
+});
 ipcRenderer.on('sync:local-request', () => sendLists(true));
 sendLists(true);
 setInterval(() => sendLists(false), 5000);
@@ -60,12 +67,17 @@ contextBridge.exposeInMainWorld('lumivaraApp', {
   chooseCloudAccount: (id) => ipcRenderer.invoke('cloud:account', id),
   retryCloud: () => ipcRenderer.invoke('cloud:retry'),
   cancelCloud: () => ipcRenderer.invoke('cloud:cancel'),
-  startCloudSync: () => ipcRenderer.invoke('cloud:start'),
+  startCloudSync: (takeAll) => ipcRenderer.invoke('cloud:start', takeAll === true),
   getWebLink: () => ipcRenderer.invoke('web:link'),
   openWebPage: () => ipcRenderer.invoke('web:open'),
+  setWebPin: (text) => ipcRenderer.invoke('web:pin', text),
+  copyWebAddress: () => ipcRenderer.invoke('web:copy'),
   closeWebPages: () => ipcRenderer.invoke('web:close'),
   syncNow: () => ipcRenderer.invoke('sync:now'),
   disconnectSync: () => ipcRenderer.invoke('sync:disconnect'),
+  useCloudData: () => ipcRenderer.invoke('sync:use-cloud'),
+  getSyncBackups: () => ipcRenderer.invoke('sync:backups'),
+  restoreSyncBackup: (id) => ipcRenderer.invoke('sync:restore', id),
   addAccount: () => ipcRenderer.invoke('accounts:add'),
   removeAccount: (accountId) => ipcRenderer.invoke('accounts:remove', accountId),
   setAccountGameOpen: (accountId, open) => ipcRenderer.invoke('accounts:set-game-open', accountId, open),

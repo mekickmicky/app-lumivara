@@ -6,7 +6,7 @@ const { randomUUID } = require('node:crypto');
 const { readAllSnapshots } = require('./inventory-store.cjs');
 const { updateHistory, loadHistory } = require('./market-history.cjs');
 const marketSearch = require('./market-search.cjs');
-const { estimatePrice } = require('./price-estimator.cjs');
+const { sellList } = require('./price-estimator.cjs');
 const { createTriageStore } = require('./triage-store.cjs');
 const { normalizeJobs, actionTimeoutMs, bagActionScript } = require('./bag-actions.cjs');
 const { gearReadScript, normalizeBagGear, parseStats } = require('./gear-reader.cjs');
@@ -35,18 +35,7 @@ handle('market:sell-list', async (event, options = {}) => {
   const allowed = new Set((Array.isArray(options?.sources) ? options.sources : ['bag']).filter((value) => value === 'bag' || value === 'storage'));
   const history = await loadHistory(core.marketHistoryFile());
   const snapshots = await readAllSnapshots(path.join(app.getPath('userData'), 'inventory'));
-  const items = [];
-  for (const snapshot of snapshots) {
-    for (const gear of snapshot.gear || []) {
-      if (!allowed.has(gear.source) || gear.tier !== 6) continue; // only Tier VI is sold
-      items.push({
-        key: `${snapshot.characterName}:${gear.serial || gear.name}`, character: snapshot.characterName, serial: gear.serial, name: gear.name, slot: gear.slot,
-        tier: gear.tier, refine: gear.refine, set: gear.set, source: gear.source, bonuses: gear.bonuses, cards: gear.cards, top: gear.top,
-        estimate: estimatePrice(gear, history.sales),
-      });
-    }
-  }
-  return { items, sales: history.sales.length, updatedAt: history.updatedAt || 0, oldestTime: history.oldestTime || 0 };
+  return { items: sellList(snapshots, history.sales, allowed), sales: history.sales.length, updatedAt: history.updatedAt || 0, oldestTime: history.oldestTime || 0 };
 });
 // A store made before its file was loaded again lacks the newer functions, so it is replaced.
 const triageChoices = () => (appState.triageStore?.saveAll ? appState.triageStore : (appState.triageStore = createTriageStore(app.getPath('userData'))));

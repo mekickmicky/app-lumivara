@@ -9,11 +9,13 @@ const path = require('node:path');
 const fs = require('node:fs/promises');
 const { randomUUID } = require('node:crypto');
 const { createSyncEngine, newState } = require('./sync-engine.cjs');
-const { mergeMaps, mergePkEntry, mergeDeaths, mergeAccountField, canonical, isMap } = require('./sync-merge.cjs');
+const { mergeMaps, mergePkEntry, mergeDeaths, mergeChoice, mergeAccountField, canonical, isMap } = require('./sync-merge.cjs');
 const { normalizeFarmPoint } = require('./farm-point-data.cjs');
-const { normalizeSharedFarmPresets } = require('./farm-presets-store.cjs');
+const { normalizeSharedFarmPresets, readSharedFarmPresets } = require('./farm-presets-store.cjs');
+const { readProfileStore } = require('./profile-store.cjs');
 const { updateDeathRecord } = require('./dashboard-data.cjs');
 const passiveSets = require('./passive-sets.cjs');
+const { loadHistory } = require('./market-history.cjs');
 const { WORKER_VERSION } = require('./cloud-setup.cjs');
 const { core, appState, handle, on, define } = require('./main-core.cjs');
 
@@ -28,8 +30,11 @@ const OWN_KEY = /^(stats|junk)\/([A-Za-z0-9-]{8,64})\/(\d{4}-\d{2}-\d{2})$/;
 // Lists the app's own page keeps in its localStorage. The rest there (sidebar, window sizes, RAM timer) belongs to one computer.
 const LOCAL = { sellPrices: 'lumivara-sell-prices', triagePrices: 'lumivara-triage-prices', filterPresets: 'lumivara-inventory-filter-presets',
   accountColors: 'lumivara-inventory-account-colors', setBuilder: 'lumivara-set-builder', accountOrder: 'lumivara.accountOrder' };
+// These the page reads again every time it uses them, so they can be put in while it runs. The others wait until it loads.
+const LIVE_LOCAL = ['sellPrices', 'triagePrices', 'filterPresets'];
+const SALES_KEY = /^sales\/[A-Za-z0-9-]{8,64}$/; const SALES_MAX = 30_000; // market sales, for the prices on the web page
 const MESSAGES = { unauthorized: 'Cloudflare ไม่รู้จักเครื่องนี้แล้ว กดเชื่อมต่อใหม่', offline: 'ต่ออินเทอร์เน็ตหรือ Cloudflare ไม่ได้', quota: 'Cloudflare ไม่รับข้อมูลชั่วคราว (อาจครบโควตาฟรีของวัน เริ่มใหม่ 07:00)',
-  conflict: 'อีกเครื่องกำลังแก้ข้อมูลเดียวกัน จะลองใหม่เอง', server: 'Cloudflare ตอบผิดพลาด' };
+  conflict: 'อีกเครื่องกำลังแก้ข้อมูลเดียวกัน จะลองใหม่เอง', server: 'Cloudflare ตอบผิดพลาด', empty: 'บน Cloudflare ยังไม่มีค่าที่ตั้งไว้ จึงไม่ได้เปลี่ยนอะไร' };
 
 const inUserData = (...parts) => path.join(app.getPath('userData'), ...parts);
 async function readJson(file) { try { return JSON.parse(await fs.readFile(file, 'utf8')); } catch (error) { if (error.code === 'ENOENT') return null; throw error; } }
@@ -106,15 +111,19 @@ function showAccount(profile) {
   core.send('accounts:dashboard', core.dashboardAccountSnapshot(profile));
   if (profile.id === appState.visibleAccountId) core.sendDrawer('drawer:automation', core.emptyAutomationSnapshot(profile.id, profile));
 }
-async function applyAccount(syncId, doc) {
+// The account made on this computer that has the same character as a shared one, before the two are linked.
+function unlinkedMatch(doc) {
+  const names = Array.isArray(doc?.names) ? doc.names : [];
+  const free = appState.profiles.filter((item) => !item.syncId && sharesName(names, item));
+  return free.find((item) => item.characterName === doc.main) || free[0];
+}
+async function applyAccount(syncId, doc, whole) {
   let profile = profileBySync(syncId);
   if (!profile) {
-    const names = Array.isArray(doc.names) ? doc.names : [];
-    const free = appState.profiles.filter((item) => !item.syncId && sharesName(names, item));
-    profile = free.find((item) => item.characterName === doc.main) || free[0];
+    profile = unlinkedMatch(doc);
     if (profile) {
       // First meeting of the two: what only this computer had set stays, what both had set follows the store.
-      doc = mergeMaps({ local: accountDoc(profile), remote: doc, mergeField: mergeAccountField });
+      if (!whole) doc = mergeMaps({ local: accountDoc(profile), remote: doc, mergeField: mergeAccountField });
       profile.syncId = syncId;
     } else {
       // Not on this computer yet: it is added switched off, so no game opens by itself. The user logs in once here.
@@ -130,6 +139,10 @@ async function applyAccount(syncId, doc) {
       }
     }
   }
+  await putAccountFields(profile, doc, whole);
+}
+async function putAccountFields(profile, doc, whole) {
+  if (whole && profile.automation?.worldBossConfig) for (const key of BOSS_FIELDS) delete profile.automation.worldBossConfig[key];
   await applyAccountFields(profile, doc);
   await core.saveProfiles();
   if (appState.windowRef) core.notifyAccounts();
@@ -198,7 +211,8 @@ async function applyPk(doc) {
   appState.pkLedger = Object.entries(doc).map(([key, entry]) => Object.assign(rows.get(key) || {}, { key, ...pkEntry(entry, fromSync) }));
   await core.savePkLedger();
 }
-async function applyDeaths(doc) {
+async function applyDeaths(doc, whole) {
+  if (whole) for (const [id, row] of appState.dashboardDeaths) if (!doc[toSync(id)]) appState.dashboardDeaths.set(id, updateDeathRecord({ ...row, count: 0, log: [] }, null));
   for (const [syncId, row] of Object.entries(doc)) {
     const id = fromSync(syncId);
     appState.dashboardDeaths.set(id, updateDeathRecord({ ...(appState.dashboardDeaths.get(id) || {}), count: row.count, log: row.log }, null));
@@ -243,7 +257,8 @@ function passiveDoc(accountId) {
   }
   return doc;
 }
-async function applyPassives(accountId, doc) {
+async function applyPassives(accountId, doc, whole) {
+  if (whole) appState.passiveStore[accountId] = {};
   const records = appState.passiveStore[accountId] ||= {};
   const raw = {};
   for (const [entry, group] of Object.entries(doc)) {
@@ -286,6 +301,20 @@ function mapTotals(totals, rename) {
   return { ...totals, accounts: renameKeys(totals.accounts, rename), wallet: renameKeys(totals.wallet, rename), timeline: renameKeys(totals.timeline, rename), deathLog: renameKeys(totals.deathLog, rename),
     episodes: (totals.episodes || []).map((episode) => ({ ...episode, accountId: rename(episode.accountId) })) };
 }
+// The completed market sales this computer has read, so the web page can work out the same prices. Tier VI only, like the
+// "ขายของ" page. The file changes only when the user presses "อัปเดตราคาตลาด", so it is not packed and compared every time.
+async function salesDoc(docs, known) {
+  const state = appState.syncState; const key = `sales/${state.device}`; const file = core.marketHistoryFile();
+  let mtime;
+  try { mtime = (await fs.stat(file)).mtimeMs; } catch { return; }
+  const base = state.base[key];
+  if (state.sales?.mtime === mtime && known(key) && base.hash !== '?' && base.rev > state.sales.rev) return; // the store has it
+  const { sales, updatedAt } = await loadHistory(file);
+  if (!sales.length) return;
+  if (state.sales?.mtime !== mtime) state.sales = { mtime, rev: base?.rev || 0 };
+  docs.set(key, { kind: 'own', value: { stamp: updatedAt || 0, total: sales.length,
+    sales: sales.filter((sale) => sale.tier === 6).slice(0, SALES_MAX).map(({ price, slot, refine, set, bonuses }) => [price, slot, refine, set, bonuses]) } });
+}
 async function ownDocs(known) {
   const docs = new Map();
   const device = appState.syncState.device;
@@ -304,6 +333,7 @@ async function ownDocs(known) {
       if (Object.keys(hours).length) docs.set(junkKey, { kind: 'own', value: hours });
     }
   }
+  await salesDoc(docs, known);
   const oldest = localDay(now - (KEEP_DAYS + 1) * DAY_MS);
   for (const key of Object.keys(appState.syncState.base)) { const match = key.match(OWN_KEY); if (match && match[2] === device && match[3] < oldest) docs.set(key, { kind: 'own', value: null }); }
   return docs;
@@ -343,12 +373,18 @@ function syncLocalSeen(values) {
   }
   void core.saveSyncState();
 }
-function syncLocalTake() {
+// running: only what a running page can take.
+function syncLocalTake(running = false) {
   const state = appState.syncState;
   if (!state) return {};
   const out = {};
-  for (const [name, doc] of Object.entries(state.localPending)) if (LOCAL[name]) { out[LOCAL[name]] = localText(name, doc); (state.localSeen ||= {})[name] = doc; }
-  state.localPending = {};
+  for (const [name, doc] of Object.entries(state.localPending)) {
+    if (!LOCAL[name] || (running && !LIVE_LOCAL.includes(name))) continue;
+    out[LOCAL[name]] = localText(name, doc); (state.localSeen ||= {})[name] = doc;
+    delete state.localPending[name];
+  }
+  if (!running) state.localPending = {};
+  appState.syncNeedsReload = Object.keys(state.localPending).length > 0;
   void core.saveSyncState();
   return out;
 }
@@ -356,14 +392,16 @@ function syncLocalTake() {
 // ---- What the engine asks for ----
 const MERGE_DOCS = ['presets', 'pk', 'deaths', 'party', 'ticks', 'shortcuts', 'triage', 'junk-prices'];
 function syncKindOf(key) {
-  if (OWN_KEY.test(key)) return 'own';
+  if (OWN_KEY.test(key) || SALES_KEY.test(key)) return 'own';
   if (/^inventory\/[0-9a-f]{1,120}$/.test(key)) return 'newest';
   if (/^(acct|passive)\/[A-Za-z0-9-]{8,64}$/.test(key) || MERGE_DOCS.includes(key) || (key.startsWith('local/') && Object.hasOwn(LOCAL, key.slice(6)))) return 'merge';
   return null;
 }
 // Lists that a person never empties at once. Ticks and party members can be cleared with one press, so they are not here.
 const syncGuarded = (key) => ['presets', 'pk', 'junk-prices', 'triage'].includes(key) || key.startsWith('local/');
-const syncMergeField = (key) => (key === 'pk' ? mergePkEntry : key === 'deaths' ? mergeDeaths : key.startsWith('acct/') ? mergeAccountField : null);
+// Lists all computers share; what belongs to an account that only this computer has is not one of them.
+const syncEmptied = (key) => (MERGE_DOCS.includes(key) && key !== 'shortcuts') || key.startsWith('local/');
+const syncMergeField = (key) => (key === 'pk' ? mergePkEntry : key === 'deaths' ? mergeDeaths : key === 'triage' ? mergeChoice : key.startsWith('acct/') ? mergeAccountField : null);
 async function syncCollect({ own = false, ready = false, known = () => false, only = '' } = {}) {
   const docs = new Map();
   const put = async (key, read) => { if (only && only !== key) return; const value = await read(); if (value) docs.set(key, { kind: 'merge', value: JSON.parse(JSON.stringify(value)) }); };
@@ -394,20 +432,32 @@ async function syncCollect({ own = false, ready = false, known = () => false, on
 }
 function syncBusy(key) {
   const [type, id] = key.split('/');
-  if (type === 'acct') { const profile = profileBySync(id); return Boolean(profile) && accountBusy(profile); }
+  if (type === 'acct') {
+    let profile = profileBySync(id);
+    if (!profile) {
+      // First meeting while it is farming: the values wait, but the two are linked now. The lists that name accounts need it.
+      const match = unlinkedMatch(appState.syncState.inbox[key]?.value);
+      if (match && accountBusy(match)) { profile = match; profile.syncId = id; void core.saveProfiles().catch((error) => console.warn('[App Lumivara] Accounts could not be saved:', error.message)); }
+    }
+    return Boolean(profile) && accountBusy(profile);
+  }
   if (type === 'passive') { const profile = profileBySync(id); return !profile ? !appState.syncState.ignored.includes(id) : appState.passiveInFlight.has(profile.id); }
   if (type === 'party') return appState.partySync?.snapshot()?.active === true;
   if (type === 'local') return !appState.syncState.localSeen?.[id];
   return false;
 }
-async function syncApply(key, doc) {
+async function syncApply(key, doc, whole = false) {
   const at = key.indexOf('/'); const type = at < 0 ? key : key.slice(0, at); const id = at < 0 ? '' : key.slice(at + 1);
-  if (type === 'acct') return appState.syncState.ignored.includes(id) ? undefined : applyAccount(id, doc);
-  if (type === 'passive') { const profile = profileBySync(id); return profile ? applyPassives(profile.id, doc) : undefined; }
+  if (type === 'acct') return appState.syncState.ignored.includes(id) ? undefined : applyAccount(id, doc, whole);
+  if (type === 'passive') { const profile = profileBySync(id); return profile ? applyPassives(profile.id, doc, whole) : undefined; }
   if (type === 'inventory') { if (!isMap(doc.snapshot) || !Array.isArray(doc.snapshot.gear)) throw new Error('invalid snapshot'); return writeJson(path.join(core.inventoryDir(), `${id}.json`), doc.snapshot); }
-  if (type === 'local') { appState.syncState.localPending[id] = doc; appState.syncNeedsReload = Boolean(appState.windowRef); return undefined; }
+  if (type === 'local') {
+    appState.syncState.localPending[id] = doc;
+    if (appState.windowRef) { if (LIVE_LOCAL.includes(id)) core.send('sync:local-arrived'); else appState.syncNeedsReload = true; }
+    return undefined;
+  }
   return { presets: applyPresets, pk: applyPk, deaths: applyDeaths, party: applyParty, ticks: applyTicks, shortcuts: applyShortcuts,
-    triage: (value) => core.triageChoices().replace(value), 'junk-prices': (value) => appState.junkLoot.replacePrices(value) }[type](doc);
+    triage: (value) => core.triageChoices().replace(value), 'junk-prices': (value) => appState.junkLoot.replacePrices(value) }[type](doc, whole);
 }
 
 // ---- Connection ----
@@ -439,12 +489,12 @@ function openSyncEngine({ url, key }) {
   appState.syncEngine = createSyncEngine({ url, key, state: appState.syncState, saveState: () => core.saveSyncState(),
     // Through core, so a running engine uses the newest code after a reload.
     docs: { collect: (options) => core.syncCollect(options), kindOf: (docKey) => core.syncKindOf(docKey), mergeField: (docKey) => core.syncMergeField(docKey), guarded: (docKey) => core.syncGuarded(docKey),
-      busy: (docKey) => core.syncBusy(docKey), apply: (docKey, doc) => core.syncApply(docKey, doc), store: (docKey, doc) => core.storeRemote(docKey, doc) } });
+      busy: (docKey) => core.syncBusy(docKey), emptied: (docKey) => core.syncEmptied(docKey), apply: (docKey, doc, whole) => core.syncApply(docKey, doc, whole), store: (docKey, doc) => core.storeRemote(docKey, doc) } });
 }
 function syncStatus() {
   const state = appState.syncState;
   return { connected: Boolean(appState.syncEngine), url: appState.syncUrl, running: appState.syncRunning, lastAt: appState.syncLastAt, error: appState.syncError, needsReload: appState.syncNeedsReload,
-    viewers: appState.webViewers, web: core.webReady(),
+    viewers: appState.webViewers, web: core.webReady(), webPin: appState.webPin, webPins: appState.syncStoreVersion >= 4,
     storeOld: Boolean(appState.syncEngine) && appState.syncStoreVersion > 0 && appState.syncStoreVersion < WORKER_VERSION,
     waiting: Object.keys(state?.inbox || {}).filter((key) => key.startsWith('acct/')).map((key) => profileBySync(key.slice(5))?.characterName).filter(Boolean),
     needLogin: appState.profiles.filter((profile) => profile.syncAdded).map((profile) => profile.characterName || profile.name),
@@ -458,9 +508,10 @@ async function runSync(options = {}) {
   try {
     if (options.own) {
       const answer = await appState.syncEngine.hello(deviceName(), process.platform);
-      appState.syncDevices = answer.devices || []; appState.syncStoreVersion = answer.version || 0; appState.webViewers = answer.viewers || 0;
+      appState.syncDevices = answer.devices || []; appState.syncStoreVersion = answer.version || 0; appState.webViewers = answer.viewers || 0; appState.webPin = answer.pin === true;
     }
     await appState.syncEngine.run(options);
+    if (options.own) void core.sendPictures();
     appState.syncLastAt = Date.now(); appState.syncError = ''; appState.syncFailures = 0; appState.syncRetryAt = 0;
     return true;
   } catch (error) {
@@ -494,6 +545,11 @@ async function startSync() {
       await core.settleWithin([core.runSync()], START_WAIT_MS);
     }
   }
+  // Lists put back by "คืนค่าก่อน sync" wait for the page to load, also when this computer is not connected any more.
+  if (!appState.syncState) {
+    const left = await readJson(stateFile()).catch(() => null);
+    if (Object.keys(left?.localPending || {}).length) appState.syncState = left;
+  }
   core.startLive();
   appState.syncTimer ||= setInterval(() => { void core.syncTick().catch((error) => console.warn('[App Lumivara] Sync:', error.message)); }, TICK_MS);
 }
@@ -508,13 +564,98 @@ async function syncBeforeQuit() {
   const goodbye = core.stopLive();
   await core.settleWithin([Promise.allSettled([appState.statsRecorder?.flush(), appState.junkLoot?.flush()]).then(() => core.runSync({ own: true, force: true })), goodbye], QUIT_WAIT_MS);
 }
-async function backupBeforeSync() {
+// Asks the page for its lists, so they are in the backup and the next round.
+async function freshLocalLists() {
+  core.send('sync:local-request');
+  await new Promise((resolve) => setTimeout(resolve, 500));
+}
+// reason: connect, cloud (before "ใช้ข้อมูลจาก Cloudflare ทั้งหมด") or restore (before "คืนค่าก่อน sync").
+async function backupBeforeSync(reason) {
   const target = inUserData('sync-backup', new Date().toISOString().replace(/[:.]/g, '-'));
   await fs.mkdir(target, { recursive: true });
   for (const name of ['accounts.json', 'farm-presets.json', 'farm-shortcuts.json', 'party-sync.json', 'passive-sets.json', 'dashboard-deaths.json', 'pk-watch.json', 'open-set.json', 'triage-choices.json', 'stats', 'junk', 'inventory']) {
     try { await fs.cp(inUserData(name), path.join(target, name), { recursive: true }); } catch (error) { if (error.code !== 'ENOENT') throw error; }
   }
-  if (appState.syncState?.localSeen) await writeJson(path.join(target, 'page-lists.json'), appState.syncState.localSeen);
+  if (appState.syncState?.localSeen) await writeJson(path.join(target, 'page-lists.json'), { ...appState.syncState.localSeen, ...appState.syncState.localPending });
+  await writeJson(path.join(target, 'about.json'), { reason }); // last: a folder without it was made by an older version or is not complete
+}
+const BACKUP = /^(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})-(\d{2})-(\d{3})Z$/;
+// Oldest first: that one is from before the first sync.
+async function syncBackups() {
+  const names = (await fs.readdir(inUserData('sync-backup')).catch(() => [])).filter((name) => BACKUP.test(name)).sort();
+  return Promise.all(names.map(async (id, index) => ({ id, at: Date.parse(id.replace(BACKUP, '$1T$2:$3:$4.$5Z')), first: index === 0,
+    reason: (await readJson(inUserData('sync-backup', id, 'about.json')).catch(() => null))?.reason || 'connect' })));
+}
+// What a backup holds, in the form the documents have. Everything is read before anything is changed.
+async function readBackup(id) {
+  const file = (...parts) => inUserData('sync-backup', id, ...parts);
+  const orNothing = async (read, fallback) => { try { return await read(); } catch (error) { if (error.code === 'ENOENT') return fallback; throw error; } };
+  const [accounts, presets, shortcuts, party, passives, deaths, pk, openSet, triage, prices, lists] = await Promise.all([
+    readProfileStore(file('accounts.json'), fs), orNothing(() => readSharedFarmPresets(file('farm-presets.json'), fs), []),
+    ...['farm-shortcuts.json', 'party-sync.json', 'passive-sets.json', 'dashboard-deaths.json', 'pk-watch.json', 'open-set.json', 'triage-choices.json', path.join('junk', 'prices.json'), 'page-lists.json'].map((name) => readJson(file(name)))]);
+  const docs = { presets: Object.fromEntries((await normalizeSharedFarmPresets(presets, normalizeFarmPoint)).map((preset) => [preset.id, presetDoc(preset)])),
+    pk: Object.fromEntries((pk?.entries || []).map((row) => [row.key, pkEntry(row, toSync)])),
+    deaths: Object.fromEntries(Object.entries(deaths || {}).filter(([, row]) => row.count > 0).map(([account, row]) => [toSync(account), { count: row.count, log: row.log || [] }])),
+    party: { ...Object.fromEntries((party?.members || []).map((account) => [`m/${toSync(account)}`, true])), leaderId: party?.leaderId ? toSync(party.leaderId) : '', lanternEnabled: party?.lanternEnabled === true },
+    shortcuts: shortcuts || appState.FARM_SHORTCUT_DEFAULTS, triage: triage?.choices || {}, 'junk-prices': prices || {},
+    ticks: Object.fromEntries((openSet?.ticked || []).map((account) => [toSync(account), true])) };
+  return { accounts, passives: passives || {}, docs, lists: lists || {} };
+}
+// Puts the settings of this computer back to a backup and stops its sync, so the old values are not sent to the others.
+// Accounts and their logins stay; only accounts the sync added and nobody opened here are taken off again.
+async function restoreBackup(id) {
+  if (!(await syncBackups()).some((backup) => backup.id === id)) return { success: false, message: 'ไม่พบข้อมูลสำรองชุดนี้' };
+  if (appState.syncRunning || appState.resetInProgress || appState.updateInProgress) return { success: false, message: 'แอปกำลัง sync หรือทำงานอื่นอยู่ รอสักครู่แล้วลองใหม่' };
+  let backup;
+  try { backup = await readBackup(id); } catch (error) { return { success: false, message: `อ่านข้อมูลสำรองไม่ได้ จึงไม่ได้เปลี่ยนอะไร: ${error.message}` }; }
+  const kept = backup.accounts.map((saved) => ({ saved, profile: appState.profiles.find((profile) => profile.id === saved.id) })).filter(({ profile }) => profile);
+  const working = kept.filter(({ profile }) => accountBusy(profile) || appState.passiveInFlight.has(profile.id)).map(({ profile }) => profile.characterName || profile.name);
+  if (working.length) return { success: false, message: `หยุดฟาร์ม บัฟ หรือ World Boss ของตัวเหล่านี้ก่อน: ${working.join(', ')}` };
+  if (appState.partySync?.snapshot()?.active) return { success: false, message: 'ปิดปาร์ตี้ sync ก่อน แล้วลองใหม่' };
+  const url = appState.syncUrl || appState.syncState?.url || '';
+  const device = await syncDeviceId();
+  try {
+    await freshLocalLists();
+    if (appState.syncRunning) return { success: false, message: 'แอปกำลัง sync อยู่ รอสักครู่แล้วลองใหม่' };
+    await backupBeforeSync('restore');
+  } catch (error) { return { success: false, message: `สำรองข้อมูลปัจจุบันไม่ได้ จึงไม่ได้เปลี่ยนอะไร: ${error.message}` }; }
+  await core.disconnectSync();
+  try {
+    // Nothing agreed before counts any more. The page takes its lists when it loads.
+    const before = appState.syncState;
+    appState.syncState = { ...newState(device), url, ignored: before?.ignored || [], localSeen: before?.localSeen || {}, localPending: Object.fromEntries(Object.entries(backup.lists).filter(([name]) => LOCAL[name])) };
+    const unused = appState.profiles.filter((profile) => profile.syncAdded && profile.gameOff && !appState.gameViews.has(profile.id) && !kept.some((item) => item.profile === profile));
+    appState.profiles = appState.profiles.filter((profile) => !unused.includes(profile));
+    for (const { saved, profile } of kept) {
+      await putAccountFields(profile, accountDoc({ ...saved, syncId: profile.syncId }), true);
+      const records = backup.passives[profile.id] || {};
+      appState.passiveStore[profile.id] = Object.fromEntries(Object.entries(records).map(([key, record]) => [key, passiveSets.normalizeRecord(record)]));
+      appState.passiveEpochs.set(profile.id, (appState.passiveEpochs.get(profile.id) || 0) + 1);
+    }
+    await core.saveProfiles();
+    await core.savePassiveStore();
+    for (const [key, doc] of Object.entries(backup.docs)) await core.syncApply(key, doc, true);
+    await fs.rm(inUserData('sync-remote'), { recursive: true, force: true }); // days of the other computers; they come again with the next connection
+    // When this computer is connected again, a value that is still the restored one follows the store, and one changed after this is sent.
+    for (const [key, item] of await core.syncCollect()) if (item.kind === 'merge') appState.syncState.base[key] = { rev: 0, hash: '?', value: item.value };
+    await core.saveSyncState();
+    appState.syncNeedsReload = Object.keys(appState.syncState.localPending).length > 0;
+    if (appState.windowRef) core.notifyAccounts();
+  } catch (error) {
+    console.warn('[App Lumivara] The backup could not be put back completely:', error);
+    return { success: false, message: `คืนค่าได้ไม่ครบ: ${error.message} หยุด sync ของเครื่องนี้ไว้แล้ว ลองกดคืนค่าอีกครั้งได้` };
+  } finally { core.publishSync(); }
+  return { success: true, message: `คืนค่าแล้ว และหยุด sync ของเครื่องนี้${appState.syncNeedsReload ? ' · ราคาที่ตั้ง ตัวกรอง และลำดับบัญชีจะกลับเมื่อเปิดแอปครั้งถัดไป' : ''}` };
+}
+// Puts what the store has in place of the settings of this computer. The store and the other computers are only read.
+async function useCloudData() {
+  if (!appState.syncEngine) return { success: false, message: 'ยังไม่ได้เชื่อมต่อ' };
+  if (!appState.syncEngine.canTakeAll) return { success: false, message: 'ปิดแล้วเปิดแอปใหม่หนึ่งครั้งก่อน จึงจะใช้ปุ่มนี้ได้' }; // the engine from before an update while the app runs
+  if (appState.syncRunning) return { success: false, message: 'กำลัง sync อยู่ รอสักครู่' };
+  try { await freshLocalLists(); await backupBeforeSync('cloud'); } catch (error) { return { success: false, message: `สำรองข้อมูลไม่ได้ จึงไม่ได้เปลี่ยนอะไร: ${error.message}` }; }
+  appState.syncPulledAt = appState.syncOwnAt = Date.now();
+  const success = await core.runSync({ takeAll: true, own: true, force: true });
+  return { success, message: success ? 'ใช้ข้อมูลจาก Cloudflare แล้ว' : appState.syncError };
 }
 
 const fromMainPage = (event) => event.sender === appState.windowRef?.webContents;
@@ -526,17 +667,17 @@ async function syncDeviceId() {
   return state?.device || settings?.device || randomUUID();
 }
 // First sync with a store that main-cloud.cjs has set up and checked.
-async function connectSync(settings) {
+// takeAll: this computer starts with what the store has, instead of joining the two.
+async function connectSync(settings, { takeAll = false } = {}) {
   if (appState.syncRunning) return { success: false, message: 'กำลัง sync อยู่ รอสักครู่' };
   const previous = { state: appState.syncState, url: appState.syncUrl };
   try {
     // The same store again: what was agreed before still counts. Another store starts from nothing.
     const old = previous.state || await readJson(stateFile());
     appState.syncState = old && old.url === settings.url ? old : { ...newState(settings.device), url: settings.url };
-    // The page answers with its lists, so they are in the backup and the first round.
-    core.send('sync:local-request');
-    await new Promise((resolve) => setTimeout(resolve, 500));
-    await backupBeforeSync();
+    await freshLocalLists();
+    await backupBeforeSync('connect');
+    if (takeAll) appState.syncState.takeAll = true; // kept until it worked, also when the connection fails now
     await core.saveSyncState();
     await writeSyncSettings({ ...settings, pending: false });
     appState.syncUrl = settings.url; appState.syncError = '';
@@ -555,23 +696,29 @@ handle('sync:now', async (event) => {
   const success = await core.runSync({ own: true, force: true });
   return { success, message: success ? '' : appState.syncError };
 });
-handle('sync:disconnect', async (event) => {
-  if (!fromMainPage(event)) return { success: false };
+async function disconnectSync() {
+  appState.syncEngine?.close(); // no round may start any more
   await appState.syncEngine?.leave().catch((error) => console.warn('[App Lumivara] This computer could not be taken off the store:', error.message));
   await fs.rm(settingsFile(), { force: true });
-  appState.syncEngine?.close();
   Object.assign(appState, { syncEngine: null, syncStoreVersion: 0, syncUrl: '', syncError: '', syncFailures: 0, syncRetryAt: 0 });
   core.publishSync();
+}
+handle('sync:disconnect', async (event) => {
+  if (!fromMainPage(event)) return { success: false };
+  await core.disconnectSync();
   return { success: true };
 });
+handle('sync:use-cloud', (event) => (fromMainPage(event) ? core.useCloudData() : { success: false }));
+handle('sync:backups', (event) => (fromMainPage(event) ? syncBackups() : []));
+handle('sync:restore', (event, id) => (fromMainPage(event) ? core.restoreBackup(id) : { success: false }));
 on('sync:local', (event, values) => { if (fromMainPage(event)) core.syncLocalSeen(values); });
-on('sync:local-take', (event) => {
+on('sync:local-take', (event, running) => {
   let lists = {};
-  try { if (fromMainPage(event)) { lists = core.syncLocalTake(); appState.syncNeedsReload = false; } } finally { event.returnValue = lists; } // the page waits for this answer
+  try { if (fromMainPage(event)) { lists = core.syncLocalTake(running === true); } } finally { event.returnValue = lists; } // the page waits for this answer
 });
 
 define({
-  syncCollect, syncKindOf, syncMergeField, syncGuarded, syncBusy, syncApply, storeRemote, syncOtherTotals, syncOtherJunk, syncLocalSeen, syncLocalTake, saveSyncState,
-  writeSyncSettings, readSyncSettings, syncDeviceId, connectSync, syncDeviceName: deviceName,
+  syncCollect, syncKindOf, syncMergeField, syncGuarded, syncEmptied, syncBusy, syncApply, storeRemote, syncOtherTotals, syncOtherJunk, syncLocalSeen, syncLocalTake, saveSyncState,
+  writeSyncSettings, readSyncSettings, syncDeviceId, connectSync, disconnectSync, useCloudData, restoreBackup, syncDeviceName: deviceName,
   syncStatus, publishSync, runSync, syncTick, startSync, syncWantsQuit, syncBeforeQuit,
 });

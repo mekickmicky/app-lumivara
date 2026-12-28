@@ -462,6 +462,7 @@ export function createInventoryView({ api, root, getProfiles, setStatus }) {
   }
 
   async function refresh() {
+    const chosen = presetSelect.value; refreshPresetSelect(); presetSelect.value = chosen; if (presetSelect.selectedIndex < 0) presetSelect.value = ''; // saved ones may have come from another computer
     snapshots = onlineSnapshots(await api.listInventory(), getProfiles());
     items = buildItems(snapshots);
     if (activeTab !== 'all' && !snapshots.some((snapshot) => snapshot.characterName === activeTab)) activeTab = 'all';

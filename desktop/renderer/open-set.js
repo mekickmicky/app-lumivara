@@ -3,8 +3,10 @@
 import { setIcon } from './icons.js';
 
 const ENTERED = new Set(['entered', 'already-in-game']);
-const ENDED = new Set([...ENTERED, 'manual-choice-needed', 'error', 'cancelled']);
+const ENDED = new Set([...ENTERED, 'character-picked', 'manual-choice-needed', 'error', 'cancelled']);
 const ENTRY_LIMIT_MS = 150_000;
+const LOADING_LIMIT_MS = 90_000; // from picking the last character until every one is in the game
+const FIRST_SETTINGS_MS = 5000;
 const LATE_ENTRY_MS = 30_000; // seen: the entry stops with an error after 2 s and the character is in the game 4 s later
 const LONG_PRESS_MS = 550;
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -45,7 +47,7 @@ export function createOpenSet({ api, tabs, getProfiles, isOnline, getEntryStatus
 
   // ---- opening one after another
   let run = 0; // changes when a run starts or stops, so an old one ends at its next step
-  let progress = null; // { total, number, name, step: 'open' | 'memory' | 'busy' }
+  let progress = null; // { total, number, name, step: 'open' | 'memory' | 'busy' | 'loading' }
   let message = null; // { text, error }
   let skipMemoryWait = false;
   function say(text, error = false) { message = text ? { text, error } : null; render(); }
@@ -79,6 +81,7 @@ export function createOpenSet({ api, tabs, getProfiles, isOnline, getEntryStatus
     render();
     const prepared = await api.prepareOpenSetAccount(id);
     progress.farmPoint = prepared?.farmPoint === true;
+    const done = prepared?.firstTime ? (phase) => phase !== 'character-picked' && ENDED.has(phase) : (phase) => ENDED.has(phase);
     if (profile.gameOff) {
       const switched = await api.setAccountGameOpen(id, true);
       if (!switched?.success) return switched?.message || 'เปิดเกมไม่สำเร็จ';
@@ -86,10 +89,13 @@ export function createOpenSet({ api, tabs, getProfiles, isOnline, getEntryStatus
     if (!current()) return '';
     const startedAt = Date.now();
     selectAccount(id);
-    const status = () => { const last = getEntryStatus(id); return last && Date.parse(last.updatedAt) >= startedAt && ENDED.has(last.phase) ? last : null; };
+    const status = () => { const last = getEntryStatus(id); return last && Date.parse(last.updatedAt) >= startedAt && done(last.phase) ? last : null; };
     const ended = await until(status, ENTRY_LIMIT_MS, current);
     if (!current()) return '';
+    if (status()?.phase === 'character-picked') { showDashboard(); return ''; } // it loads by itself; start() looks at the end whether it got in
     let entered = ENTERED.has(status()?.phase);
+    if (entered && prepared?.firstTime) await until(() => false, FIRST_SETTINGS_MS, current);
+    if (!current()) return '';
     const problem = ended ? status().message || 'เข้าเกมไม่สำเร็จ' : 'เข้าเกมไม่ทันเวลา';
     if (!entered && status()?.phase !== 'manual-choice-needed' && status()?.reason !== 'authentication-required') {
       entered = await until(() => {
@@ -111,7 +117,7 @@ export function createOpenSet({ api, tabs, getProfiles, isOnline, getEntryStatus
     const current = () => run === mine;
     const failed = [];
     const noPoint = [];
-    let opened = 0;
+    const opened = []; // { id, name, at }
     message = null;
     progress = { total: queue.length, number: 0, name: '', step: 'open' };
     for (const id of queue) {
@@ -121,16 +127,26 @@ export function createOpenSet({ api, tabs, getProfiles, isOnline, getEntryStatus
       if (!current()) return;
       const profile = find(id);
       if (!profile || !ticked.has(id) || isOnline(profile)) continue; // removed, unticked or opened by hand meanwhile
+      const at = Date.now();
       let problem;
       try { problem = await openOne(id, current); } catch (error) { problem = error.message || 'เปิดเกมไม่สำเร็จ'; }
       if (!current()) return;
       if (problem) failed.push(`${nameOf(profile)}: ${problem}`);
-      else { opened += 1; if (!progress.farmPoint) noPoint.push(nameOf(profile)); }
+      else { opened.push({ id, name: nameOf(profile), at }); if (!progress.farmPoint) noPoint.push(nameOf(profile)); }
     }
+    progress.step = 'loading';
+    const loading = () => opened.filter(({ id, at }) => {
+      const data = getDashboard(id)?.data;
+      return !(data?.characterName && !data.characterSelectorVisible && Date.parse(data.sampledAt) >= at);
+    });
+    await until(() => { progress.number = opened.length - loading().length; progress.total = opened.length; render(); return !loading().length; }, LOADING_LIMIT_MS, current);
+    if (!current()) return;
+    const late = loading();
+    for (const { name } of late) failed.push(`${name}: ยังโหลดเข้าเกมไม่เสร็จ`);
     run += 1;
     progress = null;
     api.setOpenSetOpening(false);
-    say([`เปิดแล้ว ${opened} ตัว`, ...(noPoint.length ? [`ยังไม่ได้ตั้งจุดฟาร์ม แค่เข้าเกมไว้: ${noPoint.join(', ')}`] : []), ...(failed.length ? [`ไม่สำเร็จ ${failed.length} ตัว`, ...failed] : [])].join('\n'), failed.length > 0);
+    say([`เปิดแล้ว ${opened.length - late.length} ตัว`, ...(noPoint.length ? [`ยังไม่ได้ตั้งจุดฟาร์ม แค่เข้าเกมไว้: ${noPoint.join(', ')}`] : []), ...(failed.length ? [`ไม่สำเร็จ ${failed.length} ตัว`, ...failed] : [])].join('\n'), failed.length > 0);
   }
   function stop(reason) {
     if (!progress) return;
@@ -143,7 +159,7 @@ export function createOpenSet({ api, tabs, getProfiles, isOnline, getEntryStatus
   // The user went to another page. Entering needs the account on screen, so leaving it there ends the run; the Dashboard is
   // where the run waits between accounts, so going there is fine at any other time.
   function userMoved(toDashboard) {
-    if (progress && !(toDashboard && progress.step !== 'open')) stop('หยุดเปิดตัวที่เหลือเพราะสลับหน้า');
+    if (progress && progress.step !== 'loading' && !(toDashboard && progress.step !== 'open')) stop('หยุดเปิดตัวที่เหลือเพราะสลับหน้า');
   }
 
   // ---- what the user sees
@@ -152,7 +168,7 @@ export function createOpenSet({ api, tabs, getProfiles, isOnline, getEntryStatus
     const waiting = tickedProfiles().filter((profile) => !isOnline(profile)).length;
     const idle = waiting ? `▶ เริ่มฟาร์ม (${waiting} ตัว)` : total ? `✓ เปิดครบแล้ว (${total} ตัว)` : '▶ เริ่มฟาร์ม';
     const steps = { open: 'กำลังเปิด', memory: 'แรมตึง รอก่อนเปิด', busy: 'รอระบบคืนแรมทำเสร็จก่อนเปิด' };
-    const text = progress ? `${steps[progress.step]} ${progress.number}/${progress.total} · ${progress.name}` : '';
+    const text = progress?.step === 'loading' ? `รอโหลดเข้าเกม ${progress.number}/${progress.total}` : progress ? `${steps[progress.step]} ${progress.number}/${progress.total} · ${progress.name}` : '';
     mainButton.textContent = progress ? `■ ${text}` : idle;
     mainButton.title = progress ? 'กดเพื่อหยุด' : `ติ๊กไว้ ${total} ตัว ยังไม่ได้เปิด ${waiting} ตัว · เปิดทีละตัว แล้วเดินไปจุดฟาร์มของตัวนั้นและเปิด Auto`;
     mainButton.dataset.running = String(Boolean(progress));

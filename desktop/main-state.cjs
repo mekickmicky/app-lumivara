@@ -274,6 +274,9 @@ const createState = () => ({
   liveFailures: 0,
   liveRetryAt: 0,
   webViewers: 0, // phones that may look
+  webPin: false, // the page has a PIN
+  picturesSending: false, // item pictures for the page (main-pictures.cjs)
+  picturesMissing: new Set(), // the game's site does not have these
   // Setting up the user's Cloudflare account (main-cloud.cjs)
   cloud: null, // what the panel shows
   cloudToken: '', // only while the setup runs; never saved

@@ -702,6 +702,9 @@ button[data-error="true"]:has(> .icon-svg) { box-shadow: 0 0 0 2px #ff5c6c inset
 .cloud-web { display: grid; gap: 10px; padding-top: 12px; border-top: 1px solid #26364a; }
 .cloud-web h3 { margin: 0; font-size: 14px; }
 .cloud-web .cloud-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
+.cloud-dialog #cloud-body > h3 { margin: 0; font-size: 15px; }
+.cloud-dialog .settings-field select { width: 100%; min-height: 38px; padding: 8px 10px; border: 1px solid #334357; border-radius: 8px; background: #0b1118; color: #e5edf7; }
+.cloud-points { display: grid; gap: 7px; margin: 0; padding-left: 18px; color: #c3cfdd; font-size: 13px; }
 .cloud-qr { display: grid; justify-items: center; gap: 8px; }
 .cloud-qr svg { width: 220px; height: 220px; border-radius: 8px; background: #fff; }
 #telegram-settings-open-dashboard { background: #2a8fc7; border-color: #2a8fc7; color: #fff; }
