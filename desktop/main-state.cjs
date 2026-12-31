@@ -249,6 +249,9 @@ const createState = () => ({
   // Market search presets (drawer tab "ตลาด"): runs only when the user presses a preset or reset button.
   marketObservations: null,
   marketSearchInFlight: new Set(),
+  // Google login in the computer's own browser (main-login.cjs)
+  loginLinksArrive: false, // set by main.cjs when lumivara:// links reach this app
+  pendingLogin: null, // { accountId, verifier, at } while the browser is open
   waitingForPkLeasesBeforeQuit: false, // set once quitting has started and is waiting for Save Mode to be put back
   // Sync with the user's other computers (main-sync.cjs)
   syncEngine: null,

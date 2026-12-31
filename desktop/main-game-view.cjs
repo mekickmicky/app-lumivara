@@ -179,6 +179,7 @@ function makeGameView(profile) {
   let bridgeReady;
 
   view.webContents.setWindowOpenHandler(({ url }) => {
+    if (core.startBrowserLogin(profile, url)) return { action: 'deny' };
     if (!core.isAllowedAuthUrl(url)) {
       core.recordEvent(profile, 'warning', 'บล็อกหน้าต่างที่ไม่ใช่หน้าล็อกอินที่อนุญาต');
       return { action: 'deny' };
@@ -204,6 +205,7 @@ function makeGameView(profile) {
   });
 
   view.webContents.on('will-navigate', (event, url) => {
+    if (core.startBrowserLogin(profile, url)) { event.preventDefault(); return; }
     const classification = classifyGameNavigation(url, core.isAllowedGameUrl, core.isAllowedAuthUrl);
     if (classification === 'blocked') {
       event.preventDefault();

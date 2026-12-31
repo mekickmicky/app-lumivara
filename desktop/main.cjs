@@ -1,10 +1,19 @@
 const { app, BrowserWindow } = require('electron');
 const { core, appState, start } = require('./main-core.cjs');
 
+// Installed on Windows only: the browser hands a finished Google login back by starting the app again with a lumivara://
+// link. That second start passes the link to the running app and closes. The Mac dev run cannot receive such links.
+const oneAppOnly = app.isPackaged && process.platform === 'win32';
+const isFirst = !oneAppOnly || app.requestSingleInstanceLock();
+if (!isFirst) app.exit(0);
+appState.loginLinksArrive = oneAppOnly;
+if (oneAppOnly) app.on('second-instance', (_event, args) => { void core.takeLoginLink(args); });
+
 // Everything the app does is in the main-*.cjs files next to this one; this file only opens and closes it.
-start();
+if (isFirst) start();
 
 app.whenReady().then(async () => {
+  if (!isFirst) return;
   await core.loadProfiles();
   await core.startSync();
   core.createWindow();
