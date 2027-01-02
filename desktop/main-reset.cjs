@@ -1,5 +1,6 @@
 // Reset button.
 // Reloaded while the app runs (see main-core.cjs): keep state in appState, call other functions through core.
+const { dialog } = require('electron');
 const { core, appState, handle, define } = require('./main-core.cjs');
 
 const settleWithin = (promises, ms) => Promise.race([Promise.allSettled(promises), new Promise((resolve) => setTimeout(resolve, ms))]);
@@ -61,7 +62,7 @@ async function resetRuntimeState() {
     appState.dashboardAccessStates, appState.dashboardData, appState.dashboardErrors, appState.dashboardPolls, appState.dashboardMaintenanceStates,
     appState.dashboardStorageRefreshGeneration, appState.dashboardStorageLoginAt, appState.dashboardStorageKeyUsed, appState.dashboardMaintenanceDesiredSave, appState.dashboardManagedSavers, appState.backgroundSaveSyncRequestedAt,
     appState.passiveInFlight, appState.passivePushed, appState.passiveEpochs,
-    appState.dungeonPresence, appState.lanternStatus, appState.autoGameSettingsTries, appState.probeLastAt, appState.probeLastGeneration,
+    appState.dungeonPresence, appState.labLoopBusy, appState.labLoopChecks, appState.lanternStatus, appState.autoGameSettingsTries, appState.probeLastAt, appState.probeLastGeneration,
   ]) state.clear();
   appState.dashboardGameAccess = null;
   appState.saveModeSwipeChain = Promise.resolve();
@@ -95,6 +96,17 @@ handle('app:reset', async (event) => {
   if (appState.resetInProgress || appState.updateInProgress) return { success: false, message: appState.updateInProgress ? 'กำลังอัปเดตโปรแกรมอยู่' : 'กำลังรีเซ็ตอยู่' };
   appState.resetInProgress = true;
   try {
+    // The button sits next to Dashboard, so a slip must not close every game. Enter and Esc both cancel.
+    const choice = await dialog.showMessageBox(appState.windowRef, {
+      type: 'warning',
+      buttons: ['ยกเลิก', 'รีเซ็ต'],
+      defaultId: 0,
+      cancelId: 0,
+      title: 'รีเซ็ตแอป',
+      message: 'รีเซ็ตแอปหรือไม่?',
+      detail: 'หน้าเกมทุกบัญชีที่เปิดอยู่จะถูกปิด แล้วกลับเข้าเกมเองทีละตัว\nโหมดกลับจุดฟาร์มจะทำงานต่อ ส่วน Party Sync ต้องกดเริ่มเอง\nบัญชี ล็อกอิน และการตั้งค่าไม่ถูกลบ',
+    });
+    if (choice.response !== 1) return { success: false, cancelled: true };
     const open = appState.profiles.filter((profile) => {
       if (profile.gameOff) return false;
       const view = appState.gameViews.get(profile.id);

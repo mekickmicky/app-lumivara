@@ -35,6 +35,8 @@ contextBridge.exposeInMainWorld('lumivaraDrawer', {
   getPassives: (accountId) => ipcRenderer.invoke('passives:get', accountId),
   savePassiveSet: (accountId, key, preset, index, ids) => ipcRenderer.invoke('passives:save-set', accountId, key, preset, index, ids),
   applyPassiveSet: (accountId, key, preset, index) => ipcRenderer.invoke('passives:apply', accountId, key, preset, index),
+  getLabLoop: (accountId) => ipcRenderer.invoke('lab-loop:get-state', accountId),
+  changeLabLoop: (accountId, characterId, patch) => ipcRenderer.invoke('lab-loop:change', accountId, characterId, patch),
   addPkName: (name) => ipcRenderer.invoke('pk:add', name),
   deletePkName: (key) => ipcRenderer.invoke('pk:delete', key),
   on(eventName, callback) {

@@ -1,12 +1,14 @@
 import './style.css';
+import './filter-panel.css';
 import { setIcon } from './icons.js';
 import { createAccountTabs, classIconFor } from './account-tabs.js';
 import { dashboardWarning } from './dashboard-warning.mjs';
 import { createInventoryView } from './inventory-view.js';
 import { createEquipmentView } from './equipment-view.js';
-import { createSellView } from './sell-view.js';
 import { createTriageView } from './triage-view.js';
 import { createSetBuilderView } from './set-builder-view.js';
+import { createItemTabs } from './item-tabs.js';
+import { createFilterPanel } from './filter-panel.js';
 import { createStatsView } from './stats-view.js';
 import { createJunkView } from './junk-view.js';
 import { createMarketLogView } from './market-log-view.js';
@@ -225,9 +227,6 @@ function wireEquipment() {
   });
 }
 
-const sellDialog = document.getElementById('sell-dialog');
-const sellStatus = document.getElementById('sell-status');
-const sellView = createSellView({ api, root: sellDialog, getProfiles: onlineProfiles, setStatus: (message) => { sellStatus.textContent = message; } });
 const statsDialog = document.getElementById('stats-dialog');
 const statsStatus = document.getElementById('stats-status');
 const statsView = createStatsView({ api, root: statsDialog, setStatus: (message) => { statsStatus.textContent = message; } });
@@ -255,39 +254,20 @@ function closeStats() {
   api?.setRendererOverlay(false);
   requestLayout();
 }
-async function openSell() {
-  sellDialog.showModal();
-  api.setRendererOverlay(true);
-  await sellView.refresh();
-}
-function closeSell() {
-  sellDialog.close();
-  api?.setRendererOverlay(false);
-  requestLayout();
-}
 const triageDialog = document.getElementById('triage-dialog');
 const triageStatus = document.getElementById('triage-status');
-const triageView = createTriageView({ api, root: triageDialog, getProfiles: onlineProfiles, setStatus: (message) => { triageStatus.textContent = message; } });
-async function openTriage() { triageDialog.showModal(); api.setRendererOverlay(true); await triageView.refresh(); }
-function closeTriage() { if (triageDialog.open) triageDialog.close(); api?.setRendererOverlay(false); requestLayout(); }
+// Reading a bag or working on it in the game changes the saved items that the other tabs show.
+const readsItems = (name) => ({ value: async (...args) => { try { return await api[name](...args); } finally { itemTabs.changed('triage'); } } });
+const triageApi = api && Object.create(api, { runTriage: readsItems('runTriage'), readGear: readsItems('readGear') });
+const triageView = createTriageView({ api: triageApi, root: triageDialog, getProfiles: onlineProfiles, setStatus: (message) => { triageStatus.textContent = message; } });
 
 const setBuilderDialog = document.getElementById('set-builder-dialog');
 const setBuilderStatus = document.getElementById('set-builder-status');
 const setBuilderView = createSetBuilderView({ api, root: setBuilderDialog, getProfiles: onlineProfiles, setStatus: (message) => { setBuilderStatus.textContent = message; } });
-async function openSetBuilder() { setBuilderDialog.showModal(); api.setRendererOverlay(true); await setBuilderView.refresh(); }
-function closeSetBuilder() { if (setBuilderDialog.open) setBuilderDialog.close(); api?.setRendererOverlay(false); requestLayout(); }
-
-async function openInventory() {
-  inventoryDialog.showModal();
-  api.setRendererOverlay(true);
-  await inventoryView.refresh();
-}
-
-function closeInventory() {
-  inventoryDialog.close();
-  api?.setRendererOverlay(false);
-  requestLayout();
-}
+const itemTabs = createItemTabs({
+  pages: [{ id: 'inventory', label: 'คลัง', dialog: inventoryDialog, view: inventoryView }, { id: 'triage', label: 'จัดของ / ขายของ', dialog: triageDialog, view: triageView }, { id: 'sets', label: 'จัดเซต', dialog: setBuilderDialog, view: setBuilderView }],
+  getOnline: onlineProfiles, setOverlay: (open) => { api?.setRendererOverlay(open); if (!open) requestLayout(); },
+});
 
 const farmShortcutsDialog = document.getElementById('farm-shortcuts-dialog');
 const farmShortcutRows = [
@@ -1110,7 +1090,7 @@ function renderDashboard() {
     const farmCommandMessage = dashboardFarmCommandInFlight.has(profile.id) ? 'กำลังตรวจสอบและเริ่มคำสั่ง…'
       : commandStatus?.error ? commandStatus.error
         : liveFarm.phase === 'ERROR' ? `กลับจุดฟาร์มไม่สำเร็จ: ${dashboardFarmErrorLabels[liveFarm.error] || liveFarm.error || 'ไม่ทราบสาเหตุ'}`
-          : liveFarm.enabled ? (farmPhases[liveFarm.phase] || 'Auto Farm กำลังทำงาน')
+          : liveFarm.enabled ? `${liveFarm.oneShot ? 'เดินครั้งเดียว · ' : ''}${farmPhases[liveFarm.phase] || 'Auto Farm กำลังทำงาน'}`
             : commandStatus?.message || '';
     const presetSaveError = dashboardFarmPresetSaveErrorByAccount.get(profile.id);
     const farmCommandText = [presetSaveError ? `บันทึก Farm Point ที่เลือกไม่สำเร็จ: ${presetSaveError}` : '', farmCommandMessage].filter(Boolean).join(' · ');
@@ -1717,7 +1697,7 @@ async function resetApp() {
   try {
     const result = await api.resetApp();
     if (result?.success) return; // this page reloads by itself, the window stays open
-    showError(formError, result?.message || 'รีเซ็ตแอปไม่สำเร็จ');
+    if (!result?.cancelled) showError(formError, result?.message || 'รีเซ็ตแอปไม่สำเร็จ');
   } catch (error) {
     showError(formError, error.message || 'รีเซ็ตแอปไม่สำเร็จ');
   }
@@ -1856,18 +1836,9 @@ if (!api) {
   void refreshMemoryUsage();
   window.setInterval(() => { void refreshMemoryUsage(); }, 5000);
   wireEquipment();
-  document.getElementById('inventory-open').addEventListener('click', () => { void openInventory(); });
-  document.getElementById('inventory-open-dashboard').addEventListener('click', () => { void openInventory(); });
-  document.getElementById('inventory-close').addEventListener('click', closeInventory);
-  document.getElementById('sell-open').addEventListener('click', () => { closeInventory(); void openSell(); });
-  document.getElementById('sell-close').addEventListener('click', closeSell);
-  document.getElementById('triage-open').addEventListener('click', () => { closeInventory(); void openTriage(); });
-  document.getElementById('triage-close').addEventListener('click', closeTriage);
-  document.getElementById('set-builder-open').addEventListener('click', () => { closeInventory(); void openSetBuilder(); });
-  document.getElementById('set-builder-close').addEventListener('click', closeSetBuilder);
-  setBuilderDialog.addEventListener('cancel', () => { api.setRendererOverlay(false); requestLayout(); });
+  for (const id of ['inventory-open', 'inventory-open-dashboard']) document.getElementById(id).addEventListener('click', () => itemTabs.open());
+  for (const id of ['inventory-close', 'triage-close', 'set-builder-close']) document.getElementById(id).addEventListener('click', () => itemTabs.close());
   document.getElementById('triage-refresh').addEventListener('click', () => { void triageView.refresh(); });
-  triageDialog.addEventListener('cancel', () => { api.setRendererOverlay(false); requestLayout(); });
   document.getElementById('stats-open-dashboard').addEventListener('click', () => { void openStats(); });
   document.getElementById('stats-close').addEventListener('click', closeStats);
   document.getElementById('junk-open-dashboard').addEventListener('click', () => { void openJunk(); });
@@ -1879,15 +1850,8 @@ if (!api) {
   junkDialog.addEventListener('cancel', () => { api.setRendererOverlay(false); requestLayout(); });
   document.getElementById('stats-refresh').addEventListener('click', () => { void statsView.refresh(); });
   statsDialog.addEventListener('cancel', () => { window.clearInterval(statsRefreshTimer); statsRefreshTimer = null; api.setRendererOverlay(false); requestLayout(); });
-  sellDialog.addEventListener('cancel', () => { api.setRendererOverlay(false); requestLayout(); });
-  document.getElementById('inventory-sync').addEventListener('click', () => { void inventoryView.sync(); });
-  inventoryDialog.addEventListener('cancel', () => { api.setRendererOverlay(false); requestLayout(); });
-  inventoryDialog.addEventListener('click', (event) => {
-    // Close only on a real backdrop click: event.target is the dialog for its own padding too (e.g. around the status line).
-    if (event.target !== inventoryDialog) return;
-    const box = inventoryDialog.getBoundingClientRect();
-    if (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom) closeInventory();
-  });
+  createFilterPanel({ api, before: document.getElementById('inventory-sync'), getProfiles: onlineProfiles });
+  document.getElementById('inventory-sync').addEventListener('click', () => { void inventoryView.sync().then((read) => { if (read) itemTabs.changed('inventory'); }); });
   document.getElementById('telegram-settings-open').addEventListener('click', openTelegramSettings);
   document.getElementById('telegram-settings-open-dashboard').addEventListener('click', openTelegramSettings);
   document.getElementById('farm-shortcuts-open').addEventListener('click', openFarmShortcuts);

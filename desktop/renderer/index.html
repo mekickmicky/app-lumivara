@@ -132,7 +132,7 @@
       <p id="farm-shortcut-message" class="settings-status" role="status"></p>
     </dialog>
     <dialog id="inventory-dialog" class="settings-dialog inventory-dialog" aria-labelledby="inventory-title">
-      <header><div><span class="eyebrow">INVENTORY</span><h2 id="inventory-title">คลังอุปกรณ์ทุกตัวละคร</h2></div><div class="panel-actions"><button id="inventory-sync" class="icon-action text-action" type="button" title="ดึงคลัง กระเป๋า ของที่สวม และ Preset ของตัวละครที่ออนไลน์ ทีละบัญชี (ของที่สวมกับ Preset ต้องเปิดหน้าเกมไว้)">ซิงก์ข้อมูล</button><button id="sell-open" class="icon-action text-action" type="button" title="รายการอุปกรณ์น่าขายพร้อมราคาประเมิน">ขายของ</button><button id="set-builder-open" class="icon-action text-action" type="button" title="เลือกเซตกับ stat ที่อยากได้ แล้วหาชุดที่ดีที่สุดจากของทุกตัว (แนะนำอย่างเดียว ไม่กดในเกม)">จัดเซต</button><button id="triage-open" class="icon-action text-action" type="button" title="คัดอุปกรณ์ Tier VI เป็น ขาย / ย่อย / รอดู / เก็บ (แนะนำอย่างเดียว ไม่กดในเกม)">จัดของ</button><button id="inventory-close" class="icon-action" type="button" aria-label="ปิด" title="ปิด"><svg class="icon-svg icon-x" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div></header>
+      <header><div><span class="eyebrow">INVENTORY</span><h2 id="inventory-title">คลังอุปกรณ์ทุกตัวละคร</h2></div><div class="panel-actions"><button id="inventory-sync" class="icon-action text-action" type="button" title="ดึงคลัง กระเป๋า ของที่สวม และ Preset ของตัวละครที่ออนไลน์ ทีละบัญชี (ของที่สวมกับ Preset ต้องเปิดหน้าเกมไว้)">ซิงก์ข้อมูล</button><button id="inventory-close" class="icon-action" type="button" aria-label="ปิด" title="ปิด"><svg class="icon-svg icon-x" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div></header>
       <nav id="inventory-tabs" class="inv-tabs" aria-label="ตัวละคร"></nav>
       <div id="inventory-progress" class="inv-progress" hidden><progress max="1" value="0" aria-label="ความคืบหน้าการซิงก์"></progress><span></span><p class="inv-warn" role="alert" hidden></p></div>
       <p id="inventory-status" class="settings-status" role="status"></p>
@@ -147,39 +147,15 @@
       <div class="ex-equip-wrap"><div id="equipment-frame" class="ex-equip"></div></div>
       <aside id="equipment-detail" class="inv-detail" aria-label="รายละเอียดอุปกรณ์"></aside>
     </dialog>
-    <dialog id="sell-dialog" class="settings-dialog sell-dialog" aria-labelledby="sell-title">
-      <header><div><span class="eyebrow">SELL LIST</span><h2 id="sell-title">อุปกรณ์น่าขาย (ราคาประเมิน)</h2></div><div class="panel-actions"><button id="sell-update" class="icon-action text-action" type="button" title="ดึงประวัติขายสำเร็จของตลาดจากหน้า Explorer (ย้อนหลัง 3 วัน ครั้งแรกใช้เวลาไม่กี่นาที)">อัปเดตราคาตลาด</button><button id="sell-close" class="icon-action" type="button" aria-label="ปิด" title="ปิด"><svg class="icon-svg icon-x" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div></header>
-      <div class="sell-tools">
-        <label>ราคาต่ำสุดที่น่าขาย <input id="sell-min" type="number" min="0" step="500" value="3000"></label>
-        <label>ที่เก็บ <select id="sell-source"><option value="bag">เฉพาะกระเป๋า</option><option value="both">กระเป๋า + คลัง</option></select></label>
-        <label><input id="sell-show-unknown" type="checkbox"> แสดงของที่ประเมินราคาไม่ได้</label>
-        <button id="sell-pick" class="icon-action text-action" type="button">เลือก 50 ชิ้นราคาสูงสุด</button>
-        <button id="sell-clear" class="icon-action text-action" type="button">ล้างที่เลือก</button>
-        <button id="sell-copy" class="icon-action text-action" type="button">คัดลอกรายการที่เลือก</button>
-      </div>
-      <p id="sell-status" class="settings-status" role="status"></p>
-      <p id="sell-summary" class="sell-summary" role="status"></p>
-      <div id="sell-list" class="sell-list"></div>
-    </dialog>
     <dialog id="set-builder-dialog" class="settings-dialog set-builder-dialog" aria-labelledby="set-builder-title">
-      <header><div><span class="eyebrow">SET BUILDER</span><h2 id="set-builder-title">จัดเซตจากของที่มี</h2></div><div class="panel-actions"><label>จัดให้ <select id="set-builder-character"></select></label><button id="set-builder-close" class="icon-action" type="button" aria-label="ปิด" title="ปิด"><svg class="icon-svg icon-x" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div></header>
+      <header><div><span class="eyebrow">SET BUILDER</span><h2 id="set-builder-title">จัดเซตจากของที่มี</h2></div><div class="panel-actions"><label>จัดให้อาชีพ <select id="set-builder-job"></select></label><button id="set-builder-close" class="icon-action" type="button" aria-label="ปิด" title="ปิด"><svg class="icon-svg icon-x" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div></header>
       <p id="set-builder-status" class="settings-status" role="status"></p>
       <div class="sb-layout"><aside id="set-builder-config" class="sb-config"></aside><section id="set-builder-result" class="sb-result"></section></div>
     </dialog>
     <dialog id="triage-dialog" class="settings-dialog sell-dialog triage-dialog" aria-labelledby="triage-title">
-      <header><div><span class="eyebrow">SORT ITEMS</span><h2 id="triage-title">จัดของ</h2></div><div class="panel-actions"><button id="triage-refresh" class="icon-action text-action" type="button" title="อ่านข้อมูลที่ซิงก์ล่าสุดแล้วคัดใหม่">คัดใหม่</button><button id="triage-close" class="icon-action" type="button" aria-label="ปิด" title="ปิด"><svg class="icon-svg icon-x" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div></header>
-      <div class="sell-tools">
-        <div id="triage-tabs" class="triage-tabs"></div>
-        <label>ชนิด <select id="triage-slot"></select></label>
-        <label>ที่เก็บ <select id="triage-source"><option value="all">กระเป๋า + คลัง</option><option value="bag">เฉพาะกระเป๋า</option><option value="storage">เฉพาะคลัง</option></select></label>
-        <label><input id="triage-unsure" type="checkbox"> เฉพาะที่ไม่แน่ใจ</label>
-        <label><input id="triage-chosen" type="checkbox"> เฉพาะที่ฉันเลือกเอง</label>
-        <button id="triage-read" class="icon-action text-action primary" type="button" title="อ่านกระเป๋าล่าสุดในเกมของทุกตัวละครที่เปิดอยู่ แล้วแสดงสิ่งที่จะทำให้ยืนยันก่อน">จัดการของในกระเป๋า</button>
-        <div id="triage-sets" class="inv-chips" role="group" aria-label="กรองตามเซต"></div>
-      </div>
+      <header><div><span class="eyebrow">SORT ITEMS</span><h2 id="triage-title">จัดของ / ขายของ</h2></div><div class="panel-actions"><button id="triage-update" class="icon-action text-action" type="button" title="ดึงประวัติขายสำเร็จของตลาดจากหน้า Explorer (ย้อนหลัง 3 วัน ครั้งแรกใช้เวลาไม่กี่นาที) ใช้กับราคาประเมินของแหวน อาวุธ และของตีบวก ราคาของชุดมาจากตารางแยก">อัปเดตราคาตลาด</button><button id="triage-refresh" class="icon-action text-action" type="button" title="อ่านข้อมูลที่ซิงก์ล่าสุดแล้วคัดใหม่">คัดใหม่</button><button id="triage-close" class="icon-action" type="button" aria-label="ปิด" title="ปิด"><svg class="icon-svg icon-x" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div></header>
+      <div id="triage-body" class="triage-body"></div>
       <p id="triage-status" class="settings-status" role="status"></p>
-      <div><div id="triage-summary" class="triage-summary"></div><section id="triage-run" class="triage-run" aria-label="ยืนยันจัดการของในกระเป๋า" hidden></section></div>
-      <div id="triage-list" class="sell-list"></div>
     </dialog>
     <dialog id="stats-dialog" class="settings-dialog stats-dialog" aria-labelledby="stats-title">
       <header><div><span class="eyebrow">STATISTICS</span><h2 id="stats-title">สถิติ</h2></div><div class="panel-actions"><button class="icon-action text-action" type="button" data-stats-days="1">วันนี้</button><button class="icon-action text-action" type="button" data-stats-days="7">7 วัน</button><button class="icon-action text-action" type="button" data-stats-days="30">30 วัน</button><button id="stats-refresh" class="icon-action text-action" type="button">รีเฟรช</button><button id="stats-close" class="icon-action" type="button" aria-label="ปิด" title="ปิด"><svg class="icon-svg icon-x" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div></header>

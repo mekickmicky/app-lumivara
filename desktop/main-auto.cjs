@@ -105,6 +105,16 @@ async function applyGameAutoPreference(profile, enabled) {
     core.send('accounts:dashboard', core.dashboardAccountSnapshot(profile));
     return { success: applied?.success === true, reason: applied?.success ? 'game-auto-synced' : (applied?.reason || 'game-page-not-ready'), enabled: gameAutoDesired(profile) };
   }
+  // While Lab Loop plays, the app does not hold Auto: press it once in the game and keep the choice for afterwards.
+  if (core.labLoopBusy(accountId)) {
+    setGameAutoDesired(profile, enabled);
+    await core.saveProfiles().catch(() => {});
+    const view = appState.gameViews.get(accountId);
+    const applied = view && !view.webContents.isDestroyed() && view.webContents.debugger.isAttached()
+      ? await core.evaluateBridgeRequest(view.webContents.debugger, { requestId: randomUUID(), action: 'farmSetAuto' }, 5000).catch((error) => ({ success: false, reason: error.message })) : null;
+    core.send('accounts:dashboard', core.dashboardAccountSnapshot(profile));
+    return { success: applied?.success === true, reason: applied?.success ? 'game-auto-synced' : (applied?.reason || 'game-page-not-ready'), enabled: gameAutoDesired(profile) };
+  }
   // Party Sync member: F still works (user rule 2026-12-16). The member's own choice wins until the leader toggles Auto or Sync changes.
   if (core.accountFollowsPartyLeader(accountId)) appState.partyMemberAutoOverride.set(accountId, enabled);
   // The player's own toggle wins over the walk-back hold (Auto off while walking to the farm spot).

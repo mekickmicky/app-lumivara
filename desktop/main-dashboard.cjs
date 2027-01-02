@@ -93,7 +93,7 @@ function dashboardAccountSnapshot(profile, extra = {}) {
     worldBoss: appState.worldBossControllers.get(profile.id)?.snapshot() || { enabled: profile.automation?.worldBossConfig?.enabled === true, phase: 'OFF', error: '' },
     gameAuto: { desired: gameAutoDesired(profile), ...(appState.autoControlControllers.get(profile.id)?.snapshot() || { actual: null, phase: 'WAITING_FOR_GAME', error: '' }) },
     gameAccess: appState.dashboardAccessStates.get(profile.id) || { phase: 'idle', error: '' },
-    autoFarm: appState.autoFarmControllers.get(profile.id)?.snapshot() || { enabled: false, phase: 'OFF', error: '' },
+    autoFarm: { ...(appState.autoFarmControllers.get(profile.id)?.snapshot() || { enabled: false, phase: 'OFF', error: '' }), oneShot: appState.dashboardFarmOneShot.has(profile.id) },
     pkWatch: core.pkWatchDashboardState(profile), dailyTasks: core.ensureDailyTasks().snapshot(profile), ...extra };
 }
 // PK job switching as shown on the dashboard toggle. The warning explains why an

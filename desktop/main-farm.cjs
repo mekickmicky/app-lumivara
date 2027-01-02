@@ -10,6 +10,8 @@ const { createAutoFarmController } = require('./auto-farm-controller.cjs');
 const { gameAutoDesired } = require('./game-auto-preferences.cjs');
 const { normalizeDashboardData } = require('./dashboard-data.cjs');
 const { core, appState, handle, define } = require('./main-core.cjs');
+// Accounts whose one-time walk just arrived and is being stopped.
+const oneShotArriving = new Set();
 
 // Stuck-dead watchdog (2026-12-17): characters lay dead for hours when town revive never went through.
 // Dead for 3 min with farm on -> reload the game page once (farm restarts by itself) and tell Telegram.
@@ -160,12 +162,16 @@ function ensureAutoFarmController(profile) {
       }
       core.watchFarmStuckDead(profile, status);
       if (appState.dashboardFarmOneShot.has(profile.id)) {
-        if (status.phase === 'AT_FARM') {
-          appState.dashboardFarmOneShot.delete(profile.id);
+        if (status.phase === 'AT_FARM' && oneShotArriving.has(profile.id)) {
+          // already stopping after arrival
+        } else if (status.phase === 'AT_FARM') {
+          // Keep the one-shot mark until the walk has stopped, so the farm-point toggle never shows as on.
+          oneShotArriving.add(profile.id);
           core.autoDebugLog(profile, 'farm', 'one-shot walk arrived: stopping walk-back, Auto on');
           setTimeout(() => {
             void (async () => {
-              await appState.autoFarmControllers.get(profile.id)?.stop();
+              try { await appState.autoFarmControllers.get(profile.id)?.stop(); }
+              finally { appState.dashboardFarmOneShot.delete(profile.id); oneShotArriving.delete(profile.id); }
               const autoResult = await core.applyGameAutoPreference(profile, true);
               core.autoDebugLog(profile, 'farm', `one-shot Auto on: ${autoResult.reason}`);
               if (profile.id === appState.visibleAccountId) core.sendDrawer('drawer:automation', core.emptyAutomationSnapshot(profile.id, profile));

@@ -98,7 +98,7 @@ function refreshAccountInfos() {
   if (refreshInfo) appState.accountInfoLastAt = now;
   for (const profile of appState.profiles) {
     if (refreshInfo) void core.refreshCharacter(profile);
-    core.rearmFarmEffects(profile); core.watchDungeonPresence(profile); core.resumeFarmAfterReload(profile);
+    core.rearmFarmEffects(profile); void core.watchLabLoop(profile); core.watchDungeonPresence(profile); core.resumeFarmAfterReload(profile);
   }
 }
 function refreshCharacters() {
@@ -501,7 +501,7 @@ async function closeAccountGame(profile, message = 'ปิดเกมจาก�
     appState.worldBossJobWatches, appState.worldBossLowRenderApplied, appState.drawingPauseApplied,
     appState.dashboardFarmOneShot, appState.farmDeadSince, appState.farmTravelAutoSuppressed, appState.farmChannelClaims, appState.farmEffectsRearmAt, appState.farmMinimapFrames,
     appState.dashboardData, appState.dashboardErrors, appState.dashboardAccessStates, appState.dashboardStorageRefreshGeneration, appState.dashboardStorageLoginAt, appState.dashboardStorageKeyUsed,
-    appState.backgroundSaveSyncRequestedAt, appState.partyMemberAutoOverride, appState.partyIdleSaverApplied, appState.dungeonPresence, appState.probeLastAt, appState.probeLastGeneration,
+    appState.backgroundSaveSyncRequestedAt, appState.partyMemberAutoOverride, appState.partyIdleSaverApplied, appState.dungeonPresence, appState.labLoopBusy, appState.labLoopChecks, appState.probeLastAt, appState.probeLastGeneration,
   ]) state.delete(id);
   core.clearLiveAccountInfo(id);
   core.clearBuffSurface(profile);

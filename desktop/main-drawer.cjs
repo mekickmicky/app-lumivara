@@ -28,7 +28,8 @@ function emptyAutomationSnapshot(accountId, profile = null) {
     saveModeOnTabSwitch: profile?.automation?.saveModeOnTabSwitch !== false,
     buffConfig: normalizeBuffConfig(storedBuff),
     buffLogs: appState.buffLogs.get(accountId) || [],
-    autoFarm: appState.autoFarmControllers.get(accountId)?.snapshot() || { status: 'OFF', phase: 'OFF', error: '' },
+    // oneShot: a one-time walk (action / Dashboard / open list / drawer button) — not the farm-point toggle (farm mode).
+    autoFarm: { ...(appState.autoFarmControllers.get(accountId)?.snapshot() || { status: 'OFF', phase: 'OFF', error: '' }), oneShot: appState.dashboardFarmOneShot.has(accountId) },
     worldBossConfig: { enabled: false, ...(profile?.automation?.worldBossConfig || {}) },
     worldBoss: appState.worldBossControllers.get(accountId)?.snapshot() || { enabled: profile?.automation?.worldBossConfig?.enabled === true, phase: 'OFF', error: '' },
     farmEffects: appState.farmEffectsControllers.get(accountId)?.snapshot() || { dashEnabled: profile?.automation?.farmConfig?.dashEnabled === true, canvasDisabled: profile?.automation?.farmConfig?.canvasDisabled === true, dashStatus: 'WAITING_FOR_PAGE', canvasStatus: 'WAITING_FOR_PAGE', dashError: '', canvasError: '' },

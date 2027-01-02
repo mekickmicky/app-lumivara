@@ -1,0 +1,13 @@
+/* "ตั้งค่ากรอง" (filter-panel.js). The account list uses the .open-set-* rules of style.css. */
+.filter-dialog { width: min(620px, 94vw); max-height: 90vh; overflow-y: auto; padding: 16px 18px; }
+.filter-dialog[open] { display: grid; gap: 10px; align-content: start; }
+.filter-dialog header { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.filter-dialog p { margin: 0; overflow-wrap: anywhere; }
+.filter-note, .filter-plan { color: #9fb1c6; font-size: 13px; }
+.filter-dialog .filter-accounts { max-height: 44vh; border: 1px solid #25364a; border-radius: 8px; padding: 4px; }
+.filter-dialog .filter-accounts label { grid-template-columns: 18px minmax(80px, max-content) minmax(0, 1fr); }
+.filter-accounts small { text-align: right; overflow-wrap: anywhere; } .filter-dialog .filter-accounts .bad { color: #ffb3a7; }
+.filter-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; } .filter-actions .filter-back { margin-left: auto; min-height: 30px; padding: 4px 10px; font-size: 12px; }
+.filter-plan summary { cursor: pointer; } .filter-plan > button { min-height: 30px; margin: 8px 0; padding: 4px 10px; font-size: 12px; }
+.filter-log { display: grid; gap: 3px; margin-bottom: 10px; color: #dbe7f5; }
+.filter-plan-row { display: grid; gap: 2px; margin-top: 8px; } .filter-plan-row b { color: #dbe7f5; }

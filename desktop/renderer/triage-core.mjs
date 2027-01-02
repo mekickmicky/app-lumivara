@@ -1,6 +1,13 @@
-// Sorts the player's own gear into keep / market / shop / salvage by the user's rules (2026-12-22, rings with AGI/VIT 2026-12-27). No DOM and no game access.
+// Sorts the player's own gear into keep / market / shop / salvage by the user's rules (2026-12-22, rings with AGI/VIT 2026-12-27,
+// set armour 2026-12-29 in armor-rules.mjs, rings, weapons, off-hand and ammo 2027-01-01 in hand-rules.mjs). What the rules are not sure
+// about is held until the user answers (ask-rules.mjs). No DOM and no game access.
 // Items are the ones buildItems() makes for the inventory page.
 import { ARMOR_SLOTS, MAIN_STATS, setIdOf } from './set-builder-core.mjs';
+import { IRON_AT_ONCE, basisText, judgeArmors, queueArmors } from './armor-rules.mjs';
+import { judgeHands } from './hand-rules.mjs';
+import { answerFor, askAbout, usedPieces } from './ask-rules.mjs';
+import table from './armor-price-table.json';
+import handTable from './hand-price-table.json';
 
 export const CATEGORIES = ['keep', 'market', 'shop', 'salvage'];
 
@@ -43,7 +50,8 @@ function rollOf(item) {
 const verdict = (category, reason, unsure = false) => ({ category, reason, unsure });
 const statText = (roll) => roll.mains.slice(0, 2).map((key) => `${key.toUpperCase()} ${roll.lines[key]}`).join(' / ') || 'ไม่มีสเตตัสหลัก';
 
-function judgeArmor(item, roll) {
+// The rules for armour until 2026-12-29. They only decide which pieces are shown as moved out of "เก็บ" by the new ones.
+function judgeArmorBefore(item, roll) {
   const set = setIdOf(item);
   const { lines, mains, count, best, second, specials } = roll;
   const pair = statText(roll);
@@ -76,39 +84,16 @@ function judgeArmor(item, roll) {
   return verdict('shop', `สเตตัสไม่ถึงเกณฑ์ (${pair})`, Boolean(item.setName) && !set);
 }
 
-function judgeHand(item, roll) {
-  const { lines, best, second, specials } = roll;
-  const has = (keys) => keys.some((key) => lines[key]);
-  const physical = Math.max(lines.str || 0, lines.dex || 0); const magic = lines.int || 0;
-  const pair = statText(roll);
-  if (physical >= 15 && has(PHYSICAL)) return verdict('keep', `สายกายภาพ ${pair}`);
-  if (magic >= 15 && has(MAGIC)) return verdict('keep', `สายเวท ${pair}`);
-  // User, 2026-12-27: they have few rings with AGI or VIT 16-18. Counts for every ring: Obsidian (crit) and Platinum (atk) are physical, Emerald (mcrit) and Diamond (matk) magic.
-  const nimble = ['agi', 'vit'].filter((key) => lines[key] >= 16).map((key) => `${key.toUpperCase()} ${lines[key]}`);
-  if (item.slot.startsWith('accessory') && nimble.length) return verdict('keep', `แหวน ${nimble.join(' / ')} ยังมีน้อย`);
-  const aegis = /\bLionheart Aegis$/.test(item.base);
-  const lantern = /\bPlague Lantern$/.test(item.base);
-  if (aegis || lantern || /\bQuarterstaff$/.test(item.base)) {
-    const low = Math.min(lines.vit || 0, aegis ? lines.agi || 0 : Math.max(lines.int || 0, lines.agi || 0));
-    if (low >= 15) return verdict('keep', `อาวุธสายแทงค์ ${pair}`);
-    if (low > 0) return verdict('salvage', `คู่สเตตัสแทงค์แต่ต่ำกว่า 15 (${pair})`, low >= 12);
-  }
-  if (lantern) return verdict('salvage', `Plague Lantern ไม่ถึงเกณฑ์ (${pair})`, true); // new weapon, hardly any seen yet
-  if ((physical >= 13 && has(PHYSICAL)) || (magic >= 13 && has(MAGIC))) return verdict('salvage', `ออปพิเศษตรงสาย แต่สเตตัสไม่ถึง 15 (${pair})`, true);
-  if (specials.length && (best >= FULL || (best >= 15 && second >= 15))) return verdict('salvage', `สเตตัสสูง ${pair} แต่ออปพิเศษไม่ตรงสาย`, true);
-  if (best >= 17 && second >= 16) return verdict('salvage', `สเตตัสสูงคู่ ${pair} แต่ไม่มีออปพิเศษ`, true);
-  return verdict('salvage', specials.length ? `ไม่เข้าเกณฑ์อาวุธ/แหวน (${pair})` : `ไม่มีออปพิเศษ (${pair})`);
-}
-
 function judge(item, roll, presetUnknown) {
+  if (item.locked) return { ...verdict('keep', 'ล็อกอยู่ในเกม ไม่แตะ'), locked: true };
   // The bag was not read with the last sync, so a Preset piece may still look like an ordinary one. A piece already seen in an
   // earlier read (it has an in-game id) is sorted as usual: the bag is always read again before anything is done to it.
   if (presetUnknown && item.source === 'bag' && !item.gameId) return { ...verdict('keep', 'ยังไม่รู้ว่าอยู่ใน Preset ไหม กด "จัดการของในกระเป๋า" เพื่ออ่านใหม่'), waiting: true };
   if (item.refine > 0 || item.cards.length) return verdict('keep', item.refine > 0 ? `ตีบวก +${item.refine} แล้ว` : 'ใส่การ์ดแล้ว');
   if (item.tier !== 6) return verdict('keep', 'ไม่ใช่ Tier VI ยังไม่มีกติกา');
   if (!roll.count) return verdict('keep', 'อ่านสเตตัสไม่ได้', true);
-  if (ARMOR_SLOTS.includes(item.slot)) return judgeArmor(item, roll);
-  if (Object.hasOwn(SHOP_BASE, item.slot)) return judgeHand(item, roll);
+  if (ARMOR_SLOTS.includes(item.slot)) return { ...judgeArmorBefore(item, roll), armor: true };
+  if (Object.hasOwn(SHOP_BASE, item.slot)) return { ...verdict('shop', ''), hand: true }; // decided in sortItems, all pieces together
   return verdict('keep', 'ของชนิดนี้ยังไม่มีกติกา', true);
 }
 
@@ -156,13 +141,16 @@ function inOrder(signature) {
   return text.slice(0, cut) + text.slice(cut).split(',').sort().join(',');
 }
 
+const asArmor = (row) => ({ id: row.id, set: setIdOf(row.item), get: (key) => row.roll.lines[key] || 0, count: row.roll.count, worth: row.worth, last: row.auto.rule === 'plain6' });
+
 // choices: { [id]: { category, character, signature } } saved from earlier changes by the user.
-export function sortItems(items, { choices = {}, presetUnknown = [] } = {}) {
+// answers: { [group key]: { category, price, max } } what the user answered for a whole group, see ask-rules.mjs.
+export function sortItems(items, { choices = {}, presetUnknown = [], answers = {} } = {}) {
   const unknown = new Set(presetUnknown); const seen = new Map();
   const rows = items.filter((item) => !item.worn && !item.preset && ['bag', 'storage'].includes(item.source)).map((item) => {
     const roll = rollOf(item); const auto = judge(item, roll, unknown.has(item.character));
     const nth = (seen.get(item.key) || 0) + 1; seen.set(item.key, nth);
-    return { id: nth > 1 ? `${item.key}#${nth}` : item.key, item, roll, auto, category: auto.category, chosen: false, stale: false, choiceId: '',
+    return { id: nth > 1 ? `${item.key}#${nth}` : item.key, item, roll, auto, before: auto.category, worth: null, category: auto.category, chosen: false, stale: false, ask: null, answered: false, choiceId: '',
       signature: signatureOf(item), score: scoreOf(item, roll), marketPrice: marketPrice(item, roll), shopPrice: shopPrice(item) };
   });
   const ids = new Set(rows.map((row) => row.id));
@@ -176,12 +164,64 @@ export function sortItems(items, { choices = {}, presetUnknown = [] } = {}) {
     }
     if (!choice) continue;
     row.choiceId = choiceId;
+    if (row.auto.locked) continue; // a locked piece is left alone whatever was chosen before
     if (inOrder(choice.signature) === row.signature && CATEGORIES.includes(choice.category)) Object.assign(row, { category: choice.category, chosen: true });
     else row.stale = true;
+  }
+  // Set armour is judged once the user's own choices are known, because the best spares count what they keep by hand.
+  const armor = rows.filter((row) => row.auto.armor);
+  const verdicts = judgeArmors(armor.map((row) => ({ ...asArmor(row), owner: row.item.character, slot: row.item.slot, hand: row.chosen ? row.category : '' })), table);
+  for (const row of armor) {
+    const { worth, ...auto } = verdicts.get(row.id);
+    Object.assign(row, { auto: { ...auto, reason: auto.few || auto.rule ? auto.reason : `${auto.reason} · ${basisText(worth, table)}`, armor: true }, worth, marketPrice: worth.price || (auto.few || auto.rule ? 0 : row.marketPrice) }); // 0: the user sets the price
+    if (!row.chosen) row.category = auto.category;
+  }
+  const hands = rows.filter((row) => row.auto.hand);
+  const handVerdicts = judgeHands(hands.map((row) => ({ id: row.id, slot: row.item.slot, base: row.item.base, twoHand: row.item.twoHand === true || MAIN_STATS.some((key) => row.item.stats[key] - (Number(row.item.gain?.[key]) || 0) > FULL),
+    get: (key) => row.roll.lines[key] || 0, count: row.roll.count, mains: row.roll.mains, owner: row.item.character, hand: row.chosen ? row.category : '' })), handTable);
+  for (const row of hands) {
+    const { category, reason, worth } = handVerdicts.get(row.id);
+    Object.assign(row, { auto: { ...verdict(category, reason), hand: true }, before: category, worth, marketPrice: worth.price }); // 0 = nobody has paid for one like it, the user sets the price
+    if (!row.chosen) row.category = category;
+  }
+  const used = usedPieces(items, rollOf);
+  for (const row of rows) {
+    if (row.chosen || row.category === 'keep' || !row.worth) continue;
+    row.ask = askAbout(row, used, handVerdicts.get(row.id), row.stale);
+    if (!row.ask) continue;
+    const answer = answerFor(answers, row.ask, row.worth.price);
+    if (!answer) { row.auto.unsure = true; continue; }
+    Object.assign(row, { category: answer.category, answered: true });
+    if (answer.category === 'market' && answer.price > 0) row.marketPrice = answer.price;
   }
   return rows.sort((a, b) => b.score - a.score || a.id.localeCompare(b.id));
 }
 
+// Locked pieces of the bags as the rules would sort them if they were not locked. Only for listing on the market, where the game allows them and
+// the user ticks them one by one; everywhere else a locked piece is left alone.
+export function lockedAsOpen(items, options) {
+  const locked = new Set(items.filter((item) => item.locked && item.source === 'bag' && item.gameId).map((item) => item.gameId));
+  if (!locked.size) return [];
+  return sortItems(items.map((item) => (locked.has(item.gameId) ? { ...item, locked: false } : item)), options).filter((row) => locked.has(row.item.gameId)).map((row) => ({ ...row, lockedInGame: true }));
+}
+
 // Bag pieces that may be acted on now: known by their in-game id and not marked unsure.
-export const isReady = (row) => row.item.source === 'bag' && row.category !== 'keep' && Boolean(row.item.gameId) && !isUnsure(row);
-export const isUnsure = (row) => !row.chosen && (row.auto.unsure || row.stale);
+export const isReady = (row) => row.item.source === 'bag' && !row.item.locked && row.category !== 'keep' && Boolean(row.item.gameId) && !isUnsure(row);
+export const isUnsure = (row) => !row.chosen && !row.answered && (row.auto.unsure || row.stale);
+// Held for the user's answer: not listed, sold or salvaged by the app.
+export const isAsked = (row) => isUnsure(row) && row.category !== 'keep';
+// On the market nobody has paid for a piece like this one, so its price must come from the user.
+export const hasBasis = (row) => Boolean(row.worth?.price) && Boolean(row.worth.sales || row.auto.priced);
+// The new armour rules let go of a piece the ones before kept, and the user has not decided about it.
+export const isLetGo = (row) => !row.chosen && row.before === 'keep' && row.category !== 'keep';
+// Marks every market piece 'now' or 'wait'. Only plain set armour waits; listed: see queueArmors.
+// ironListed = how many six-line Iron Bastion pieces the app has listed since the user last asked for more.
+export const isIron = (row) => row.auto.rule === 'iron6';
+// Which of these may be listed next: the user's own picks, then the weakest, so that the better ones stay longest.
+export const ironTurn = (rows, ironListed) => rows.filter((row) => isIron(row) && row.category === 'market' && !isUnsure(row)).sort((a, b) => b.chosen - a.chosen || a.score - b.score || (a.id < b.id ? -1 : 1)).slice(0, Math.max(0, IRON_AT_ONCE - ironListed));
+export function markQueue(rows, listed, ironListed = 0) {
+  const selling = rows.filter((row) => row.category === 'market' && !isUnsure(row)); const marks = queueArmors(selling.filter((row) => row.auto.armor && !isIron(row)).map(asArmor), table, listed); const iron = new Set(ironTurn(rows, ironListed));
+  for (const row of rows) row.queue = '';
+  for (const row of selling) row.queue = isIron(row) ? (iron.has(row) ? 'now' : 'wait') : marks.get(row.id) || 'now';
+}
+export { IRON_AT_ONCE, queueGroup } from './armor-rules.mjs';

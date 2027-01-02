@@ -1,10 +1,11 @@
 import { buildItems, iconFor, loadIcons, onlineSnapshots, statLabel } from './inventory-view.js';
 import {
   ALL_SLOTS, ARMOR_SLOTS, MAIN_STATS, SET_BONUS, WEAPON_OPTIONS,
-  attackKeyOf, balancedOptions, buildSet, candidatesFor, freeItems, needsHit, setIdOf, summarize, targetPieces,
+  attackKeyOf, balancedOptions, buildSet, candidatesFor, freeItems, needsHit, setIdOf, targetPieces,
 } from './set-builder-core.mjs';
 
-const STORE_KEY = 'lumivara-set-builder';
+const STORE_KEY = 'lumivara-set-builder'; // choices per class under `job:<class id>`; plain names are from when they were kept per character
+const JOB_KEY = 'lumivara-set-builder-job';
 const PRESET_KEY = 'lumivara-set-builder-use-presets';
 const TIER_KEY = 'lumivara-set-builder-tiers';
 // Lower tiers are never offered. The number is the level a piece can be worn from.
@@ -36,26 +37,28 @@ function loadTiers() {
 }
 
 export function createSetBuilderView({ api, root, getProfiles, setStatus }) {
-  const characterEl = root.querySelector('#set-builder-character');
+  const jobEl = root.querySelector('#set-builder-job');
   const configEl = root.querySelector('#set-builder-config');
   const resultEl = root.querySelector('#set-builder-result');
   const store = loadStore();
   let tiers = loadTiers(); let usePresets = localStorage.getItem(PRESET_KEY) === '1'; let items = []; let wornItems = [];
-  let snapshots = []; let free = []; let wornOf = new Map(); let character = ''; let pins = {}; let picking = ''; let pickSet = '';
+  let snapshots = []; let free = []; let job = JOB[localStorage.getItem(JOB_KEY)] ? localStorage.getItem(JOB_KEY) : ''; let pins = {}; let picking = ''; let pickSet = '';
 
-  const snapshot = () => snapshots.find((item) => item.characterName === character);
+  const blank = () => ({ main: MAGIC.includes(job) ? 'int' : 'str', subs: {}, targets: {}, auto: true, options: [], perPoint: { ...PER_POINT } });
   function config() {
-    if (!store[character]) {
-      const main = MAGIC.includes(snapshot()?.classId) ? 'int' : 'str';
-      store[character] = { main, subs: {}, targets: {}, auto: true, options: [], perPoint: { ...PER_POINT } };
+    const key = `job:${job}`;
+    if (!store[key]) {
+      // A class that was never set up starts from what was once chosen for a character of it.
+      const earlier = snapshots.filter((item) => item.classId === job).map((item) => store[item.characterName]).find((choice) => choice && sum({ ...choice.subs, ...choice.targets }));
+      store[key] = earlier ? structuredClone(earlier) : blank();
     }
-    return store[character];
+    return store[key];
   }
   const save = () => { try { localStorage.setItem(STORE_KEY, JSON.stringify(store)); } catch (error) { console.warn('set builder: choices could not be saved', error); } };
   const optionsOf = (choice) => (choice.auto ? balancedOptions(choice.main, choice.targets) : choice.options);
   function solverConfig() {
-    const choice = config(); const found = snapshot();
-    return { main: choice.main, subs: choice.subs, targets: choice.targets, options: optionsOf(choice), perPoint: Number(choice.perPoint[choice.main]) || 0, job: JOB[found?.classId] || '', level: found?.level || 0 };
+    const choice = config();
+    return { main: choice.main, subs: choice.subs, targets: choice.targets, options: optionsOf(choice), perPoint: Number(choice.perPoint[choice.main]) || 0, job: JOB[job], level: 0 }; // no level: the tiers chosen say what may be used
   }
   const change = () => { save(); render(); };
 
@@ -128,17 +131,17 @@ export function createSetBuilderView({ api, root, getProfiles, setStatus }) {
     }
 
     const tierChips = el('div', 'inv-chips');
-    for (const [tier, name] of TIERS) {
+    for (const [tier, name, level] of TIERS) {
       const on = tiers.includes(tier);
       const chip = button('inv-chip', `Tier ${name}`, () => {
         tiers = on ? tiers.filter((value) => value !== tier) : [...tiers, tier];
         try { localStorage.setItem(TIER_KEY, JSON.stringify(tiers)); } catch (error) { console.warn('set builder: tier choice could not be saved', error); }
         sourceChanged();
       });
-      chip.setAttribute('aria-pressed', String(on)); chip.disabled = on && tiers.length === 1; tierChips.append(chip);
+      chip.setAttribute('aria-pressed', String(on)); chip.disabled = on && tiers.length === 1; chip.title = `ใส่ได้ตั้งแต่ Lv.${level}`; tierChips.append(chip);
     }
 
-    const reset = button('icon-action text-action', 'ล้างค่าที่เลือก', () => { delete store[character]; pins = {}; picking = ''; change(); });
+    const reset = button('icon-action text-action', 'ล้างค่าที่เลือก', () => { store[`job:${job}`] = blank(); pins = {}; picking = ''; change(); });
     configEl.replaceChildren(
       section('ของที่ใช้จัด', 'ไม่ใช้ของที่สวมอยู่', presets, tierChips),
       section('เซต', `${used}/${PIECES} ชิ้น`, sets),
@@ -182,27 +185,21 @@ export function createSetBuilderView({ api, root, getProfiles, setStatus }) {
   }
 
   function renderSummary(plan, choice) {
-    const worn = wornOf.get(character); const now = worn ? summarize(worn, choice) : null;
     const box = el('section', 'sb-summary');
     const line = el('p', 'sb-score', `คะแนนชุด ${plan.score}`); line.title = 'stat หลัก + stat รอง ของชุด 6 ชิ้น ไม่รวมตีบวก';
-    if (now) line.append(el('small', '', `ที่ใส่อยู่ ${now.score}`));
     box.append(line);
     const bonuses = plan.bonuses.map(({ id, times }) => `${SET_BONUS[id].name}${times > 1 ? ` ×${times}` : ''}: ${Object.entries(SET_BONUS[id].gives).map(([key, value]) => statText(key, value * times)).join(' · ') || SET_BONUS[id].text}`);
     box.append(el('p', '', bonuses.length ? bonuses.join(' | ') : 'ยังไม่ครบโบนัสเซตไหน'));
     if (plan.missing.length) box.append(el('p', 'sb-missing', `ของไม่พอ: ${plan.missing.map(({ kind, id, have, need }) => `${kind === 'set' ? SET_BONUS[id].name : id.toUpperCase()} ${have}/${need} ชิ้น`).join(' · ')}`));
     const keys = [...new Set([choice.main, ...Object.keys(choice.subs), ...choice.options, attackKeyOf(choice.main), 'flee', needsHit(choice.main) ? 'hit' : '', 'hp'].filter(Boolean))];
     const table = el('div', 'sb-totals');
-    for (const key of keys) {
-      const value = plan.totals[key] || 0; const cell = el('span', '', statText(key, value));
-      if (now) { const diff = Math.round((value - (now.totals[key] || 0)) * 10) / 10; if (diff) cell.append(el('b', diff > 0 ? 'up' : 'down', `${diff > 0 ? '+' : ''}${diff}`)); }
-      table.append(cell);
-    }
-    box.append(table, el('small', '', now ? 'ตัวเลขสีเทียบกับชุดที่ใส่อยู่ · รวมตีบวกและโบนัสเซต ไม่รวมการ์ด' : 'ยังไม่เคยอ่านของสวมใส่ของตัวนี้ จึงยังเทียบไม่ได้ · รวมตีบวกและโบนัสเซต ไม่รวมการ์ด'));
+    for (const key of keys) table.append(el('span', '', statText(key, plan.totals[key] || 0)));
+    box.append(table, el('small', '', 'รวมตีบวกและโบนัสเซต ไม่รวมการ์ด'));
     return box;
   }
 
   function render() {
-    if (!snapshot()) { configEl.replaceChildren(); resultEl.replaceChildren(el('p', 'inv-hint', 'ยังไม่มีข้อมูลของ กด "ซิงก์ข้อมูล" ในหน้าคลังก่อน')); return; }
+    if (!snapshots.length) { configEl.replaceChildren(); resultEl.replaceChildren(el('p', 'inv-hint', 'ยังไม่มีข้อมูลของ กด "ซิงก์ข้อมูล" ในหน้าคลังก่อน')); return; }
     renderConfig();
     const choice = solverConfig(); const plan = buildSet(free, choice, pins);
     const visible = Object.values(plan.picks).map((pick) => pick.item);
@@ -218,14 +215,12 @@ export function createSetBuilderView({ api, root, getProfiles, setStatus }) {
       rows.append(row);
       if (picking === slot) { opened = renderPicker(slot, choice, item); rows.append(opened.box); }
     }
-    const needed = Math.min(...TIERS.filter(([tier]) => tiers.includes(tier)).map(([, , level]) => level));
-    if (choice.level && choice.level < needed) rows.prepend(el('p', 'inv-hint', `${character} Lv.${choice.level} ยังใส่ Tier ที่เลือกไม่ได้ ต้อง Lv.${needed} ขึ้นไป`));
     const scroll = resultEl.scrollTop;
     resultEl.replaceChildren(renderSummary(plan, choice), rows); resultEl.scrollTop = scroll;
     const waiting = [...visible, ...(opened?.items || [])].filter((item) => !iconFor(item) && !item.iconAsked);
     if (waiting.length) {
       for (const item of waiting) item.iconAsked = true;
-      loadIcons(api, waiting).then(() => { if (root.open) render(); }).catch((error) => console.warn('set builder: item pictures could not be loaded', error));
+      loadIcons(api, waiting).then(render).catch((error) => console.warn('set builder: item pictures could not be loaded', error));
     }
   }
 
@@ -240,21 +235,30 @@ export function createSetBuilderView({ api, root, getProfiles, setStatus }) {
     setStatus(`เลือกจาก ${free.length.toLocaleString('th-TH')} ชิ้นของทุกตัวละคร · ไม่รวมของที่สวมอยู่ · ${usePresets ? 'รวม' : 'ไม่รวม'}ของใน Preset ${presets} ชิ้น${unread.length ? ` · ยังไม่ได้อ่านในเกม อาจมีของที่สวมหรือ Preset ปนมา: ${unread.join(', ')}` : ''}`);
   }
 
-  async function refresh() {
+  // stay = the page is being used: pieces picked by hand stay as long as they are still there.
+  async function refresh({ stay = false } = {}) {
     setStatus('กำลังโหลดของ…');
     try {
       snapshots = onlineSnapshots(await api.listInventory(), getProfiles());
       const worn = snapshots.filter((item) => item.equipment?.items?.length)
-        .map((item) => [item.characterName, buildItems([{ characterName: item.characterName, gear: [], worn: item.equipment.items }])]);
-      wornOf = new Map(worn.map(([name, list]) => [name, Object.fromEntries(list.filter((item) => item.at).map((item) => [item.at, item]))]));
-      items = buildItems(snapshots); wornItems = worn.flatMap(([, list]) => list);
-      if (!snapshots.some((item) => item.characterName === character)) character = snapshots.find((item) => item.gear?.length)?.characterName || snapshots[0]?.characterName || '';
-      characterEl.replaceChildren(...snapshots.map((item) => new Option(`${item.characterName} · ${JOB[item.classId] || item.classId} Lv.${item.level || '?'}`, item.characterName))); characterEl.value = character;
-      pins = {}; picking = '';
-      applySource(); render();
-    } catch (error) { console.error('set builder: load failed', error); setStatus(`โหลดของไม่สำเร็จ: ${error.message || error}`); }
+        .map((item) => ({ characterName: item.characterName, gear: [], worn: item.equipment.items }));
+      items = buildItems(snapshots); wornItems = buildItems(worn);
+      // Every class that can wear these tiers, the ones the user plays first.
+      const played = (id) => snapshots.filter((item) => item.classId === id).length;
+      const jobs = Object.keys(JOB).filter((id) => id !== 'novice').sort((a, b) => played(b) - played(a) || JOB[a].localeCompare(JOB[b]));
+      const kept = stay && jobs.includes(job); if (!jobs.includes(job)) [job] = jobs;
+      jobEl.replaceChildren(...jobs.map((id) => new Option(played(id) ? `${JOB[id]} (มี ${played(id)} ตัว)` : JOB[id], id))); jobEl.value = job;
+      applySource();
+      const same = (old) => free.find((item) => item.key === old.key && item.name === old.name && JSON.stringify(item.stats) === JSON.stringify(old.stats));
+      pins = kept ? Object.fromEntries(Object.entries(pins).map(([slot, item]) => [slot, same(item)]).filter(([, item]) => item)) : {}; if (!kept) picking = '';
+      render(); return true;
+    } catch (error) { console.error('set builder: load failed', error); setStatus(`โหลดของไม่สำเร็จ: ${error.message || error}`); return false; }
   }
 
-  characterEl.addEventListener('change', () => { character = characterEl.value; pins = {}; picking = ''; render(); });
-  return { refresh };
+  jobEl.addEventListener('change', () => {
+    job = jobEl.value; pins = {}; picking = '';
+    try { localStorage.setItem(JOB_KEY, job); } catch (error) { console.warn('set builder: class could not be saved', error); }
+    render();
+  });
+  return { refresh, closeInner() { const open = Boolean(picking); if (open) { picking = ''; render(); } return open; } };
 }

@@ -1,6 +1,7 @@
 import './drawer.css';
 import { setIcon } from './icons.js';
 import { createPassiveView } from './passive-view.js';
+import { createLabLoopView } from './lab-loop-view.js';
 import { FARM_MAPS } from '../../src/domain/map-catalog.mjs';
 import { buffCountdownLabel } from '../../src/domain/buff-presentation.mjs';
 
@@ -60,6 +61,7 @@ const titles = {
   'world-boss': 'World Boss',
   market: 'ค้นหาตลาด',
   passive: 'Passive',
+  'lab-loop': 'Lab Loop',
 };
 
 let activeAccountId = null;
@@ -226,7 +228,7 @@ function renderAutoFarmStatus(autoFarm, effects, farmConfig) {
   const container = document.getElementById('auto-farm-state');
   const rows = [];
   const farmStatus = autoFarm.phase || autoFarm.status || 'OFF';
-  rows.push({ label: 'กลับจุดฟาร์ม', value: autoFarm.status === 'OFF' ? 'ปิด' : (featureLabels[farmStatus] || farmStatus), tone: autoFarm.status === 'OFF' ? 'off' : farmStatusTone(farmStatus, autoFarm.error),
+  rows.push({ label: autoFarm.oneShot ? 'เดินกลับจุดฟาร์ม (ครั้งเดียว)' : 'กลับจุดฟาร์ม', value: autoFarm.status === 'OFF' ? 'ปิด' : (featureLabels[farmStatus] || farmStatus), tone: autoFarm.status === 'OFF' ? 'off' : farmStatusTone(farmStatus, autoFarm.error),
     note: autoFarm.error ? automationFailureLabel(autoFarm.error) : '' });
   const rangeOn = effects.rangeEnabled === true || farmConfig.rangeEnabled === true;
   rows.push({ label: 'จำกัดพื้นที่', value: rangeOn ? `เปิด · รัศมี ${effects.rangeRadius || farmConfig.rangeRadius || 300} px${effects.rangeStatus && !['ACTIVE', 'OFF'].includes(effects.rangeStatus) ? ` · ${featureLabels[effects.rangeStatus] || effects.rangeStatus}` : ''}` : 'ปิด',
@@ -293,7 +295,8 @@ function renderAutomation() {
   const buffPhase = featureLabels[buff.phase] || buff.phase;
   document.getElementById('buff-state').textContent = `สถานะ: ${featureLabels[buff.status] || buff.status}${buff.status === 'ON' && buffPhase ? ` · ${buffPhase}` : ''}${buff.error ? ` · ${automationFailureLabel(buff.error)}` : ''}`;
   renderBuffCountdown();
-  document.getElementById('toggle-auto-farm').checked = autoFarm.status !== 'OFF';
+  // A one-time walk (action / Dashboard / open list) is not farm mode: the toggle stays off.
+  document.getElementById('toggle-auto-farm').checked = autoFarm.status !== 'OFF' && autoFarm.oneShot !== true;
   const worldBoss = snapshot.worldBoss || { enabled: false, phase: 'OFF' };
   const bossCountdown = worldBoss.qualifyingSince ? ` · ${Math.max(0, 10 - Math.floor((Date.now() - worldBoss.qualifyingSince) / 1000))} วินาที` : '';
   const bossQuota = worldBoss.quota ? ` · โควตา ${worldBoss.quota.count}/${worldBoss.quota.limit}` : '';
@@ -525,7 +528,7 @@ function setAccount(payload) {
   renderEvents();
   renderLowResourceStatus();
   renderAutomation();
-  if (previousAccountId !== activeAccountId) passiveView.setAccount(activeAccountId);
+  if (previousAccountId !== activeAccountId) { passiveView.setAccount(activeAccountId); labLoopView.setAccount(activeAccountId, activeFunction === 'lab-loop'); }
   if (previousAccountId !== activeAccountId) syncFarmMinimapPreview();
 }
 
@@ -716,6 +719,7 @@ document.getElementById('pk-add-form').addEventListener('submit', async (event) 
 });
 
 const passiveView = createPassiveView({ api, panel: content.querySelector('[data-function-panel="passive"]'), badge: document.getElementById('passive-set-badge') });
+const labLoopView = createLabLoopView({ api, panel: content.querySelector('[data-function-panel="lab-loop"]') });
 
 function showFunction(name) {
   if (name === 'buff') name = null;
@@ -735,6 +739,7 @@ function showFunction(name) {
   if (activeFunction === 'world-boss') { void refreshWorldBossJobs(true); void refreshWorldBossLog(); }
   if (activeFunction === 'market') void loadMarketPresets();
   if (activeFunction === 'passive') void passiveView.open();
+  if (activeFunction === 'lab-loop') void labLoopView.refresh();
 }
 
 // Steps of one World Boss round, in the order the app runs them. Each step is judged by the latest log
@@ -1363,6 +1368,7 @@ if (api) {
 }
 
 window.setInterval(renderBuffCountdown, 1000);
+window.setInterval(() => { if (activeFunction === 'lab-loop') void labLoopView.refresh(); }, 1000);
 window.setInterval(() => { if (activeFunction === 'pk' || activeFunction === 'pk-list') void refreshPkState(); }, 3000);
 window.setInterval(() => { if (activeFunction === 'world-boss') void refreshWorldBossLog(); }, 3000);
 

@@ -101,7 +101,7 @@ async function probeGamePage(profile, view) {
     if ((appState.pageGenerations.get(profile.id) || 0) !== generation) return null;
     const gameState = response.bridgeInstalled && response.socketOpen && response.characterAvailable
       ? 'ready' : response.bridgeInstalled ? 'probing' : 'unavailable';
-    core.ensureAutoControlController(profile).setReady(gameState === 'ready' && response.gameReady === true && response.selectorVisible !== true && !appState.worldBossTransactions.has(profile.id));
+    core.ensureAutoControlController(profile).setReady(gameState === 'ready' && response.gameReady === true && response.selectorVisible !== true && !appState.worldBossTransactions.has(profile.id) && !core.labLoopBusy(profile.id));
     const readiness = appState.accountReadiness.get(profile.id) || {
       accountId: profile.id, page: { state: 'loaded', at: new Date().toISOString() },
     };

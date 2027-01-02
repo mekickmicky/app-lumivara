@@ -30,20 +30,29 @@ export function matchStored(rows, pieces, buildItems) {
   return matched;
 }
 
-// Worst first for the shop and salvage, best first for the market.
-const ordered = (ready, action) => { const list = ready.filter((row) => row.category === action); return action === 'market' ? list : list.reverse(); };
+// Worst first for the shop and salvage. For the market best first, and what should wait (armor-rules.mjs) after what can be listed now.
+const waits = (row) => row.queue === 'wait';
+const ordered = (ready, action) => { const list = ready.filter((row) => row.category === action); return action === 'market' ? [...list.filter((row) => !waits(row)), ...list.filter(waits)] : list.reverse(); };
 
-// What is ticked at first: from storage one piece of one kind, from the bag everything for the shop and one of the others.
-export function firstPicks(ready, place) {
-  const picks = {}; let first = true;
+// The title of a confirm box with an × that stays in view.
+export function boxHead(text, closeLabel, close) {
+  const head = el('div', 'triage-run-head'); const cross = el('button', 'icon-action', '×'); cross.type = 'button'; cross.title = closeLabel; cross.setAttribute('aria-label', closeLabel); cross.addEventListener('click', close);
+  head.append(el('strong', '', text), cross); return head;
+}
+
+// Selling to the shop and salvage cannot be undone, so nothing is ticked at first; only the user ticks. The numbers are what a tick starts with:
+// one piece from storage, everything from the bag.
+// Pieces that should wait are never ticked by themselves.
+export function firstPicks(place) {
+  const picks = {};
   for (const [action] of ACTIONS) {
-    const count = ready.filter((row) => row.category === action).length;
-    picks[action] = { on: count > 0 && (place === 'bag' || first), count: place === 'bag' && action === 'shop' ? Infinity : 1 };
-    if (count) first = false;
+    picks[action] = { on: false, count: action === 'salvage' ? 0 : place === 'bag' ? Infinity : 1, nowOnly: true };
   }
   return picks;
 }
-export const picked = (ready, picks) => ACTIONS.flatMap(([action]) => (picks[action].on ? ordered(ready, action).slice(0, picks[action].count) : []));
+// How many of the list are taken. nowOnly holds until the user sets a number, so a changed filter never lets a waiting piece in.
+const taken = (list, pick) => Math.min(pick.count, pick.nowOnly ? list.filter((row) => !waits(row)).length : list.length);
+export const picked = (ready, picks) => ACTIONS.flatMap(([action]) => { const list = ordered(ready, action); return picks[action].on ? list.slice(0, taken(list, picks[action])) : []; });
 
 // One block per kind of work: a tick, how many, and exactly which pieces.
 export function planNodes(ready, picks, { statText, priceOf, changed }) {
@@ -51,19 +60,25 @@ export function planNodes(ready, picks, { statText, priceOf, changed }) {
   for (const [action, name] of ACTIONS) {
     const list = ordered(ready, action); const pick = picks[action];
     if (!list.length) continue;
-    const count = Math.min(pick.count, list.length);
+    const count = taken(list, pick); const set = (number) => { Object.assign(pick, { count: number, on: true, nowOnly: false }); changed(); };
     const line = el('div', 'triage-run-actions'); const label = el('label');
-    const box = el('input'); box.type = 'checkbox'; box.checked = pick.on; box.addEventListener('change', () => { pick.on = box.checked; changed(); });
+    const box = el('input'); box.type = 'checkbox'; box.checked = pick.on && count > 0; box.addEventListener('change', () => { if (box.checked && !count) { set(1); return; } pick.on = box.checked; changed(); });
     label.append(box, ` ${name}`);
-    const amount = el('input', 'triage-count'); amount.type = 'number'; amount.min = '1'; amount.max = String(list.length); amount.value = String(count); amount.setAttribute('aria-label', `จำนวนที่จะ${name}`);
-    amount.addEventListener('change', () => { pick.count = Math.min(list.length, Math.max(1, Math.round(Number(amount.value)) || 1)); pick.on = true; changed(); });
-    const all = el('button', 'icon-action text-action', 'ทั้งหมด'); all.type = 'button'; all.addEventListener('click', () => { pick.count = Infinity; pick.on = true; changed(); });
+    const amount = el('input', 'triage-count'); amount.type = 'number'; amount.min = '0'; amount.max = String(list.length); amount.value = String(count); amount.setAttribute('aria-label', `จำนวนที่จะ${name}`);
+    amount.addEventListener('change', () => set(Math.min(list.length, Math.max(1, Math.round(Number(amount.value)) || 1))));
+    const all = el('button', 'icon-action text-action', 'ทั้งหมด'); all.type = 'button'; all.addEventListener('click', () => set(Infinity));
     line.append(label, amount, el('span', '', `จาก ${fmt(list.length)} ชิ้น`), all);
+    const waiting = action === 'market' ? list.filter(waits).length : 0;
+    if (waiting) {
+      const now = el('button', 'icon-action text-action', `เฉพาะลงได้ตอนนี้ ${fmt(list.length - waiting)}`); now.type = 'button'; now.disabled = waiting === list.length;
+      now.addEventListener('click', () => { Object.assign(pick, { count: Infinity, on: true, nowOnly: true }); changed(); });
+      line.append(now, el('span', '', `รอคิว ${fmt(waiting)} ชิ้น อยู่ท้ายรายการ`));
+    }
     nodes.push(line);
     if (!pick.on) continue;
     const pieces = el('ul', 'triage-plan');
     for (const row of list.slice(0, Math.min(count, LISTED))) {
-      const price = action === 'market' ? ` · ตั้งขาย ${fmt(priceOf(row))}` : action === 'shop' ? ` · ${fmt(row.shopPrice)} Silver` : '';
+      const price = action === 'market' ? ` · ตั้งขาย ${fmt(priceOf(row))}${waits(row) ? ' · รอคิว' : ''}` : action === 'shop' ? ` · ${fmt(row.shopPrice)} Silver` : '';
       pieces.appendChild(el('li', '', `${row.item.name} · ${statText(row)}${price}`));
     }
     if (count > LISTED) pieces.appendChild(el('li', '', `และอีก ${fmt(count - LISTED)} ชิ้น`));

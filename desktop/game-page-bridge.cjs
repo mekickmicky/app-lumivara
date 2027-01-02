@@ -3,6 +3,8 @@
 // diagnostics, Farm Point reads, and the narrow actions used by the Buff
 // controller. Packet requests are an allowlist of source-verified mappings.
 
+const { labLoopPageSource } = require('./lab-loop-page.cjs');
+
 function pageBridgeSource() {
   return `(() => {
     const hostname = location.hostname;
@@ -727,12 +729,16 @@ function pageBridgeSource() {
         const here = { area: scene.area, x: scene.player.x, y: scene.player.y };
         if (!keeper.last || keeper.last.area !== here.area || Math.hypot(here.x - keeper.last.x, here.y - keeper.last.y) >= 4) { keeper.last = here; keeper.movedAt = now; }
         if (gameReturnFarm(scene)) {
-          if (scene.destination && now - keeper.movedAt >= 1500) { scene.networkCommand = ''; keeper.movedAt = now; }
+          if ((scene.destination || scene.portalPending) && now - keeper.movedAt >= 1500) { scene.networkCommand = ''; keeper.movedAt = now; }
           return true;
         }
         if (here.area === keeper.farm.area && Math.hypot(here.x - keeper.farm.x, here.y - keeper.farm.y) <= 48) return false; // arrived
         // Lost for another reason (long after the switch, Auto switched off by the player, farm mode walking): leave it alone.
-        if (!restart || now - keeper.startedAt > 15000 || keeper.restarts >= 3 || !autoPolicyEnabled) return false;
+        // Lost right after the switch, or the game gave up on time (60 s on the farm map, 6 min between maps).
+        const clock = scene.time?.now;
+        const limits = [scene.townTrip?.deadline, scene.townTrip?.walkUntil].filter((value) => Number.isFinite(value) && value > 0);
+        const gaveUp = Number.isFinite(clock) && limits.some((value) => clock >= value);
+        if (!restart || (now - keeper.startedAt > 15000 && !gaveUp) || keeper.restarts >= 3 || !autoPolicyEnabled) return false;
         if (scene.autoPlay !== true) return true; // Auto comes back first, as in the game's own order
         const trip = scene.townTrip;
         if (trip?.running === true) return false;
@@ -748,6 +754,88 @@ function pageBridgeSource() {
       };
       keeper.timer = setTimeout(loop, 500);
       return true;
+    };
+    // A walk the app started itself (world map or minimap click) stops the same way at a class switch, but it is not a
+    // game return: only send its move again while it stands still. Auto fighting is left alone.
+    let walkKeeper = null;
+    const plainWalkActive = (scene) => Boolean(scene?.player && !scene.deadUntil && !gameReturnFarm(scene)
+      && (scene.portalPending || scene.worldTravel?.target || (scene.destination && scene.autoPlay !== true)));
+    const keepPlainWalk = (active) => {
+      if (walkKeeper) clearTimeout(walkKeeper.timer);
+      walkKeeper = null;
+      if (!active) return false;
+      const keeper = { startedAt: Date.now(), last: null, movedAt: Date.now(), activeAt: Date.now(), timer: null };
+      walkKeeper = keeper;
+      const loop = () => {
+        if (walkKeeper !== keeper) return;
+        const now = Date.now();
+        const scene = activeGameScene();
+        if (scene) {
+          const here = { area: scene.area, x: scene.player.x, y: scene.player.y };
+          if (!keeper.last || keeper.last.area !== here.area || Math.hypot(here.x - keeper.last.x, here.y - keeper.last.y) >= 4) { keeper.last = here; keeper.movedAt = now; }
+          if (plainWalkActive(scene)) {
+            keeper.activeAt = now;
+            if ((scene.destination || scene.portalPending) && !scene.target && now - keeper.movedAt >= 1500) { scene.networkCommand = ''; keeper.movedAt = now; }
+          }
+        }
+        if (now - keeper.startedAt > 10 * 60 * 1000 || (scene && now - keeper.activeAt > 3000)) { walkKeeper = null; return; }
+        keeper.timer = setTimeout(loop, 500);
+      };
+      keeper.timer = setTimeout(loop, 500);
+      return true;
+    };
+    // Is the character inside the farm area the app asks about (map + point + radius in cells)?
+    const readFarmArea = (area) => {
+      if (!area || !Number.isFinite(area.x) || !Number.isFinite(area.y) || !Number.isFinite(area.cells)) return null;
+      const scene = activeGameScene();
+      const location = readLocation();
+      // The scene knows the place in Save Mode too, when the minimap text can be old. One cell is 32 px.
+      const inScene = Boolean(scene?.area) && Number.isFinite(scene.player.x) && Number.isFinite(scene.player.y);
+      const x = inScene ? scene.player.x / 32 : Number(location.x ?? NaN); const y = inScene ? scene.player.y / 32 : Number(location.y ?? NaN);
+      if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+      const onMap = (inScene && sameFarmMap([scene.area], [area.mapKey, area.mapName])) || (!isScreenSaverActive() && farmLocationMatches(location, area.mapKey, area.mapName));
+      return { onMap, inside: onMap && Math.hypot(x - area.x, y - area.y) <= area.cells, map: String((inScene && scene.area) || location.mapKey || ''), x: Math.round(x * 10) / 10, y: Math.round(y * 10) / 10 };
+    };
+    // The last death and where the character farmed then, until it is back there. Watched here because the app only looks
+    // every few seconds and Auto can revive sooner. The game's own note (fellAt) wins: it keeps the farm spot through a
+    // second death on the way.
+    let lastDeath = null;
+    let deathSerial = 0;
+    let deathWatchDead = false;
+    let deathSpotSince = 0;
+    const DEATH_SPOT_CELLS = 10;
+    const watchDeath = () => {
+      const scene = activeGameScene();
+      if (!scene?.area || !Number.isFinite(scene.player.x) || !Number.isFinite(scene.player.y)) return;
+      const dead = Boolean(scene.deadUntil);
+      const now = Date.now();
+      if (lastDeath && !dead && now - lastDeath.at > 12 * 60 * 1000) lastDeath = null; // gone somewhere else on purpose
+      if (dead) {
+        if (!deathWatchDead) {
+          const farm = lastDeath?.farm || { area: scene.area, x: scene.player.x, y: scene.player.y };
+          lastDeath = { id: now + ':' + (deathSerial += 1), at: now, farm };
+        }
+        const noted = scene.autoReviveFellAt ? scene.fellAt : null;
+        if (noted?.area && Number.isFinite(noted.x) && Number.isFinite(noted.y)) lastDeath.farm = { area: noted.area, x: noted.x, y: noted.y };
+        deathSpotSince = 0;
+      } else if (lastDeath) {
+        const back = scene.area === lastDeath.farm.area && Math.hypot(scene.player.x - lastDeath.farm.x, scene.player.y - lastDeath.farm.y) <= DEATH_SPOT_CELLS * 32;
+        if (!back) deathSpotSince = 0;
+        else if (!deathSpotSince) deathSpotSince = now;
+        else if (now - deathSpotSince >= 3000) { lastDeath = null; deathSpotSince = 0; }
+      }
+      deathWatchDead = dead;
+    };
+    if (typeof setInterval === 'function') setInterval(() => { try { watchDeath(); } catch {} }, 500);
+    const readLastDeath = (area) => {
+      if (!lastDeath) return null;
+      const farm = lastDeath.farm;
+      const scene = activeGameScene();
+      const readable = Boolean(scene?.area) && Number.isFinite(scene.player.x) && Number.isFinite(scene.player.y);
+      const onMap = readable && scene.area === farm.area;
+      return { id: lastDeath.id, onFarmMap: Boolean(area) && sameFarmMap([farm.area], [area.mapKey, area.mapName]),
+        spot: readable ? { onMap, inside: onMap && Math.hypot(scene.player.x - farm.x, scene.player.y - farm.y) <= DEATH_SPOT_CELLS * 32,
+          map: String(scene.area), x: Math.round(scene.player.x / 3.2) / 10, y: Math.round(scene.player.y / 3.2) / 10 } : null };
     };
     const pkState = () => {
       const pkPacketClasses = new Set(['swordman', 'mage', 'archer', 'acolyte', 'merchant', 'thief', 'mamushi', 'nekobaku', 'kensei', 'ironfist', 'king', 'sinister', 'harvestknight']);
@@ -2063,17 +2151,19 @@ function pageBridgeSource() {
         if (request.action === 'passiveState') return { success: true, requestId: request.requestId, action: request.action, state: readPassives(), timestamp: new Date().toISOString() };
         if (request.action === 'passiveApply') return applyPassives(request.skills, request.classId).then((result) => ({ ...result, requestId: request.requestId, action: request.action, timestamp: new Date().toISOString() }));
         if (request.action === 'buffState') return { success: true, requestId: request.requestId, action: request.action, phase: 'read-state', state: buffState(), timestamp: new Date().toISOString() };
-        if (request.action === 'pkState') return { success: true, requestId: request.requestId, action: request.action, phase: 'pk-read-state', state: pkState(), timestamp: new Date().toISOString() };
+        if (request.action === 'pkState') return { success: true, requestId: request.requestId, action: request.action, phase: 'pk-read-state', state: { ...pkState(), farmArea: readFarmArea(request.farmArea), lastDeath: readLastDeath(request.farmArea) }, timestamp: new Date().toISOString() };
         if (request.action === 'pkSelectClass') {
           if (typeof request.classId !== 'string' || !/^[a-z0-9]+$/.test(request.classId)) return { success: false, requestId: request.requestId, action: request.action, phase: 'pk-class-select', reason: 'invalid-class-id', timestamp: new Date().toISOString() };
           const state = pkState();
           if (!state.ready) return { success: false, requestId: request.requestId, action: request.action, phase: 'pk-class-select', reason: state.readyReason || 'class-switch-not-ready', timestamp: new Date().toISOString() };
           if (!new Set(['swordman', 'mage', 'archer', 'acolyte', 'merchant', 'thief', 'mamushi', 'nekobaku', 'kensei', 'ironfist', 'king', 'sinister', 'harvestknight']).has(request.classId)) return { success: false, requestId: request.requestId, action: request.action, phase: 'pk-class-select', reason: 'class-id-unsupported', method: 'packet', classId: request.classId, timestamp: new Date().toISOString() };
           const returnFarm = request.keepReturn === true ? gameReturnFarm(activeGameScene()) : null; // read before the switch can end it
+          const plainWalk = request.keepReturn === true && plainWalkActive(activeGameScene());
           const sent = sendAllowedPacket({ type: 'changeClass', classId: request.classId });
           if (!sent) return { success: false, requestId: request.requestId, action: request.action, phase: 'pk-class-select', reason: 'class-packet-unavailable', method: 'packet', classId: request.classId, timestamp: new Date().toISOString() };
           const returnKept = keepGameReturn(returnFarm, request.restartReturn === true);
-          return { success: true, returnKept, requestId: request.requestId, action: request.action, phase: 'pk-class-select', reason: 'class-packet-sent', method: 'packet', classId: request.classId, timestamp: new Date().toISOString() };
+          const walkKept = keepPlainWalk(plainWalk);
+          return { success: true, returnKept, walkKept, requestId: request.requestId, action: request.action, phase: 'pk-class-select', reason: 'class-packet-sent', method: 'packet', classId: request.classId, timestamp: new Date().toISOString() };
         }
         if (request.action === 'farmState') return { success: true, requestId: request.requestId, action: request.action, phase: 'read-farm-state', state: farmState(), timestamp: new Date().toISOString() };
         if (request.action === 'worldBossState') return worldBossState().then((state) => ({ ...state, requestId: request.requestId, action: request.action, phase: 'world-boss-read-state', timestamp: new Date().toISOString() }));
@@ -2329,7 +2419,7 @@ function pageBridgeSource() {
           return { success: result.success, requestId: request.requestId, action: request.action, phase: 'farm-control', reason: result.reason, timestamp: new Date().toISOString() };
         }
         if (request.action === 'farmStop') return (async () => {
-          stopReturnKeeper();
+          stopReturnKeeper(); keepPlainWalk(false);
           buffActionEpoch += 1; releaseWalkKeys(); releaseFarmWalkKeys(); pendingMapKey = ''; walkProgressPosition = null; walkProgressCheckedAt = 0; farmDestinationKey = ''; farmDestinationSentAt = 0; farmCanvasDestinationKey = ''; farmCanvasProgressAt = 0; farmCanvasStartPosition = null;
           const game = window[Symbol.for('lumivara.controller.visualLabGame')]?.();
           const scene = game?.scene?.getScenes?.(true)?.find((row) => row.player) || null;
@@ -2410,7 +2500,8 @@ async function installEarlyPageBridge(webContents) {
     await sendCommandWithTimeout(debuggerApi, 'Page.enable');
     await sendCommandWithTimeout(debuggerApi, 'Runtime.enable');
     const { identifier } = await sendCommandWithTimeout(debuggerApi, 'Page.addScriptToEvaluateOnNewDocument', {
-      source: pageBridgeSource(),
+      // Lab Loop goes first: the bridge checks that its own WebSocket class is the outermost one.
+      source: labLoopPageSource() + pageBridgeSource(),
       // Omitting worldName executes in the page's main world.
     });
     return { identifier, dispose: async () => {

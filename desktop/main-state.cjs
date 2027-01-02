@@ -26,6 +26,8 @@ const createState = () => ({
   pkLedger: [],
   pkLatches: new Map(),
   pkRuntime: new Map(),
+  // Way back to the farm spot after a death, per account (main-pk.cjs pkHoldSafeSwitch).
+  pkReturnMemory: new Map(),
   pkJobsByAccount: new Map(),
   pkAccessReleases: new Map(),
   selectedUnlockInFlight: new Set(),
@@ -161,6 +163,8 @@ const createState = () => ({
   // several game screens at once left the tab unlock stuck). The ESC shortcut (fast) does not wait.
   saveModeSwipeChain: Promise.resolve(),
   dungeonPresence: new Map(),
+  labLoopBusy: new Set(), // accounts Lab Loop is playing now (main-lab-loop.cjs)
+  labLoopChecks: new Set(),
   dailyTasks: null,
   dailyTaskToken: 0,
   // First time an account is in game, apply the ⚙ low-resource game settings once by itself
@@ -189,7 +193,9 @@ const createState = () => ({
   equipmentReadChain: Promise.resolve(),
   // Worn gear (equipment window) and Preset marks (bag window) of one account, both in one Save Mode unlock.
   // A window that fails or comes back empty keeps what was saved before and is reported in `warnings`.
+  marketTrialStop: '', // account whose listing run stops before its next piece
   gearReads: new Set(), // account ids being read; holds back other in-game work like equipmentReads does
+  gameFilterRuns: new Set(), // account ids whose salvage filters are being set ("ตั้งค่ากรอง")
   // Mailbox: one click claims everything once (mail-claim.cjs). Shares the equipment queue, so only one of these
   // opens a game window at a time.
   mailClaims: new Map(), // accountId -> promise

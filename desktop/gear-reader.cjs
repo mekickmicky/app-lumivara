@@ -4,6 +4,7 @@ const { gameWindowFilters } = require('./game-window-filters.cjs');
 // Reads the gear in the game's own bag window: Preset pieces (data-kind="preset", "P" badge) and loose gear.
 // Worn gear is not in the bag; equipment-reader.cjs reads that. The caller unlocks Save Mode first.
 // The bag is only opened, scrolled, read and closed. No piece is ever clicked; the player's own filters are cleared for the read and put back.
+// So is his tab: on the one for potions or materials there is no gear to see, and the bag would read as empty (2027-01-02).
 
 function gearReadScript(token) {
   return `(${async function readGear(opToken, filters) {
@@ -37,9 +38,12 @@ function gearReadScript(token) {
       refine: text(slot.querySelector('.gear-refine')),
       grade: slot.querySelector('.gear-grade')?.dataset.grade || '', gradeName: text(slot.querySelector('.gear-grade-part')).replace(/\s*[A-Z]{3}$/, ''),
       setName: text(slot.querySelector('.gear-set-word')), setRarity: slot.querySelector('.gear-grade')?.dataset.setRarity || '',
-      icon: slot.querySelector('img')?.getAttribute('src') || '', label: slot.getAttribute('aria-label') || '', tip: slot.dataset.tip || '',
+      locked: slot.dataset.locked === 'true', icon: slot.querySelector('img')?.getAttribute('src') || '', label: slot.getAttribute('aria-label') || '', tip: slot.dataset.tip || '',
     });
-    let toggle = ''; let scroller = null; let scrollBack = 0; let savedFilters = null;
+    const root = () => grid()?.closest('[data-category][id$="-window"]');
+    const tabButton = (name) => root()?.querySelector(`button[data-category="${CSS.escape(name)}"]`);
+    const space = () => { const match = /(\d+)\s*\/\s*(\d+)\D+(\d+)\s*\/\s*(\d+)/.exec((document.getElementById('bag-weight')?.title || '').replace(/,/g, '')); return match ? { used: Number(match[3]), slots: Number(match[4]) } : null; };
+    let toggle = ''; let scroller = null; let scrollBack = 0; let savedFilters = null; let tabBefore = '';
     try {
       if (saverOn()) return { success: false, reason: 'save-mode-on' };
       if (!isOpen()) {
@@ -50,6 +54,14 @@ function gearReadScript(token) {
         toggle = button.dataset.toggle;
         button.click();
         if (!await waitFor(isOpen, 8000)) return { success: false, reason: canceled() ? 'cancelled' : 'bag-window-not-opened' };
+      }
+      const tab = root()?.dataset.category || ''; let tabNow = tab;
+      if (tab && !['all', 'equipment'].includes(tab)) {
+        tabNow = ['all', 'equipment'].find((name) => tabButton(name) && !tabButton(name).disabled) || '';
+        if (!tabNow) return { success: false, reason: 'bag-tab-not-switched' };
+        tabBefore = tab; tabButton(tabNow).click();
+        if (!await waitFor(() => root()?.dataset.category === tabNow, 2000)) return { success: false, reason: canceled() ? 'cancelled' : 'bag-tab-not-switched' };
+        await pause(200);
       }
       savedFilters = filters.bag.clear(); await pause(150);
       await waitFor(() => grid()?.querySelector('.bag-slot'), 5000);
@@ -67,7 +79,7 @@ function gearReadScript(token) {
         await waitFor(() => shown() !== before, 500);
         await pause(60);
       };
-      const found = new Map(); let complete = false;
+      const found = new Map(); let complete = false; let slotsSeen = 0;
       const deadline = Date.now() + 20000;
       do {
         if (scroller) await scrollTo(0);
@@ -75,6 +87,7 @@ function gearReadScript(token) {
         for (;;) {
           if (canceled()) return { success: false, reason: 'cancelled' };
           if (!isOpen()) return { success: false, reason: 'bag-window-closed' };
+          slotsSeen = Math.max(slotsSeen, grid().querySelectorAll('.bag-slot').length);
           for (const slot of grid().querySelectorAll('button.bag-slot.gear-slot')) if (slot.dataset.gearId) found.set(slot.dataset.gearId, readSlot(slot));
           const end = scroller ? scroller.scrollHeight - scroller.clientHeight : 0;
           if (!scroller || scroller.scrollTop >= end - 2 || Date.now() > deadline) break;
@@ -83,11 +96,14 @@ function gearReadScript(token) {
         complete = complete && Date.now() <= deadline && !grid()?.lastElementChild?.classList.contains('bag-pad');
         if (!found.size) await pause(500);
       } while (!found.size && Date.now() < deadline - 12000);
-      return { success: true, complete, characterName: text(document.getElementById('mm-player-name')), items: [...found.values()] };
+      // The tab must still be one that shows gear, or what was read is not the bag.
+      if (tabNow && root()?.dataset.category !== tabNow) return { success: false, reason: 'bag-tab-not-switched' };
+      return { success: true, complete, tab, tabNow, slotsSeen, space: space(), characterName: text(document.getElementById('mm-player-name')), items: [...found.values()] };
     } catch (cause) {
       return { success: false, reason: cause?.message || 'gear-read-failed' };
     } finally {
       if (savedFilters) filters.bag.restore(savedFilters);
+      if (tabBefore && root()?.dataset.category !== tabBefore) tabButton(tabBefore)?.click();
       if (scroller) scroller.scrollTop = scrollBack;
       if (toggle && isOpen()) document.querySelector(`[data-close="${toggle}"]`)?.click();
     }
@@ -141,8 +157,24 @@ function normalizeBagGear(raw) {
     main: Object.fromEntries(Object.entries(raw.main && typeof raw.main === 'object' ? raw.main : {}).filter(([, value]) => Number.isFinite(Number(value))).map(([key, value]) => [key.replace(/^stat/, ''), Number(value)])),
     rollStat: quality ? quality[1].toLowerCase() : '', rollValue: quality ? Number(quality[2]) : 0, rollMax: quality ? Number(quality[3]) : 0,
     refineGain: parseRefineGain(raw.label),
-    equipped: false, source: raw.kind === 'preset' ? 'preset' : 'bag', worn: false, preset: raw.kind === 'preset',
+    equipped: false, source: raw.kind === 'preset' ? 'preset' : 'bag', worn: false, preset: raw.kind === 'preset', locked: raw.locked === true, // the game's own mark on the slot
   };
 }
 
-module.exports = { gearReadScript, normalizeBagGear, parseStats, parseRefineGain };
+// Why a reading that calls itself complete is not believed, '' when nothing speaks against it. saved: the character's snapshot before this reading;
+// bagVerified there says that its bag was read after these checks existed. leaving: how many pieces the app itself has just sold or stored.
+const MANY = 5;
+function bagDoubt(bag, saved, leaving = 0) {
+  const items = Array.isArray(bag?.items) ? bag.items : []; const gear = items.filter((item) => ['preset', 'equipment'].includes(item?.kind)).length; const loose = items.filter((item) => item?.kind === 'equipment').length;
+  const used = bag?.space ? bag.space.used : null;
+  if (used !== null && loose > used) return `อ่านได้ ${loose} ชิ้น แต่เกมบอกว่าใช้ไป ${used} ช่อง`;
+  if (gear) return '';
+  // No gear at all. What was last known: an in-game reading newer than the sync, when it passed these checks itself, else whichever shows more.
+  const synced = (saved?.gear || []).filter((item) => item.source === 'bag').length; const newer = !(saved?.syncedAt > (saved?.bagReadAt || 0)); const read = newer ? (saved?.bagGear || []).length : 0;
+  const before = newer && saved?.bagVerified === true ? read : Math.max(synced, read);
+  if (before - leaving >= MANY) return `อ่านได้ 0 ชิ้น แต่ก่อนหน้านี้มี ${before} ชิ้น ถ้ากระเป๋าไม่มีอุปกรณ์แล้วจริง ให้กดซิงก์ของตัวนี้ก่อน`;
+  if (used > 0 && bag.slotsSeen === 0 && bag.tabNow !== 'equipment') return `กระเป๋ายังไม่แสดงของ เกมบอกว่าใช้ไป ${used} ช่อง`;
+  return '';
+}
+
+module.exports = { bagDoubt, gearReadScript, normalizeBagGear, parseStats, parseRefineGain };

@@ -132,15 +132,16 @@ function bagActionScript(token, jobs) {
       await pause(200);
       const inBasket = () => [...document.querySelectorAll('#merchant-basket-items .sale-row')].map((row) => row.dataset.basketId);
       if (inBasket().length) stop('shop-basket-not-empty');
-      const picked = [];
+      const picked = []; let bad = 0;
       for (const entry of entries) {
-        check();
+        check(); if (entry.strict && bad >= 2) { if (!byId('merchant-clear').disabled) byId('merchant-clear').click(); stop('two-problems'); }
         const key = `gear:${entry.id}`;
         const row = document.querySelector(`#merchant-items [data-sale-id="${CSS.escape(key)}"]`);
-        if (!row) { skip('shop', entry, 'ร้านไม่รับ (ล็อก อยู่ใน Preset หรือไม่อยู่ในกระเป๋าแล้ว)'); continue; }
+        if (!row) { skip('shop', entry, 'ร้านไม่รับ (ล็อก อยู่ใน Preset หรือไม่อยู่ในกระเป๋าแล้ว)'); bad += 1; continue; }
         row.click();
-        if (await waitFor(() => inBasket().includes(key), 1000)) picked.push(entry); else skip('shop', entry, 'เลือกในเกมไม่ได้');
+        if (await waitFor(() => inBasket().includes(key), 1000)) { picked.push(entry); bad = 0; } else { skip('shop', entry, 'เลือกในเกมไม่ได้'); bad += 1; }
       }
+      if (entries[0]?.strict && bad >= 2) { if (!byId('merchant-clear').disabled) byId('merchant-clear').click(); stop('two-problems'); }
       if (!picked.length) return;
       const basket = inBasket();
       if (basket.length !== picked.length || picked.some((entry) => !basket.includes(`gear:${entry.id}`))) { byId('merchant-clear').click(); stop('shop-basket-mismatch'); }

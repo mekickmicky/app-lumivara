@@ -6,7 +6,7 @@ const fs = require('node:fs/promises');
 const { randomUUID } = require('node:crypto');
 const { fetchCharacter, buildSnapshot, downloadItemIcon, ICON_ID, EQUIPMENT_ASSETS, downloadEquipmentAsset } = require('./inventory-sync.cjs');
 const { writeSnapshot, readAllSnapshots, deleteSnapshot } = require('./inventory-store.cjs');
-const { gearReadScript, normalizeBagGear } = require('./gear-reader.cjs');
+const { bagDoubt, gearReadScript, normalizeBagGear } = require('./gear-reader.cjs');
 const { equipmentReadScript, normalizeEquipment } = require('./equipment-reader.cjs');
 const { mailClaimScript } = require('./mail-claim.cjs');
 const { core, appState, handle, define } = require('./main-core.cjs');
@@ -143,7 +143,7 @@ async function saveGameGear(characterName, patch) {
   await writeSnapshot(core.inventoryDir(), { ...(await core.savedSnapshot(characterName) || blank), ...patch });
 }
 const BAG_READ_TIMEOUT_MS = 45_000;
-const BAG_READ_REASONS = { 'bag-open-control-unavailable': 'ไม่พบปุ่มเปิดกระเป๋าในเกม', 'bag-window-not-opened': 'เปิดกระเป๋าในเกมไม่ได้', 'bag-window-closed': 'กระเป๋าถูกปิดก่อนอ่านเสร็จ' };
+const BAG_READ_REASONS = { 'bag-open-control-unavailable': 'ไม่พบปุ่มเปิดกระเป๋าในเกม', 'bag-window-not-opened': 'เปิดกระเป๋าในเกมไม่ได้', 'bag-window-closed': 'กระเป๋าถูกปิดก่อนอ่านเสร็จ', 'bag-tab-not-switched': 'เปลี่ยนกระเป๋าไปแท็บอุปกรณ์ไม่ได้' };
 // Runs a page script that watches window[tokenName]; after the time limit the token is cleared, which makes the script stop.
 async function runGameScript(profile, epoch, script, tokenName, timeoutMs) {
   const view = core.partySyncView(profile.id);
@@ -190,8 +190,9 @@ async function readGearFromGame(profile, onStep = () => {}) {
       const bagGear = (Array.isArray(bag.items) ? bag.items : []).map(normalizeBagGear).filter(Boolean);
       if (!bagGear.length) warn('อ่านกระเป๋าในเกมได้ 0 ชิ้น ใช้ข้อมูลเดิม');
       else {
-        if (!bag.complete) warn('อาจอ่านกระเป๋าไม่ครบทุกแถว');
-        result.characterName = nameOf(bag); await core.saveGameGear(result.characterName, { bagGear, bagReadAt: Date.now(), bagComplete: bag.complete === true });
+        result.characterName = nameOf(bag); const doubt = bagDoubt(bag, await core.savedSnapshot(result.characterName)); if (doubt) bag.complete = false;
+        if (!bag.complete) warn(doubt ? `อ่านกระเป๋าไม่ครบ: ${doubt}` : 'อาจอ่านกระเป๋าไม่ครบทุกแถว');
+        await core.saveGameGear(result.characterName, { bagGear, bagReadAt: Date.now(), bagComplete: bag.complete === true, bagVerified: bag.complete === true });
         result.bagGear = bagGear.length; result.bagComplete = bag.complete === true; result.preset = bagGear.filter((item) => item.preset).length;
       }
     }
@@ -302,5 +303,5 @@ handle('equipment:assets', async (event, ids = []) => {
 
 define({
   inventoryDir, savedSnapshot, EQUIPMENT_READ_REASONS, equipmentReadBlock, readEquipmentFromGame, saveGameGear,
-  BAG_READ_TIMEOUT_MS, runGameScript, readGearFromGame, queueGearRead, claimMailInGame,
+  BAG_READ_TIMEOUT_MS, BAG_READ_REASONS, runGameScript, readGearFromGame, queueGearRead, claimMailInGame,
 });

@@ -2,6 +2,7 @@
 // Reloaded while the app runs (see main-core.cjs): keep state in appState, call other functions through core.
 const fs = require('node:fs/promises');
 const { randomUUID } = require('node:crypto');
+const { farmAreaOf, holdSafeSwitch } = require('./pk-return-hold.cjs');
 const { core, appState, handle, define } = require('./main-core.cjs');
 
 // After 3 unconfirmed class packets, wait this long and then try again while the
@@ -152,10 +153,28 @@ async function requestPkClassPacket(accountId, classId, options = {}) {
 }
 // Switching class in the middle of the game's own walk back to the farm spot: keep that walk going. With farm mode on
 // the app starts a lost walk again by itself, so the page only restarts it when farm mode is off.
+const pkStateRequest = (profile) => ({ requestId: randomUUID(), action: 'pkState', farmArea: farmAreaOf(profile, appState.sharedFarmPresets || []) });
+// true = still on the way back to where it farmed: keep the class for now. The memory outlives pkRuntime, which is
+// thrown away when the PK settings are saved or synced.
+function pkHoldSafeSwitch(profile, runtime, pkStateValue) {
+  const generation = appState.pageGenerations.get(profile.id) || 0;
+  let memory = appState.pkReturnMemory.get(profile.id);
+  if (!memory || memory.generation !== generation) { memory = { generation, trip: null, doneDeath: null, hold: false, reason: '' }; appState.pkReturnMemory.set(profile.id, memory); }
+  const result = holdSafeSwitch(memory, pkStateValue, Date.now());
+  runtime.returnHold = result.hold;
+  if (result.reason !== memory.reason) {
+    core.autoDebugLog(profile, 'pk-hold', `${new Date().toISOString()} hold=${result.hold} ${result.reason} @${result.place ? `${result.place.map} ${result.place.x},${result.place.y}` : '-'}`);
+    if (result.hold && !memory.hold) core.recordEvent(profile, 'info', 'PK: รอเดินกลับถึงจุดฟาร์มก่อน แล้วค่อยคืนอาชีพเดิม');
+    else if (result.reason === 'took-too-long' || result.reason === 'standing-still') core.recordEvent(profile, 'warning', `PK: เดินไม่ถึงจุดฟาร์ม (${result.reason === 'standing-still' ? 'ยืนนิ่งเกิน 90 วินาที' : 'เกิน 10 นาที'}) · คืนอาชีพเดิมตรงนี้`);
+  }
+  memory.hold = result.hold; memory.reason = result.reason;
+  return result.hold;
+}
 function pkReturnOptions(profile) {
   return { keepReturn: true, restartReturn: appState.autoFarmControllers.get(profile.id)?.snapshot()?.enabled !== true };
 }
 function logPkReturnKept(profile, sent) {
+  core.autoDebugLog(profile, 'pk-switch', `${new Date().toISOString()} class=${sent?.classId || '-'} sent=${sent?.success === true} gameReturn=${sent?.returnKept === true} appWalk=${sent?.walkKept === true}`);
   if (sent?.returnKept === true) core.recordEvent(profile, 'info', 'PK: สลับอาชีพระหว่างเดินกลับจุดฟาร์ม · พาเดินต่อจนถึงจุดฟาร์ม');
 }
 async function beginPkSafeReturn(profile, runtime, screenSaverBefore) {
@@ -199,7 +218,7 @@ async function runPkSafeReturnLoop(profile, runtime, txn, generation) {
   const readState = async () => {
     const view = appState.gameViews.get(accountId);
     if (!view || view.webContents.isDestroyed() || view.webContents.isLoadingMainFrame() || !view.webContents.debugger.isAttached()) return { success: false, reason: 'game-page-unavailable' };
-    return core.evaluateBridgeRequest(view.webContents.debugger, { requestId: randomUUID(), action: 'pkState' }, 5000);
+    return core.evaluateBridgeRequest(view.webContents.debugger, pkStateRequest(profile), 5000);
   };
   const cancelForThreat = async (state) => {
     if (!watchedPresent(state)) return false;
@@ -261,6 +280,10 @@ async function runPkSafeReturnLoop(profile, runtime, txn, generation) {
     }
     if (read.state.lifeState === 'dead') {
       runtime.safeReturnPhase = 'waiting-for-living-character'; runtime.blockedReason = 'character-dead'; runtime.error = runtime.blockedReason;
+      await delay(); continue;
+    }
+    if (pkHoldSafeSwitch(profile, runtime, read.state)) {
+      runtime.safeReturnPhase = 'waiting-for-farm-area'; runtime.blockedReason = 'pk-switch-deferred-until-farm-area'; runtime.error = '';
       await delay(); continue;
     }
     runtime.safeReturnPhase = 'switching-safe-class'; runtime.blockedReason = ''; runtime.error = '';
@@ -358,7 +381,7 @@ function pkFastScan() {
     const state = profile.automation?.pkWatch || {};
     const wantsItems = state.useDivineScroll === true || state.useBerserk === true;
     if ((!state.enabled && !wantsItems) || appState.pkFastScanInFlight.has(profile.id) || !appState.pkLedger.some((row) => row.watched)) continue;
-    if (appState.worldBossTransactions.has(profile.id) || appState.worldBossPreparations.has(profile.id) || appState.dashboardPolls.has(profile.id)) continue;
+    if (appState.worldBossTransactions.has(profile.id) || appState.worldBossPreparations.has(profile.id) || appState.dashboardPolls.has(profile.id) || core.labLoopBusy(profile.id)) continue;
     const last = appState.dashboardData.get(profile.id);
     if (!last || last.lifeState === 'dead') continue;
     const view = appState.gameViews.get(profile.id);
@@ -392,7 +415,8 @@ function pkLeaderTargeted(profile, pkStateValue) {
   return profile?.automation?.pkWatch?.watchLeader === true && target?.monster === true && /leader/i.test(String(target.name || ''));
 }
 async function processPkWatch(profile, data) {
-  if (appState.worldBossTransactions.has(profile.id) || appState.worldBossPreparations.has(profile.id)) return;
+  // Lab Loop changes classes itself, and the lab's Leader clones must not count as a watched leader.
+  if (appState.worldBossTransactions.has(profile.id) || appState.worldBossPreparations.has(profile.id) || core.labLoopBusy(profile.id)) return;
   const character = data.characterName || '';
   const latchKey = character ? `${profile.id}:${character}` : '';
   if (character && data.lifeState === 'alive' && appState.pkLatches.has(latchKey)) { appState.pkLatches.delete(latchKey); await core.savePkLedger(); }
@@ -535,7 +559,7 @@ async function processPkWatch(profile, data) {
   runtime.pending = true;
   try {
     const generation = appState.pageGenerations.get(profile.id) || 0;
-    let read = await core.evaluateBridgeRequest(view.webContents.debugger, { requestId: randomUUID(), action: 'pkState' }, 5000);
+    let read = await core.evaluateBridgeRequest(view.webContents.debugger, pkStateRequest(profile), 5000);
     if (!read.success) { runtime.blockedReason = read.reason || 'pk-state-read-failed'; runtime.error = runtime.blockedReason; return; }
     if (appState.pkRuntime.get(profile.id) !== runtime || generation !== (appState.pageGenerations.get(profile.id) || 0)) return;
     const getClassTarget = (state) => core.pkClassReadback(state, runtime.target);
@@ -600,6 +624,10 @@ async function processPkWatch(profile, data) {
       runtime.safeReturnPhase = 'cancelled-threat-return';
       await core.releasePkAccess(profile.id);
       runtime.blockedReason = 'safe-return-cancelled-threat-present'; runtime.error = runtime.blockedReason;
+      return;
+    }
+    if (isSafeTarget && !classTarget.confirmed && pkHoldSafeSwitch(profile, runtime, read.state)) {
+      runtime.blockedReason = 'pk-switch-deferred-until-farm-area'; runtime.error = '';
       return;
     }
     if (isSafeTarget && runtime.safeReturnCompletedEpoch !== runtime.safeEpoch

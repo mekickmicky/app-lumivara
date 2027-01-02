@@ -144,7 +144,7 @@ function saveModeOnTabSwitch(accountId) {
 // Dungeon maps: no account ever goes into Save Mode there (background tabs hide their canvas instead).
 const DUNGEON_MAP_PATTERN = /forgotten\s*depths|the\s*last\s*lantern/i;
 function accountInDungeon(accountId) {
-  return DUNGEON_MAP_PATTERN.test(String(appState.dashboardData.get(accountId)?.location?.mapName || ''));
+  return core.labLoopBusy(accountId) || DUNGEON_MAP_PATTERN.test(String(appState.dashboardData.get(accountId)?.location?.mapName || ''));
 }
 function watchDungeonPresence(profile) {
   const inside = core.accountInDungeon(profile.id);
@@ -262,6 +262,8 @@ function createDashboardMaintenance() {
         if (visible && (appState.selectedUnlockInFlight.has(profile.id) || appState.dashboardData.get(profile.id)?.screenSaver === true)) return { eligible: false, reason: 'account-in-use' };
         return { eligible: true };
       }
+      // Opening storage would stop the fight; it is read after the round.
+      if (reason === 'storage-refresh' && core.labLoopBusy(profile.id)) return { eligible: false, reason: 'automation-active' };
       if (visible && !selectedUnlock) return { eligible: false, reason: 'account-in-use' };
       return { eligible: true };
     },

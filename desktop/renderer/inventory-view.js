@@ -136,7 +136,7 @@ function fromWorn(gear, character) {
   return {
     key: `${character}:dom:${gear.serial || gear.name}`, character, name: gear.name, base: gear.name.replace(/^\+\d+ /, '').replace(/^(?:I|II|III|IV|V|VI) /, '').replace(/\s*\[.*\]$/, ''),
     refine: gear.refine, tier: gear.tier, grade: gear.grade, gradeName: gear.gradeName, set: setId, setName: gear.setName, setRarity: gear.setRarity || SET_INFO[setId]?.rarity || '',
-    jobs: gear.jobs, slot: gear.slot, cards: gear.cards, stats: canonStats(gear.stats), source: gear.source, icons: [gear.icon, gear.slot].filter(Boolean), level: gear.level, gain: canonStats(gear.refineGain), topKeys: new Set(), hasTop: false, twoHand: gear.part === 'twohand', at: gear.at || '', notes: gear.notes || [], gameId: String(gear.serial || ''), gameName: gear.name,
+    jobs: gear.jobs, slot: gear.slot, cards: gear.cards, stats: canonStats(gear.stats), source: gear.source, icons: [gear.icon, gear.slot].filter(Boolean), level: gear.level, gain: canonStats(gear.refineGain), topKeys: new Set(), hasTop: false, twoHand: gear.part === 'twohand', at: gear.at || '', notes: gear.notes || [], gameId: String(gear.serial || ''), gameName: gear.name, locked: gear.locked === true,
     style: gear.rollStat ? gear.rollStat.toUpperCase() : '', roll: gear.rollMax ? `${gear.rollStat.toUpperCase()} ${gear.rollValue}/${gear.rollMax}` : '',
   };
 }
@@ -191,7 +191,7 @@ export function buildItems(snapshots) {
       if (match) {
         used.add(match); match.source = dom.source;
         // The id is only trusted when every single stat agrees, because acting on a piece goes by it.
-        match.gameId = sameStats(match, dom) ? dom.gameId : ''; match.gameName = dom.name;
+        match.gameId = sameStats(match, dom) ? dom.gameId : ''; match.gameName = dom.name; match.locked = dom.locked;
         match.level ||= dom.level; match.at = dom.at; match.notes = dom.notes;
       } else if (isNew || !bagListed) items.push(dom); // an old read of a piece Explorer no longer lists is left out
     }
@@ -418,7 +418,8 @@ export function createInventoryView({ api, root, getProfiles, setStatus }) {
 
   const TILE_STEP = 300;
   let tileObserver = null;
-  function renderGrid() {
+  // stay = same place in the list as before, for when only the data is new.
+  function renderGrid(stay = false) {
     const visible = items.filter((item) => (activeTab === 'all' || item.character === activeTab) && matchesFilter(item, filter));
     const picked = Object.entries(filter.stats).filter(([, rule]) => rule.on).map(([key]) => key);
     const score = (item) => picked.reduce((sum, key) => sum + (item.stats[key] || 0), 0);
@@ -439,8 +440,10 @@ export function createInventoryView({ api, root, getProfiles, setStatus }) {
     tileObserver?.disconnect();
     const end = el('i', 'inv-grid-end'); let shown = 0;
     const addTiles = () => { end.before(...visible.slice(shown, shown + TILE_STEP).map(makeTile)); shown += TILE_STEP; };
-    gridEl.replaceChildren(end); gridEl.scrollTop = 0;
-    addTiles();
+    const top = stay ? gridEl.scrollTop : 0; const before = stay ? gridEl.querySelectorAll('.inv-tile').length : 0;
+    gridEl.replaceChildren(end);
+    do addTiles(); while (shown < before && shown < visible.length);
+    gridEl.scrollTop = top;
     tileObserver = new IntersectionObserver((entries) => {
       if (!entries.some((entry) => entry.isIntersecting)) return;
       addTiles();
@@ -457,18 +460,18 @@ export function createInventoryView({ api, root, getProfiles, setStatus }) {
     detailEl.replaceChildren(...buildDetailNodes(item, closeDetail));
   }
 
-  async function renderAll() {
-    renderTabs(); renderFilters(); renderGrid();
+  async function renderAll(stay = false) {
+    renderTabs(); renderFilters(); renderGrid(stay);
   }
 
-  async function refresh() {
+  async function refresh({ stay = false } = {}) {
     const chosen = presetSelect.value; refreshPresetSelect(); presetSelect.value = chosen; if (presetSelect.selectedIndex < 0) presetSelect.value = ''; // saved ones may have come from another computer
     snapshots = onlineSnapshots(await api.listInventory(), getProfiles());
     items = buildItems(snapshots);
     if (activeTab !== 'all' && !snapshots.some((snapshot) => snapshot.characterName === activeTab)) activeTab = 'all';
-    renderAll();
+    renderAll(stay);
     await loadIcons(api, items);
-    renderGrid();
+    renderGrid(stay);
     setStatus(snapshots.length ? '' : 'ยังไม่มีข้อมูลของตัวละครที่ออนไลน์ กด "ซิงก์ข้อมูล"');
   }
 
@@ -494,10 +497,10 @@ export function createInventoryView({ api, root, getProfiles, setStatus }) {
 
   // One account at a time, online accounts only.
   let syncing = false;
-  async function sync() {
-    if (syncing) return;
+  async function sync() { // true when something was read
+    if (syncing) return false;
     const profiles = getProfiles().filter((profile) => profile.characterName && !profile.gameOff);
-    if (!profiles.length) { showBar(false); setStatus('ไม่มีตัวละครที่ออนไลน์ให้ซิงก์'); return; }
+    if (!profiles.length) { showBar(false); setStatus('ไม่มีตัวละครที่ออนไลน์ให้ซิงก์'); return false; }
     const warnings = [];
     let current = null; // the account being read
     const stopListening = api.onInventorySyncProgress(({ accountId, step }) => {
@@ -521,7 +524,7 @@ export function createInventoryView({ api, root, getProfiles, setStatus }) {
         finally { current = null; showProgress(index + 1, profiles.length, profiles[index + 1]?.characterName, 0); }
         if (index < profiles.length - 1) await new Promise((resolve) => setTimeout(resolve, 1500));
       }
-      try { await refresh(); }
+      try { await refresh({ stay: true }); }
       catch (error) { console.warn('inventory: showing the synced items failed', error); warnings.push({ name: 'หน้าคลัง', text: `แสดงผลไม่สำเร็จ: ${error.message || error}` }); }
     } finally { stopListening(); setSyncing(false); }
     const newestSync = Math.max(0, ...snapshots.map((snapshot) => snapshot.syncedAt || 0));
@@ -530,6 +533,7 @@ export function createInventoryView({ api, root, getProfiles, setStatus }) {
       const old = snapshot ? oldSince(snapshot, newestSync) : 0;
       return `⚠ ${name}: ${text}${old ? ` · ${oldText(old)}` : ''}`;
     }));
+    return true;
   }
 
   // Any click on the inventory screen outside the detail panel closes it; tiles handle their own open/switch/close.
@@ -557,5 +561,5 @@ export function createInventoryView({ api, root, getProfiles, setStatus }) {
   });
   resizer.addEventListener('keydown', (event) => { if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') setWidth(layout.firstElementChild.getBoundingClientRect().width + (event.key === 'ArrowRight' ? 20 : -20)); });
   refreshPresetSelect();
-  return { refresh, sync };
+  return { refresh, sync, closeInner() { const open = detailEl.classList.contains('open'); closeDetail(); return open; } };
 }
