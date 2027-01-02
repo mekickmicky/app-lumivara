@@ -1,5 +1,6 @@
 import cardBonuses from './card-bonuses.json';
 import { setIcon } from './icons.js';
+import { createInventorySend } from './inventory-send.mjs';
 import cardIds from './card-ids.json';
 import weaponJobs from './weapon-jobs.json';
 const ROMAN = { I: 1, II: 2, III: 3, IV: 4, V: 5, VI: 6 };
@@ -288,7 +289,7 @@ export function buildDetailNodes(item, onClose) {
   return [head, owner, box, meta];
 }
 
-export function createInventoryView({ api, root, getProfiles, setStatus }) {
+export function createInventoryView({ api, root, getProfiles, getAllProfiles, setStatus }) {
   const tabsEl = root.querySelector('#inventory-tabs');
   const filtersEl = root.querySelector('#inventory-filters');
   const gridEl = root.querySelector('#inventory-grid');
@@ -298,6 +299,8 @@ export function createInventoryView({ api, root, getProfiles, setStatus }) {
   const saveOpen = () => { try { localStorage.setItem(OPEN_KEY, JSON.stringify(Object.fromEntries(openState))); } catch { /* ignore */ } };
   const summary = (title, chosen) => { const node = el('summary'); node.appendChild(el('span', 'inv-sum-title', title)); if (chosen.length) node.appendChild(el('span', 'inv-sum-sel', chosen.join(', '))); return node; };
   let snapshots = []; let items = []; let activeTab = 'all'; let filter = blankFilter(); let selectedKey = '';
+  // Not on the web page, which has no game.
+  const mail = getAllProfiles ? createInventorySend({ api, root, buildItems, getProfiles, getAllProfiles, view: { details: buildDetailNodes, statText: (key, value) => `${statLabel(key, false)} ${value}${key.endsWith('%') ? '%' : ''}`, redraw: () => renderGrid(true), reload: () => refresh({ stay: true }) } }) : null;
 
   const loadPresets = () => { try { return JSON.parse(localStorage.getItem(PRESET_KEY) || '{}'); } catch { return {}; } };
   const savePresets = (value) => localStorage.setItem(PRESET_KEY, JSON.stringify(value));
@@ -420,7 +423,7 @@ export function createInventoryView({ api, root, getProfiles, setStatus }) {
   let tileObserver = null;
   // stay = same place in the list as before, for when only the data is new.
   function renderGrid(stay = false) {
-    const visible = items.filter((item) => (activeTab === 'all' || item.character === activeTab) && matchesFilter(item, filter));
+    const visible = items.filter((item) => mail?.only ? mail.has(item) : (activeTab === 'all' || item.character === activeTab) && matchesFilter(item, filter));
     const picked = Object.entries(filter.stats).filter(([, rule]) => rule.on).map(([key]) => key);
     const score = (item) => picked.reduce((sum, key) => sum + (item.stats[key] || 0), 0);
     visible.sort((a, b) => (picked.length ? score(b) - score(a) : 0) || b.tier - a.tier || b.refine - a.refine || a.name.localeCompare(b.name));
@@ -433,7 +436,8 @@ export function createInventoryView({ api, root, getProfiles, setStatus }) {
       if (item.setName) tile.appendChild(el('b', `inv-badge set-${item.setRarity}`, item.setName));
       else if (item.gradeName) tile.appendChild(el('b', 'inv-badge grade', `${item.gradeName}${item.style ? ` ${item.style}` : ''}`));
       else if (item.tier) tile.appendChild(el('b', 'inv-badge grade', `Tier ${Object.keys(ROMAN)[item.tier - 1]}`));
-      tile.addEventListener('click', () => { if (selectedKey === item.key) closeDetail(); else renderDetail(item); });
+      mail?.paint(tile, item);
+      tile.addEventListener('click', () => { if (mail?.active) mail.toggle(item, tile); else if (selectedKey === item.key) closeDetail(); else renderDetail(item); });
       return tile;
     };
     // Thousands of tiles at once are slow, so they are added in steps while scrolling. The end marker asks for the next step.
@@ -467,7 +471,7 @@ export function createInventoryView({ api, root, getProfiles, setStatus }) {
   async function refresh({ stay = false } = {}) {
     const chosen = presetSelect.value; refreshPresetSelect(); presetSelect.value = chosen; if (presetSelect.selectedIndex < 0) presetSelect.value = ''; // saved ones may have come from another computer
     snapshots = onlineSnapshots(await api.listInventory(), getProfiles());
-    items = buildItems(snapshots);
+    items = buildItems(snapshots); mail?.loaded(items);
     if (activeTab !== 'all' && !snapshots.some((snapshot) => snapshot.characterName === activeTab)) activeTab = 'all';
     renderAll(stay);
     await loadIcons(api, items);
@@ -483,7 +487,7 @@ export function createInventoryView({ api, root, getProfiles, setStatus }) {
   const SYNC_STEPS = [['explorer', 'คลัง/กระเป๋า'], ['worn', 'สวม'], ['preset', 'Preset']];
   const progressEl = root.querySelector('#inventory-progress');
   const showBar = (on) => { progressEl.hidden = !on; root.querySelector('#inventory-status').hidden = on; };
-  const setSyncing = (on) => { syncing = on; root.querySelector('#inventory-sync').disabled = on; };
+  const setSyncing = (on) => { syncing = on; root.querySelector('#inventory-sync').disabled = on; mail?.block(on); };
   function drawProgress(part, text, warnings = []) {
     progressEl.querySelector('progress').value = part;
     progressEl.querySelector('span').textContent = `ซิงก์ ${Math.floor(part * 100)}%${text ? ` · ${text}` : ''}`;
@@ -498,7 +502,7 @@ export function createInventoryView({ api, root, getProfiles, setStatus }) {
   // One account at a time, online accounts only.
   let syncing = false;
   async function sync() { // true when something was read
-    if (syncing) return false;
+    if (syncing || mail?.busy) return false;
     const profiles = getProfiles().filter((profile) => profile.characterName && !profile.gameOff);
     if (!profiles.length) { showBar(false); setStatus('ไม่มีตัวละครที่ออนไลน์ให้ซิงก์'); return false; }
     const warnings = [];
@@ -561,5 +565,8 @@ export function createInventoryView({ api, root, getProfiles, setStatus }) {
   });
   resizer.addEventListener('keydown', (event) => { if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') setWidth(layout.firstElementChild.getBoundingClientRect().width + (event.key === 'ArrowRight' ? 20 : -20)); });
   refreshPresetSelect();
-  return { refresh, sync, closeInner() { const open = detailEl.classList.contains('open'); closeDetail(); return open; } };
+  return {
+    refresh, sync, state: () => (mail?.busy ? 'busy' : mail?.active ? 'asking' : ''),
+    closeInner() { const open = detailEl.classList.contains('open'); closeDetail(); if (!open && mail?.active && !mail.busy) { mail.leave(); return true; } return open; },
+  };
 }

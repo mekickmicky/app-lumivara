@@ -873,6 +873,7 @@ handle('triage:run', (event, accountId, raw) => {
   if (event.sender !== appState.windowRef?.webContents) return { success: false, message: 'invalid-request' };
   // Comes through this channel so that preload.cjs, which needs a new window to change, stays as it is.
   if (raw?.gameFilters) return core.startGameFilters(accountId, raw.gameFilters);
+  if (raw?.mail) { const sender = appState.profiles.find((item) => item.id === accountId); return sender ? core.runMail(sender, raw.mail) : { success: false, message: 'ไม่พบบัญชีนี้' }; } // main-mail-send.cjs
   if (raw?.trial) {
     const profile = appState.profiles.find((item) => item.id === accountId);
     return profile ? core.runMarketTrial(profile, raw.trial) : { success: false, message: 'ไม่พบบัญชีนี้' };

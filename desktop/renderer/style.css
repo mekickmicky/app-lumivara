@@ -885,3 +885,24 @@ button[aria-pressed="false"]:has(> .icon-chevron-left) .icon-svg, .account-auto-
 /* max-content: a button's min-height would otherwise let a full list squeeze its rows to 36px */
 .sb-list { display: grid; grid-auto-rows: max-content; gap: 4px; max-height: 320px; overflow: auto; }
 .sb-choice { padding: 6px 8px; border: 1px solid #25364a; border-radius: 6px; background: #16222f; cursor: pointer; } .sb-choice:hover, .sb-choice.on { border-color: #4f8fd6; }
+/* Sending a set by the game's mail */
+.sb-mail { display: grid; gap: 10px; padding: 12px; border: 1px solid #4f8fd6; border-radius: 8px; background: #0f1822; font-size: 13px; color: #cfdbe9; } .sb-mail[hidden] { display: none; }
+.sb-mail p, .sb-mail h4 { margin: 0; } .sb-mail small { color: #9fb1c6; }
+.sb-mail-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; } .sb-mail-head > strong { margin-right: auto; font-size: 15px; }
+.sb-mail-group { display: grid; gap: 6px; padding: 10px; border: 1px solid #34475d; border-radius: 8px; background: #16222f; } .sb-mail-group h4 { font-size: 14px; color: #e5edf7; }
+.sb-mail-piece { display: grid; grid-template-columns: 18px minmax(0, 1fr); gap: 0 8px; align-items: center; } .sb-mail-piece small { grid-column: 2; overflow-wrap: anywhere; } .sb-mail-piece.sent { opacity: .6; }
+.sb-mail-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 4px; } .sb-mail-ok { color: #6fd39b; }
+/* "ส่งของ" on the คลัง page */
+.inv-main.sending { grid-template-columns: minmax(0, 1fr) clamp(250px, 40%, 330px); column-gap: 12px; } .inv-main.sending > #inventory-count, .inv-main.sending > .inv-grid { grid-column: 1; }
+@keyframes inv-send-in { from { transform: translateX(100%); } } @media (prefers-reduced-motion: reduce) { .inv-send { animation: none !important; } }
+.inv-send { grid-column: 2; grid-row: 1 / -1; display: flex; flex-direction: column; min-height: 0; animation: inv-send-in .18s ease; gap: 10px; padding: 12px; border: 1px solid #4f8fd6; border-radius: 8px; background: #0f1822; font-size: 13px; color: #cfdbe9; } .inv-send[hidden] { display: none; }
+.inv-send-head { min-height: 37px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; } .inv-send-head label { display: flex; flex: 1 0 100%; align-items: center; gap: 8px; } .inv-send-head select { flex: 1; min-width: 0; } .inv-send-buttons { display: flex; gap: 8px; } .inv-send-buttons button { flex: 1; }
+.inv-send select { background: #0c131b; color: #e5edf7; border: 1px solid #34475d; border-radius: 6px; padding: 5px 7px; } .inv-send small { color: #9fb1c6; }
+.inv-send-list { display: grid; gap: 6px; align-content: start; flex: 1; min-height: 0; overflow: auto; margin: 0; padding: 0; list-style: none; } .inv-send-list p { margin: 2px 0 0; } .inv-send-list .bad p { color: #f2b84b; } .inv-send-list .good p { color: #6fd39b; }
+.inv-send-piece { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 0 6px; padding: 4px 6px; border-radius: 5px; } .inv-send-piece:hover { background: #1a2735; }
+.inv-send-stats { display: flex; grid-column: 1 / -1; grid-row: 2; flex-wrap: wrap; gap: 2px 10px; color: #cfdbe9; font-weight: 700; } .inv-send-stats .top { color: #f2b84b; }
+.inv-send-drop { width: 24px; height: 24px; min-height: 0; padding: 0; border: 0; border-radius: 5px; background: transparent; color: #9fb1c6; font-size: 16px; cursor: pointer; } .inv-send-drop:hover { background: #34475d; color: #fff; }
+.inv-send-card { position: fixed; inset: auto; width: 290px; max-height: calc(100vh - 16px); overflow: hidden; transform: none; transition: none; pointer-events: none; border: 1px solid #c9b88f; border-radius: 10px; z-index: 20; } .inv-send-card[hidden] { display: none; }
+#inventory-dialog .inv-send-card .inv-d-head { justify-content: start; grid-template-columns: 64px 1fr; }
+.inv-send-why { color: #9b2c1f; font-weight: 700; }
+.sending .inv-tile.picked { outline: 3px solid #6fd39b; outline-offset: 1px; } .sending .inv-tile.unpickable { opacity: .3; cursor: not-allowed; }

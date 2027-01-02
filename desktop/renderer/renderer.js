@@ -203,8 +203,9 @@ const onlineProfiles = () => profiles.filter(isOnline);
 
 const inventoryDialog = document.getElementById('inventory-dialog');
 const inventoryStatus = document.getElementById('inventory-status');
+const inventoryApi = api && Object.create(api, { runTriage: { value: async (...args) => { try { return await api.runTriage(...args); } finally { itemTabs.changed('inventory'); } } } });
 const inventoryView = createInventoryView({
-  api, root: inventoryDialog, getProfiles: onlineProfiles,
+  api: inventoryApi, root: inventoryDialog, getProfiles: onlineProfiles, getAllProfiles: () => profiles,
   setStatus: (message) => { inventoryStatus.textContent = message; },
 });
 
@@ -263,7 +264,8 @@ const triageView = createTriageView({ api: triageApi, root: triageDialog, getPro
 
 const setBuilderDialog = document.getElementById('set-builder-dialog');
 const setBuilderStatus = document.getElementById('set-builder-status');
-const setBuilderView = createSetBuilderView({ api, root: setBuilderDialog, getProfiles: onlineProfiles, setStatus: (message) => { setBuilderStatus.textContent = message; } });
+const setBuilderApi = api && Object.create(api, { runTriage: { value: async (...args) => { try { return await api.runTriage(...args); } finally { itemTabs.changed('sets'); } } } });
+const setBuilderView = createSetBuilderView({ api: setBuilderApi, root: setBuilderDialog, getProfiles: onlineProfiles, getAllProfiles: () => profiles, setStatus: (message) => { setBuilderStatus.textContent = message; } });
 const itemTabs = createItemTabs({
   pages: [{ id: 'inventory', label: 'คลัง', dialog: inventoryDialog, view: inventoryView }, { id: 'triage', label: 'จัดของ / ขายของ', dialog: triageDialog, view: triageView }, { id: 'sets', label: 'จัดเซต', dialog: setBuilderDialog, view: setBuilderView }],
   getOnline: onlineProfiles, setOverlay: (open) => { api?.setRendererOverlay(open); if (!open) requestLayout(); },

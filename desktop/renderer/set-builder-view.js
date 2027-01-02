@@ -3,6 +3,7 @@ import {
   ALL_SLOTS, ARMOR_SLOTS, MAIN_STATS, SET_BONUS, WEAPON_OPTIONS,
   attackKeyOf, balancedOptions, buildSet, candidatesFor, freeItems, needsHit, setIdOf, targetPieces,
 } from './set-builder-core.mjs';
+import { createSetMail } from './set-mail.mjs';
 
 const STORE_KEY = 'lumivara-set-builder'; // choices per class under `job:<class id>`; plain names are from when they were kept per character
 const JOB_KEY = 'lumivara-set-builder-job';
@@ -36,11 +37,12 @@ function loadTiers() {
   catch (error) { console.warn('set builder: saved tiers could not be read, using V and VI', error); return all; }
 }
 
-export function createSetBuilderView({ api, root, getProfiles, setStatus }) {
+export function createSetBuilderView({ api, root, getProfiles, getAllProfiles, setStatus }) {
   const jobEl = root.querySelector('#set-builder-job');
   const configEl = root.querySelector('#set-builder-config');
   const resultEl = root.querySelector('#set-builder-result');
   const store = loadStore();
+  const mail = getAllProfiles ? createSetMail({ api, buildItems, getProfiles, getAllProfiles, statText }) : null; // not on the web page, which has no game
   let tiers = loadTiers(); let usePresets = localStorage.getItem(PRESET_KEY) === '1'; let items = []; let wornItems = [];
   let snapshots = []; let free = []; let job = JOB[localStorage.getItem(JOB_KEY)] ? localStorage.getItem(JOB_KEY) : ''; let pins = {}; let picking = ''; let pickSet = '';
 
@@ -216,7 +218,9 @@ export function createSetBuilderView({ api, root, getProfiles, setStatus }) {
       if (picking === slot) { opened = renderPicker(slot, choice, item); rows.append(opened.box); }
     }
     const scroll = resultEl.scrollTop;
-    resultEl.replaceChildren(renderSummary(plan, choice), rows); resultEl.scrollTop = scroll;
+    const summary = renderSummary(plan, choice);
+    if (mail && visible.length) { const open = button('icon-action text-action primary', 'ส่งของทั้งเซตทางจดหมาย', () => { mail.start(visible); mail.root.scrollIntoView({ block: 'start' }); }); open.title = 'รวมของในเซตนี้ไปไว้ที่ตัวเดียว ยังไม่ส่งจนกว่าจะกดยืนยัน'; summary.append(open); }
+    resultEl.replaceChildren(summary, ...(mail ? [mail.root] : []), rows); resultEl.scrollTop = scroll;
     const waiting = [...visible, ...(opened?.items || [])].filter((item) => !iconFor(item) && !item.iconAsked);
     if (waiting.length) {
       for (const item of waiting) item.iconAsked = true;
